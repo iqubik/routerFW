@@ -15,9 +15,16 @@ awk '
     active { print }
     END { if (!done) exit 1 }
 ' "$ROOT/system/src_builder.sh" > "$TMP/functions.sh"
-bash -n "$TMP/functions.sh"
+awk '
+    /^# BEGIN SOURCE BUILD PROFILE HELPERS/ { active=1; next }
+    /^# END SOURCE BUILD PROFILE HELPERS/ { active=0; done=1; exit }
+    active { print }
+    END { if (!done) exit 1 }
+' "$ROOT/system/src_builder.sh" > "$TMP/profile-functions.sh"
+cat "$TMP/profile-functions.sh" "$TMP/functions.sh" > "$TMP/all-functions.sh"
+bash -n "$TMP/all-functions.sh"
 # shellcheck source=/dev/null
-source "$TMP/functions.sh"
+source "$TMP/all-functions.sh"
 
 PASS=0
 pass() { printf '[OK] %s\n' "$1"; PASS=$((PASS+1)); }
@@ -247,8 +254,8 @@ mv "$TMP/saved-feeds.conf.default" feeds.conf.default
 pass 'missing feed config fails with actionable error'
 
 # Regression: tests must exercise functions that production actually invokes.
-grep -Fxq 'source_sync_git || exit 1' "$ROOT/system/src_builder.sh" || fail 'production Git call site missing'
-grep -Fxq 'source_sync_feeds || exit 1' "$ROOT/system/src_builder.sh" || fail 'production feeds call site missing'
+grep -Fq "source_measure 'git fetch and checkout' source_sync_git || exit 1" "$ROOT/system/src_builder.sh" || fail 'production Git call site missing'
+grep -Fq "source_measure 'feeds refresh/check' source_sync_feeds || exit 1" "$ROOT/system/src_builder.sh" || fail 'production feeds call site missing'
 pass 'production code actually invokes tested Git and feeds helpers'
 
 # Existing marker created by the old Source Builder is not trusted as proof of feed freshness.
@@ -262,5 +269,61 @@ if compgen -G "$ROUTERFW_FEEDS_STATE_DIR/.routerfw-feeds.*" > /dev/null; then
     fail 'temporary feed state files leaked'
 fi
 pass 'atomic state update leaves no staging files'
+
+# Immutable feed validation must tolerate OpenWrt's expected metadata dirs and fail closed.
+LOCK_TMP="$TMP/feed-lock"
+mkdir -p "$LOCK_TMP/worktree/scripts" "$LOCK_TMP/bin"
+cat > "$LOCK_TMP/worktree/scripts/feeds" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_FEED_LOG"
+if [ "$1" = update ]; then mkdir -p feeds/mock feeds/mock.tmp; fi
+exit 0
+SH
+chmod +x "$LOCK_TMP/worktree/scripts/feeds"
+cat > "$LOCK_TMP/bin/git" <<'SH'
+#!/usr/bin/env bash
+if [[ "$1" == -C && "$2" == feeds/mock ]]; then
+    shift 2
+    case "$*" in
+        'remote get-url origin') printf '%s\n' 'https://example.invalid/mock.git' ;;
+        fetch\ origin\ *) [[ "${TEST_FEED_FAIL:-}" != fetch ]] || exit 1 ;;
+        checkout\ --detach\ *) ;;
+        'rev-parse HEAD') printf '%s\n' "$TEST_FEED_SHA" ;;
+        *) exit 2 ;;
+    esac
+    exit 0
+fi
+exec "$ROUTERFW_REAL_GIT" "$@"
+SH
+chmod +x "$LOCK_TMP/bin/git"
+printf '{"schema":1,"feeds":[{"name":"mock","url":"https://example.invalid/mock.git","commit":"%s"}]}\n' \
+    "$MAIN_SHA" > "$LOCK_TMP/feeds-lock.json"
+export ROUTERFW_ACCEPTANCE_FEEDS_LOCK="$LOCK_TMP/feeds-lock.json"
+export ROUTERFW_FEEDS_STATE_DIR="$LOCK_TMP/cache"
+mkdir -p "$ROUTERFW_FEEDS_STATE_DIR"
+export TEST_FEED_LOG="$LOCK_TMP/feeds-calls"
+export TEST_FEED_SHA="$MAIN_SHA"
+export ROUTERFW_REAL_GIT="$(command -v git)"
+export PATH="$LOCK_TMP/bin:$PATH"
+cd "$LOCK_TMP/worktree"
+SOURCE_PHASE_ROWS=()
+source_measure 'locked feed fixture' source_sync_feeds > "$LOCK_TMP/log" 2>&1 || {
+    cat "$LOCK_TMP/log"
+    fail 'locked feed with expected .tmp metadata dirs'
+}
+grep -Fq "[FEEDS LOCK] mock $MAIN_SHA" "$LOCK_TMP/log" || fail 'feed commit not confirmed'
+grep -Fxq 'install -a' "$TEST_FEED_LOG" || fail 'locked feed install missing'
+pass 'immutable feed lock accepts OpenWrt metadata dirs and verifies commit'
+
+rm -f "$LOCK_TMP/cache/.routerfw_feeds_state_v2" "$TEST_FEED_LOG"
+TEST_FEED_FAIL=fetch
+export TEST_FEED_FAIL
+if source_measure 'locked feed failure' source_sync_feeds > "$LOCK_TMP/log" 2>&1; then
+    fail 'failed immutable feed fetch was ignored by source_measure'
+fi
+if grep -Fxq 'install -a' "$TEST_FEED_LOG"; then fail 'install ran after immutable feed verification failed'; fi
+[[ ! -e "$LOCK_TMP/cache/.routerfw_feeds_state_v2" ]] || fail 'failed immutable feed left a valid state marker'
+pass 'immutable feed verification error propagates through source_measure and prevents install'
+unset TEST_FEED_FAIL
 
 printf 'Source Builder Git/Feeds Consistency: %d tests passed\n' "$PASS"

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# file: tests/test_wizard_contract.py
+"""Offline contract tests for the shared Windows and Bash profile wizard."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from bash_runner import bash_environment, bash_executable
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "wizard" / "fixtures"
+CASES = json.loads((FIXTURES / "cases.json").read_text(encoding="utf-8"))
+GOLDEN = json.loads((FIXTURES / "golden.json").read_text(encoding="utf-8"))
+
+
+def parse_conf(path):
+    text = path.read_text(encoding="utf-8")
+    values = {}
+    for key in ("PROFILE_NAME", "TARGET_PROFILE", "COMMON_LIST", "IMAGEBUILDER_URL",
+                "SRC_REPO", "SRC_BRANCH", "SRC_TARGET", "SRC_SUBTARGET", "SRC_ARCH",
+                "SRC_PACKAGES", "SRC_CORES"):
+        match = re.search(rf'(?m)^{key}="(.*)"$', text)
+        if match:
+            values[key] = match.group(1)
+    return text, values
+
+
+class WizardContract(unittest.TestCase):
+    def setUp(self):
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        self.output = Path(tempfile.mkdtemp(prefix="wizard-contract-", dir=ROOT / "tmp"))
+
+    def tearDown(self):
+        shutil.rmtree(self.output, ignore_errors=True)
+
+    def run_bash(self, case, overwrite="no"):
+        env = bash_environment()
+        env["ROUTERFW_CONTRACT_PYTHON"] = os.sys.executable
+        def bash_path(path):
+            value = str(path)
+            if os.name == "nt":
+                value = value.replace("\\", "/")
+                value = "/" + value[0].lower() + value[2:] if re.match(r"^[A-Za-z]:/", value) else value
+            return value
+        return subprocess.run(
+            [bash_executable(), "system/create_profile.sh", "--contract-test",
+             bash_path(FIXTURES), case, bash_path(self.output), overwrite],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=20,
+        )
+
+    def run_powershell(self, case, overwrite=False):
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                   str(ROOT / "system" / "create_profile.ps1"), "-ContractTest",
+                   "-FixtureRoot", str(FIXTURES), "-Case", case,
+                   "-OutputDir", str(self.output)]
+        if overwrite:
+            command.append("-Overwrite")
+        return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=20)
+
+    def assert_case(self, case, values):
+        golden = GOLDEN[case]
+        self.assertEqual(values["SRC_REPO"], golden["repo"])
+        self.assertEqual(values["SRC_BRANCH"], golden["branch"])
+        self.assertEqual(values["SRC_TARGET"], golden["target"])
+        self.assertEqual(values["SRC_SUBTARGET"], golden["subtarget"])
+        self.assertEqual(values["SRC_ARCH"], golden["arch"])
+        self.assertEqual(values["IMAGEBUILDER_URL"], golden["ib_url"])
+        self.assertEqual(values["COMMON_LIST"], GOLDEN["packages"])
+        self.assertEqual(values["SRC_CORES"], "safe")
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("jq"),
+                         "Bash wizard contract runs on Linux/WSL with jq")
+    def test_bash_generates_golden_profiles_for_release_and_snapshot(self):
+        for case in CASES:
+            if case not in GOLDEN:
+                continue
+            with self.subTest(case=case):
+                result = self.run_bash(case)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                text, values = parse_conf(self.output / f"{CASES[case]['profile_name']}.conf")
+                self.assert_case(case, values)
+                self.assertIn('CONFIG_DEVEL=y', text)
+                self.assertIn('CONFIG_CCACHE=y', text)
+                self.assertIn('CONFIG_CCACHE_DIR="/ccache"', text)
+                self.assertIn(f"CONFIG_TARGET_{GOLDEN[case]['target']}=y", text)
+                self.assertIn(f"CONFIG_TARGET_{GOLDEN[case]['target']}_{GOLDEN[case]['subtarget']}=y", text)
+                self.assertIn(f"CONFIG_TARGET_{GOLDEN[case]['target']}_{GOLDEN[case]['subtarget']}_DEVICE_fixture-device=y", text)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("jq"),
+                         "Bash wizard contract runs on Linux/WSL with jq")
+    def test_bash_unknown_target_fails_without_writing(self):
+        for case in ("unknown-target", "unknown-subtarget", "invalid-profile-json", "missing-profile",
+                     "empty-profiles", "missing-imagebuilder"):
+            with self.subTest(case=case):
+                result = self.run_bash(case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[WIZARD CONTRACT ERROR]", result.stderr)
+                self.assertFalse((self.output / f"{CASES[case]['profile_name']}.conf").exists())
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("jq"),
+                         "Bash wizard contract runs on Linux/WSL with jq")
+    def test_bash_overwrite_requires_explicit_flag(self):
+        name = CASES["openwrt-release"]["profile_name"]
+        path = self.output / f"{name}.conf"
+        self.assertEqual(self.run_bash("openwrt-release").returncode, 0)
+        path.write_text("sentinel\n", encoding="utf-8")
+        refused = self.run_bash("openwrt-release")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(path.read_text(encoding="utf-8"), "sentinel\n")
+        accepted = self.run_bash("openwrt-release", "yes")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr + accepted.stdout)
+        _, values = parse_conf(path)
+        self.assert_case("openwrt-release", values)
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_generates_the_same_golden_profiles(self):
+        for case in CASES:
+            if case not in GOLDEN:
+                continue
+            with self.subTest(case=case):
+                result = self.run_powershell(case)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                _, values = parse_conf(self.output / f"{CASES[case]['profile_name']}.conf")
+                self.assert_case(case, values)
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_unknown_target_fails_closed(self):
+        for case in ("unknown-target", "unknown-subtarget", "invalid-profile-json", "missing-profile",
+                     "empty-profiles", "missing-imagebuilder"):
+            with self.subTest(case=case):
+                result = self.run_powershell(case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("WIZARD CONTRACT ERROR", result.stderr)
+                self.assertFalse((self.output / f"{CASES[case]['profile_name']}.conf").exists())
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_overwrite_requires_explicit_flag(self):
+        name = CASES["openwrt-release"]["profile_name"]
+        path = self.output / f"{name}.conf"
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                   str(ROOT / "system" / "create_profile.ps1"), "-ContractTest",
+                   "-FixtureRoot", str(FIXTURES), "-Case", "openwrt-release",
+                   "-OutputDir", str(self.output)]
+        self.assertEqual(self.run_powershell("openwrt-release").returncode, 0)
+        path.write_text("sentinel\n", encoding="utf-8")
+        refused = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(path.read_text(encoding="utf-8"), "sentinel\n")
+        accepted = subprocess.run(command + ["-Overwrite"], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr + accepted.stdout)
+        _, values = parse_conf(path)
+        self.assert_case("openwrt-release", values)
+
+
+if __name__ == "__main__":
+    unittest.main()

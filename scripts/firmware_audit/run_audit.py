@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+# file: scripts/firmware_audit/run_audit.py
+"""Run all selected checks inside the disposable firmware-audit container."""
+import argparse
+import json
+import re
+from pathlib import Path
+import tempfile
+import sys
+import tarfile
+
+sys.dont_write_bytecode = True
+
+from check_custom_files import audit as check_custom_files
+from check_hooks import audit as check_hooks
+from check_packages import audit as check_packages, installed_packages
+from check_vermagic import audit as check_vermagic
+from common import load_json, paint, sha256
+from extract_rootfs import extract, _root_candidate
+from snapshot_rootfs import snapshot
+
+
+def audit_selected_image(image, metadata, snapshot_data, profile_id, repo):
+    if (isinstance(snapshot_data, dict) and snapshot_data.get("profile_id")
+            and snapshot_data.get("profile_id") != profile_id):
+        return {"check": "selected firmware image", "ok": False, "status": "unverified",
+                "detail": "build snapshot profile identity differs"}
+    snapshot_data = snapshot_data if isinstance(snapshot_data, dict) else {}
+    target_id = snapshot_data.get("target_profile")
+    if not isinstance(target_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", target_id):
+        profile = Path(repo) / "profiles" / (profile_id + ".conf")
+        if (snapshot_data.get("profile_id") == profile_id and profile.is_file()
+                and sha256(profile) == snapshot_data.get("profile_sha256")):
+            from validate_build import profile_values
+            target_id = profile_values(profile).get("TARGET_PROFILE")
+        if not isinstance(target_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", target_id):
+            from validate_build import image_target_profile
+            target_id = image_target_profile(metadata, image)
+            inferred = target_id is not None
+        else:
+            inferred = False
+    else:
+        inferred = False
+    if not isinstance(target_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", target_id):
+        return {"check": "selected firmware image", "ok": False, "status": "unverified",
+                "detail": "build-time TARGET_PROFILE is unknown; rebuild to enable exact binding"}
+    profiles = metadata.get("profiles") if isinstance(metadata, dict) else None
+    selected = profiles.get(target_id) if isinstance(profiles, dict) else None
+    images = selected.get("images") if isinstance(selected, dict) else None
+    if not isinstance(images, list):
+        return {"check": "selected firmware image", "ok": False, "status": "fail",
+                "detail": f"build-time device {target_id!r} is absent/invalid in profiles.json"}
+    matches = [entry for entry in images if isinstance(entry, dict)
+               and entry.get("name") == Path(image).name]
+    size_matches = (len(matches) == 1 and
+                    ("size" not in matches[0] or
+                     (type(matches[0].get("size")) is int
+                      and Path(image).stat().st_size == matches[0]["size"])))
+    hash_matches = (len(matches) == 1 and isinstance(matches[0].get("sha256"), str)
+                    and Path(image).is_file()
+                    and sha256(image).lower() == matches[0]["sha256"].lower())
+    ok = size_matches and hash_matches
+    return {"check": "selected firmware image", "ok": bool(ok),
+            "status": "pass" if ok else "fail",
+            "detail": f"{'uniquely inferred from profiles.json' if inferred else 'bound to build-time device'} {target_id!r}; "
+                      + ("SHA256 and declared size match" if ok else "image missing, duplicated, or hash/size differs")}
+
+
+def audit_rootfs_identity(rootfs):
+    ok = _root_candidate(rootfs)
+    return {"check": "OpenWrt rootfs identity", "ok": bool(ok),
+            "status": "pass" if ok else "unverified",
+            "detail": "recognized OpenWrt rootfs marker" if ok else
+                      "no recognizable OpenWrt rootfs marker inside extracted content"}
+
+
+def audit_status(results):
+    if any(item.get("status") == "fail" for item in results):
+        return "fail"
+    if any(item.get("status") == "unverified" for item in results):
+        return "partial"
+    return "pass"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--artifact-dir", type=Path, required=True)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--profile-id", required=True)
+    parser.add_argument("--package-manifest", type=Path,
+                        help="image-specific package manifest supplied by a locked acceptance fixture")
+    parser.add_argument("--collection", help="repository-relative source collection for report provenance")
+    parser.add_argument("--strict-profile", action="store_true")
+    parser.add_argument("--color", action="store_true", help="emit ANSI colors for an interactive host terminal")
+    parser.add_argument("--checks", nargs="+", choices=("custom-files", "hooks", "packages", "vermagic", "tree"), required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--tree-report", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        image_evidence = {"name": args.image.name, "size": args.image.stat().st_size,
+                          "sha256": sha256(args.image), "collection": args.collection}
+        sys.path.insert(0, str(args.repo / "scripts"))
+        from validate_build import verify
+
+        with tempfile.TemporaryDirectory(prefix="routerfw-rootfs-", dir="/work") as scratch:
+            snapshot_data = load_json(args.artifact_dir / "routerfw-build-snapshot.json", {})
+            if not isinstance(snapshot_data, dict):
+                snapshot_data = {}
+            results = [{"check": name,
+                        "ok": ok,
+                        "status": "warning" if name.startswith("current ") and ok and "drift:" in detail else
+                                 "pass" if ok else "fail",
+                        "detail": detail}
+                        for name, ok, detail in verify(args.artifact_dir, args.profile_id,
+                                                       args.strict_profile, args.image)]
+            metadata = load_json(args.artifact_dir / "profiles.json", {})
+            try:
+                rootfs = extract(args.image, Path(scratch) / "extract")
+            except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError) as error:
+                results.append({"check": "rootfs extraction", "ok": False, "status": "fail",
+                                "detail": str(error)})
+                results.append({"check": "OpenWrt rootfs identity", "ok": False, "status": "unverified",
+                                "detail": "rootfs extraction did not complete"})
+                checks = {"custom-files": "custom files", "hooks": "hooks",
+                          "packages": "installed packages", "vermagic": "module vermagic",
+                          "tree": "rootfs tree"}
+                results.extend({"check": checks[name], "ok": False, "status": "unverified",
+                                "detail": "not checked because rootfs extraction failed"}
+                               for name in args.checks)
+                results.append(audit_selected_image(args.image, metadata, snapshot_data,
+                                                    args.profile_id, args.repo))
+                report = {"schema": 1, "image": args.image.name, "image_artifact": image_evidence,
+                          "profile_id": args.profile_id,
+                          "mode": snapshot_data.get("mode"), "results": results,
+                          "package_database": "not checked", "installed_software": [],
+                          "status": audit_status(results), "rootfs_tree_sha256": None}
+                args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                for item in results:
+                    status = item["status"].upper()
+                    color = {"PASS": "green", "FAIL": "red"}.get(status, "yellow")
+                    print(f"{paint(status, color, args.color)} | {paint(item['check'], 'cyan', args.color)} | {item['detail']}")
+                return 1
+            results.append(audit_rootfs_identity(rootfs))
+            if "custom-files" in args.checks:
+                results.append(check_custom_files(rootfs, snapshot_data,
+                                                  args.repo / "custom_files", args.profile_id))
+            if "hooks" in args.checks:
+                results.append(check_hooks(snapshot_data, snapshot_data.get("mode", "sourcebuilder"),
+                                           args.repo / "custom_files" / args.profile_id / "hooks.sh",
+                                           args.strict_profile))
+            if "packages" in args.checks:
+                manifests = sorted(args.artifact_dir.glob("*.manifest"))
+                manifest = args.package_manifest or (manifests[0] if manifests else None)
+                if manifest is None:
+                    results.append({"check": "installed packages", "ok": False, "status": "fail",
+                                    "detail": "artifact collection has no package manifest"})
+                else:
+                    results.append(check_packages(rootfs, manifest))
+                packages, package_db = installed_packages(rootfs)
+            else:
+                packages, package_db = {}, "not checked"
+                manifest = None
+            if "vermagic" in args.checks:
+                results.append(check_vermagic(rootfs, args.artifact_dir / "profiles.json"))
+            results.append(audit_selected_image(args.image, metadata, snapshot_data,
+                                                args.profile_id, args.repo))
+            tree_result = None
+            if "tree" in args.checks:
+                if not _root_candidate(rootfs):
+                    results.append({"check": "rootfs tree", "ok": False, "status": "unverified",
+                                    "detail": "extracted content has no recognizable OpenWrt rootfs marker"})
+                else:
+                    tree_result = snapshot(rootfs, args.tree_report)
+                    results.append({"check": "rootfs tree", "ok": True, "status": "pass",
+                                    "detail": f"{tree_result['entry_count']} entries; sha256={tree_result['rootfs_tree_sha256']}"})
+            report = {"schema": 1, "image": args.image.name, "image_artifact": image_evidence,
+                      "profile_id": args.profile_id,
+                      "mode": snapshot_data.get("mode"), "results": results,
+                      "package_database": package_db,
+                      "package_manifest": ({"name": manifest.name, "sha256": sha256(manifest)}
+                                           if manifest is not None and manifest.is_file() else None),
+                      "installed_software": [{"name": name, "version": version}
+                                             for name, version in sorted(packages.items())],
+                      "status": audit_status(results),
+                      "rootfs_tree_sha256": tree_result["rootfs_tree_sha256"] if tree_result else None}
+            args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            for item in results:
+                status = item["status"].upper()
+                color = {"PASS": "green", "FAIL": "red"}.get(status, "yellow")
+                print(f"{paint(status, color, args.color)} | {paint(item['check'], 'cyan', args.color)} | {item['detail']}")
+            return 0 if report["status"] == "pass" else 1
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(2, f"{paint('ERROR', 'red', args.color)} | firmware audit | {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -136,9 +136,12 @@ container_smoke() (
     local ib_output="/output/imagebuilder/$project"
     local ib_restore='' src_restore=''
     if [ "$runtime" = docker ]; then
-        # Docker writes as root/build. Restore the bind directory's owner even on failure.
-        ib_restore="trap \"chown -R \$(stat -c %u:%g $ib_output) $ib_output\" EXIT; "
-        src_restore='trap "chown -R $(stat -c %u:%g /output) /output" EXIT; '
+        # Windows-backed Docker mounts report root inside the container; preserve the host owner.
+        local ib_owner src_owner
+        ib_owner=$(stat -c '%u:%g' "firmware_output/imagebuilder/$project")
+        src_owner=$(stat -c '%u:%g' "$HOST_OUTPUT_DIR")
+        ib_restore="trap \"chown -R $ib_owner $ib_output\" EXIT; "
+        src_restore="trap \"chown -R $src_owner /output\" EXIT; "
     fi
 
     check_smoke_output() {

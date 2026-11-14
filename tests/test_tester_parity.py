@@ -142,6 +142,8 @@ class TesterParity(unittest.TestCase):
             self.assertNotIn("tools/runtime/python313", packer)
             self.assertNotIn("python_runtime.bat", packer)
             self.assertNotIn("scripts/validate_build.py", packer)
+            self.assertNotIn("scripts/audit_firmware.py", packer)
+            self.assertNotIn("scripts/firmware_audit/", packer)
 
     def test_windows_ci_runs_the_same_batch_test_harness(self):
         workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
@@ -161,6 +163,11 @@ class TesterParity(unittest.TestCase):
             labels += re.findall(r"(?m)^\s*runs-on:\s*([^\s#]+)", content)
         self.assertGreaterEqual(len(labels), 6)
         self.assertEqual(set(labels), {"ubuntu-24.04", "windows-2025"})
+
+    def test_docker_rootfs_smoke_stops_on_each_format_failure(self):
+        workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+        loop = workflow.split("for image in /tmp/rootfs.squashfs", 1)[1].split("done'", 1)[0]
+        self.assertEqual(loop.count("|| exit 1"), 4)
 
     def test_declared_baseline_counts_mirror(self):
         sh_cli, sh_health = _labels(REPO / "tester.sh", windows=False)

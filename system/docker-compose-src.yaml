@@ -11,6 +11,7 @@ services:
     environment:
       - CONF_FILE=${SELECTED_CONF}
       - CCACHE_DIR=/ccache
+      - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
     volumes:
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
@@ -36,6 +37,7 @@ services:
     environment:
       - CONF_FILE=${SELECTED_CONF}
       - CCACHE_DIR=/ccache
+      - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
     volumes:
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
@@ -54,4 +56,4 @@ volumes:
   src-dl-cache:
   src-workdir:
   src-ccache:
-# checksum:MD5=a1f10a2143f493d1d804c02db747b674
+# checksum:MD5=db0ae9538ecc36cf90d155f6620775ee

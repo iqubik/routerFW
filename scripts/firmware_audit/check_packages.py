@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# file: scripts/firmware_audit/check_packages.py
+"""Compare package database inside rootfs with the builder's package manifest."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+from common import check
+
+
+def installed_packages(rootfs):
+    rootfs = Path(rootfs)
+    apk_db = rootfs / "lib/apk/db/installed"
+    # Do not read a host-mounted file through a symlink inside untrusted rootfs.
+    safe_root = rootfs.resolve()
+    def safe_file(path):
+        return (not rootfs.is_symlink() and path.is_file()
+                and path.resolve().is_relative_to(safe_root))
+    if safe_file(apk_db):
+        records = re.split(r"\n\s*\n", apk_db.read_text(encoding="utf-8", errors="replace"))
+        packages = {}
+        for record in records:
+            name = re.search(r"(?m)^P:(\S+)", record)
+            version = re.search(r"(?m)^V:(\S+)", record)
+            if name:
+                packages[name.group(1)] = version.group(1) if version else ""
+        return packages, "apk"
+    opkg_db = rootfs / "usr/lib/opkg/status"
+    if safe_file(opkg_db):
+        records = re.split(r"\n\s*\n", opkg_db.read_text(encoding="utf-8", errors="replace"))
+        packages = {}
+        for record in records:
+            name = re.search(r"(?m)^Package:\s*(\S+)", record)
+            version = re.search(r"(?m)^Version:\s*(\S+)", record)
+            status = re.search(r"(?m)^Status:\s*(.+)$", record)
+            if name and status and "installed" in status.group(1).split():
+                packages[name.group(1)] = version.group(1) if version else ""
+        return packages, "opkg"
+    return {}, "missing"
+
+
+def audit(rootfs, manifest):
+    actual, database = installed_packages(rootfs)
+    if database == "missing":
+        return check("installed packages", False, "rootfs has neither APK nor opkg installed-package database")
+    if not Path(manifest).is_file():
+        return check("installed packages", False, f"{database} database found, build package manifest is missing")
+    expected = {}
+    for line in Path(manifest).read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip():
+            name, separator, version = line.partition(" - ")
+            expected[name.strip()] = version.strip() if separator else ""
+    missing, extra = sorted(expected.keys() - actual.keys()), sorted(actual.keys() - expected.keys())
+    versions = sorted((name, expected[name], actual[name]) for name in expected.keys() & actual.keys()
+                      if expected[name] and expected[name] != actual[name])
+    return check("installed packages", not missing and not extra and not versions,
+                 f"database={database} installed={len(actual)} manifest={len(expected)} missing={missing[:40]} extra={extra[:40]} version-mismatch={versions[:40]}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rootfs", type=Path)
+    parser.add_argument("manifest", type=Path)
+    args = parser.parse_args()
+    try:
+        result = audit(args.rootfs, args.manifest)
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+    except OSError as error:
+        parser.exit(2, f"ERROR | packages | {error}\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

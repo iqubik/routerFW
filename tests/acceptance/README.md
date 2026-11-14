@@ -1,0 +1,256 @@
+# Приёмка representative
+
+Эта матрица задаёт 11 сценариев из `representative.json`; это не декартово произведение.
+Новые изолированные end-to-end сборки и аудит подтверждены для R01–R04, R06–R09 и R11;
+R10 теперь собирается и проходит проверки артефактов, но имеет статус `UNVERIFIED`
+из-за отсутствующего vermagic в legacy-модулях. В R05 образ собран, строгий аудит прошёл 18/18.
+Первичный acceptance run остаётся `FAIL`: ожидаемый SHA hook-marker в тогдашней спецификации был неверен.
+После исправления SHA те же сохранённые байты перепроверены текущим evaluator: 7/7 postconditions PASS;
+исходный run report сохранён без переписывания, перепроверка — отдельным evidence.
+Исторические отчёты и smoke-аудиты
+не подменяют новые сборки. Все upstream tag refs в JSON закреплены за проверенными commit SHA;
+`preflight` повторно разрешает ref и прекращает запуск при несовпадении. Исторические отчёты ниже — только инвентаризация, не доказательство
+приёмки.
+
+Каждый существующий профиль в сценарии закреплён нормализованным SHA256: различия
+Windows line endings и UTF-8 BOM не создают ложный drift. Намеренное изменение
+профиля требует явного обновления pin-а после проверки его diff.
+
+## Текущее покрытие репозитория
+
+Проверенный локальный inventory на 2026-11-14:
+
+- 22 профиля;
+- 31 имеющаяся пара `builder + profile` (22 IB, 9 SB);
+- 73 коллекции выходных данных;
+- 597 файл-кандидатов (включая bootloader и сопутствующие компоненты);
+- 186 файлов с именами конечных factory/sysupgrade/recovery/initramfs образов,
+  70 уникальных имён и 182 SHA256;
+- 79 JSON-отчётов аудитора: 34 `pass`, 42 `fail`, 3 `partial`; 71 привязан к SHA
+  образа, 8 старых отчётов не привязаны к конкретным байтам. Включены 15
+  свежих ограниченных recheck-отчётов для 14 уникальных исторических образов;
+  часть их общего `fail` вызвана отсутствием build snapshot, а не невозможностью
+  распаковать rootfs. Имеется 25 уникальных пар profile/image; старую сводку 70
+  отчётов в текущем дереве повторить не удалось.
+
+Эти числа нельзя свести к прежним `54 образа` и `40 успешных + 15 ошибок`:
+audit JSON не содержит SHA256 исходного образа и не связывает отчёт с точной
+коллекцией. Одинаковое имя встречается в нескольких сборках с разными байтами.
+Поэтому `54/55` остаётся неразрешённым: источник той старой выборки и 15 спорных
+строк отсутствует, а имена не являются идентификаторами образов. Recheck rootfs
+не считается PASS для end-to-end сборки. Последний smoke-аудит 2026-11-14 занял 72.7 s: rootfs
+извлечён для всех шести образов R06–R08, включая S1010 factory; сценарии остаются
+`UNVERIFIED` из-за отсутствующих исторических build snapshot. Полный inventory с относительными путями и digest лежит
+в `coverage_plan.json`. Таблица восстановленных образцов и оставшихся пробелов инспектора
+по исторической выборке вынесена в [`inspector_gaps.md`](inspector_gaps.md).
+
+## Матрица сценариев
+
+| ID | Режим и профиль | Цель / ABI / пакетный менеджер | Ключевое доказательство | Состояние |
+|---|---|---|---|---|
+| R01 | SB, `cmcc_rax3000m_25126_ow_full` | OpenWrt 25.12.6, mediatek/filogic, aarch64_cortex-a53, APK | Чистый контроль без routerFW overlay/hooks; snapshot, ABI, rootfs и export | PASS; новая изолированная сборка и строгий firmware audit |
+| R02 | SB, вариант R01 | Та же цель и ABI | `CONFIG_KERNEL_TASKSTATS`; kernel ABI hash отличается от R01, kernel package и модули согласованы | PASS; новая изолированная сборка и строгий firmware audit |
+| R03 | IB, профиль R01 | OpenWrt 25.12.6, mediatek/filogic, aarch64_cortex-a53, APK | Уникальный локальный `routerfw-acceptance-local-apk` 1.0-r1 с закреплённым SHA256 и rootfs marker | PASS; локальный APK и его содержимое проверены в образе |
+| R04 | IB, профиль R01 | OpenWrt 25.12.6, mediatek/filogic, aarch64_cortex-a53, APK | Подпись Fantastic feed/keyring, точная версия внешнего пакета и установка в rootfs | PASS; 17/17 проверок, 173 пакета, 61 модуль согласован с kernel ABI, rootfs 1310 объектов |
+| R05 | SB, isolated fixture profile `acceptance_iw_25122_filogic` | ImmortalWrt 25.12.2, `cmcc_rax3000m`, mediatek/filogic, aarch64_cortex-a53, APK | Закреплённые upstream feeds; custom files, package, patch и hook с postconditions; штатный vermagic ↔ kernel ABI | Build + audit PASS 18/18; corrected postcondition recheck 7/7 PASS. Первичный acceptance run остаётся FAIL из-за неверного expected SHA; оба отчёта сохранены |
+| R06 | IB, `radxa_rock_5t_25122_ow_full` | OpenWrt 25.12.2, rockchip/armv8, aarch64_generic, APK | Минимальный образ, custom marker в rootfs, формат и SHA256 | PASS; ext4 и squashfs sysupgrade, strict audit |
+| R07 | IB, `giga_24104_immortal_full` | ImmortalWrt 24.10.4, ramips/mt7621, mipsel_24kc, opkg | Overlay marker, package DB, module ABI и factory wrapper | PASS; 17 проверок, 186/186 пакетов, rootfs 1775 объектов |
+| R08 | IB, `rt_s1010_23056_for_breed` | OpenWrt 23.05.6, ramips/mt7620, mipsel_24kc, opkg | S1010 factory + sysupgrade и точная модель | PASS; оба формата и strict audit, image-specific factory manifest закреплён |
+| R09 | IB, `zbt_wr8305rt_22037_full` | OpenWrt 22.03.7, ramips/mt7620, mipsel_24kc, opkg | Export, package DB, legacy kernel hash и rootfs snapshot | PASS; 17 проверок, 139/139 пакетов, rootfs 1336 объектов |
+| R10 | IB, `tplink_841n_v9_190710_full` | OpenWrt 19.07.10, ar71xx/tiny, mips_24kc, opkg | Factory/sysupgrade, точная модель, IPK база и legacy modules | UNVERIFIED: сборка и strict build validation прошли; 90/90 пакетов и rootfs подтверждены, но 45 модулей не содержат vermagic |
+| R11 | IB, `tplink_tl_wr1043nd_v2_24105_ow_full` | OpenWrt 24.10.5, ath79/generic, mips_24kc, opkg | Factory/sysupgrade, модель, пакетный профиль и kernel ABI | PASS; оба образа и strict audit; неиспользуемый Fantastic feed/key выдаёт ошибки загрузки |
+
+### Последние изолированные повторы R06–R08
+
+14.11.2026 сценарии R06–R08 были повторно собраны параллельно в независимых Compose-проектах, с отдельными output и volumes. `run.json` сохраняет этапы `[TIME]` и TOP-5 `[TOP]`; каждый выбранный образ прошёл 17/17 проверок.
+
+- R06: общее время acceptance 243.410 s; `make image` 137.251 s, получение/проверка SDK 18.921 s. Оба sysupgrade SHA совпали с предыдущим R06. Отчёт: `artifacts/acceptance/20261114-r06-parallel-check/run.json`.
+- R07: общее время acceptance 308.012 s; IB build 283.896 s, `make image` 149.310 s, получение/проверка SDK 127.762 s. Проверены 186/186 пакетов и 108 vermagic-модулей. Отчёт: `artifacts/acceptance/20261114-r07-parallel-check/run.json`.
+- R08: общее время acceptance 154.876 s; `make image` 74.219 s, получение/проверка SDK 45.957 s. Factory-specific manifest и оба образа прошли проверку. `mksquashfs` сообщил, что pseudo-file `dev` пропущен; это не повлияло на успешный аудит. Отчёт: `artifacts/acceptance/20261114-r08-parallel-check/run.json`.
+
+Новый `coverage_plan.json` содержит агрегат найденных run reports и отдельные postcondition rechecks: recheck PASS не стирает первичный FAIL, а scenario `UNVERIFIED` остаётся таким в сводке. Это сохраняет различие между итогом сборочного прогона и последующей перепроверкой его сохранённых байтов.
+
+Для внешних feeds и пакетов действуют такие же требования к revision, filename,
+version, ABI и SHA256. Изолированный Compose executor реализован: он строит из
+минимального Docker context, использует отдельные временные профили, output и
+именованные volumes, сохраняет build log, запускает строгую валидацию и аудит,
+а затем удаляет только свой scratch и volumes. Для сценариев, где артефакты
+собраны, strict validation и image audit идут независимо: даже при FAIL профиля
+сохраняется rootfs и диагностические результаты каждого образа.
+
+На 14.11.2026 R04 прошёл новую изолированную сборку с закреплённым OpenWrt 25.12.6
+Image Builder и подписью Fantastic APK feed; точная версия `luci-app-tn-netports`
+подтверждена в rootfs. Отчёт: `artifacts/acceptance/20261114-r04-verified/run.json`.
+В R05 закреплены source feeds из `feeds.conf.default` ImmortalWrt v25.12.2; custom package
+является локальной fixture, а не внешним Fantastic APK. Профиль не задаёт vermagic override,
+поэтому критерий — штатное совпадение модулей с kernel package ABI; online preflight READY.
+Первая E2E сборка завершилась за 4983 с, аудит — 17/18: custom package не попал в Kconfig,
+поскольку Source Builder копировал fixture после `make defconfig`; копирование перенесено до
+defconfig. В следующем запуске package выбирался, но пустой source tree провалил стандартный
+`Build/Compile`; fixture получил no-op цель. Также добавлен alias `dnsmasq` → `dnsmasq-full`
+для фактического пакетного имени ImmortalWrt. Итоговый прогон завершился за 5456 с: parallel
+make сначала упал на `dnsmasq/nodhcpv6`, штатный serial retry собрал образ; аудит прошёл 18/18,
+custom file, package, hook, patch и vermagic прошли все 7 postconditions. Первичный run report
+содержит FAIL из-за ошибочного ожидаемого SHA hook-marker; после исправления условия те же байты
+перепроверены текущим evaluator и прошли. Build: `artifacts/acceptance/20261114-r05-all-custom-final/run.json`;
+recheck: `artifacts/acceptance/20261114-r05-all-custom-final/postcondition-recheck.json`.
+IB поддерживает `VERIFY_APK_SIGNATURES=1` и завершает сборку ошибкой, если не удаётся
+получить закреплённый ключ. В R10 устранено противоречие между исключениями профиля и
+обязательными зависимостями `opkg`/firewall; сборка, package DB и manifest теперь
+совпадают (90/90). Vermagic для 45 legacy-модулей отсутствует, поэтому ABI остаётся
+`UNVERIFIED`. R11 собирается, однако его профиль содержит Fantastic
+URLs, с которых key и индексы недоступны; сценарий не заявляет проверку этого feed.
+Image Builder URL/SHA pins добавлены для R06–R11 и проверяются builder-ом до распаковки.
+Полный `run representative`
+остаётся all-or-nothing и правильно не стартует, пока все 11 сценариев не READY.
+Используйте уникальный `--run-id`; пользовательские профили и firmware
+collections не перезаписываются.
+
+Команды из корня репозитория:
+
+```text
+scripts/acceptance.bat plan
+scripts/acceptance.bat preflight R01
+scripts/acceptance.bat smoke
+scripts/acceptance.bat run representative
+scripts/acceptance.bat run R02 --reference-report <R01-recheck.json> --run-id <unique-id>
+scripts/acceptance.bat report <run-id>
+```
+
+На Linux те же команды доступны через `scripts/acceptance.sh`. Для локального
+контракта используются offline-флаги preflight; ни `plan`, ни тестовый suite не
+собирают OpenWrt.
+
+## Ограниченные сборки и smoke
+
+Предварительный smoke инспектора выполнен на имеющихся форматах; затем проведены
+новые сборки R06 и R08, поэтому эти результаты больше не опираются на исторические
+образы без snapshot:
+
+1. R06: два sysupgrade образа `.img.gz`; оба rootfs распознаны, marker найден, package
+   DB совпала с manifest (134/134), kernel ABI согласован, по 957 rootfs entries.
+   Run: `artifacts/acceptance/run-20261114-r06-radxa-verified/run.json`.
+2. R08: factory `.img` и sysupgrade `.bin`; обе модели подтверждены и прошли по 17/17
+   checks. В factory используется отдельный SHA-pinned manifest на 137 пакетов:
+   factory initramfs имеет легитимный пакетный состав, отличный от основного manifest
+   sysupgrade. Run: `artifacts/acceptance/run-20261114-r08-s1010-locked/run.json`.
+3. R07: новая ImmortalWrt сборка с overlay; обе factory/sysupgrade images созданы,
+   выбранный factory wrapper распознан, installed package DB/manifest совпали (186/186),
+   vermagic kernel hash совпал, marker найден; rootfs 1775 объектов.
+   Run: `artifacts/acceptance/run-20261114-r07-giga-overlay-alias-fix/run.json`.
+4. R09: новая OpenWrt 22.03.7 сборка; SHA, package DB/manifest (139/139), image identity,
+   legacy kernel release/hash и rootfs прошли 17/17 проверок, 1336 объектов.
+   Run: `artifacts/acceptance/run-20261114-r09-zbt-vermagic-fix/run.json`.
+5. R10: после удаления взаимоисключающих исключений обе legacy images успешно
+   собраны; strict build validation прошёл, rootfs (1021 объект), образ и IPK DB/
+   manifest (90/90) совпали. Все 45 модулей не содержат vermagic, поэтому ABI и
+   общий acceptance честно остаются `UNVERIFIED`. Run:
+   `artifacts/acceptance/run-20261114-r10-tplink-dependency-corrected/run.json`.
+6. R11: factory и sysupgrade успешно собраны и проверены. Build log отдельно содержит
+   недоступность Fantastic key/index; это не блокировало текущий upstream package set,
+   но не доказывает работоспособность custom feed.
+   Run: `artifacts/acceptance/run-20261114-r11-1043nd-package-parser-fix/run.json`.
+7. Негативные extractor и security регрессии входят в Python TestGate и прошли вместе
+   с текущей версией изменений.
+
+TestGate 14.11.2026, финальный запуск `artifacts/testgate/20261114_183903`: BAT 58/58
+(1:39.605), WSL 58/58 (1:22.833), общее время 1:39.698. Python Regression Suite:
+223 теста; BAT пропустил 32, WSL — 12 (ограничения среды). Suite занял 33.685 s
+в BAT и 18.539 s в WSL.
+
+Контрактные тесты мастера профилей входят в общий Python Regression Suite. Они
+используют локальные upstream fixtures, сверяют одинаковые golden-профили и
+негативные случаи в PowerShell и Bash, включая неизвестные target/subtarget,
+пустые или повреждённые данные и защиту от случайной перезаписи. Bash-контракт
+вызывает production `source_details`, package parser, renderer и safe writer;
+сеть и полноценные сборки не запускаются.
+
+Дополнительно на 14.11.2026 Docker audit image собран локально; форматные фикстуры
+SquashFS, ext4, EROFS, JFFS2, UBI, CPIO, gzip CPIO, Zstd, XZ и TAR извлечены успешно.
+Отдельный `tester.sh "Docker Smoke"` в WSL прошёл для IB и SB контейнеров. Harness
+восстанавливает владельца output до UID/GID хоста, полученного до запуска контейнера,
+поскольку Windows-backed bind mount внутри Docker Desktop сообщает владельцем root.
+Тестовые Compose volumes и project resources удалены cleanup trap.
+
+## R01: фактическая сборка
+
+14 ноября 2026 выполнен изолированный SB build на pinned OpenWrt commit и пяти
+pinned feeds. Сборка завершилась с кодом 0 за 2820 с. SHA256, 170 записей package
+manifest, snapshot/config, установленная база APK, 61 module vermagic, оба выбранных
+образа и rootfs snapshots прошли аудит. Первичный acceptance report отметил FAIL
+только из-за общего postcondition, который ошибочно требовал IB `custom_packages`
+для SB. После разделения evidence по типам builder оба сохранённых audit report и
+все postconditions повторно проверены как PASS:
+`artifacts/acceptance/run-20261114-r01-retry/r01-postcondition-recheck.json`.
+
+Это повторная оценка сохранённых артефактов, не повторная сборка. Полная холодная
+сборка R01 заняла 47 минут: `make download` — 8:21, `make world compile` — 33:55,
+feeds refresh/check — 2:46, source fetch/checkout — 1:22. На compile пришлось 19 926
+cacheable calls и 2473 hits (12,41%).
+
+### R02: изменение kernel config и ABI
+
+R02 прошёл online preflight и новую изолированную SB сборку с сохранённым R01
+recheck в качестве проверенной базы. Вариант добавляет `CONFIG_KERNEL_TASKSTATS=y`
+в staged `SRC_EXTRA_CONFIG`; OpenWrt принял настройку и включил `CONFIG_TASKSTATS=y`,
+`CONFIG_TASK_DELAY_ACCT=y` и `CONFIG_TASK_IO_ACCOUNTING=y` в kernel `.config.set`.
+Kernel package hash изменился с R01 `b23f08a5de5474f621e152c2c4d8bd45` на R02
+`399ad4a80ef3f70c574996e07200d8b4`. Строка module `vermagic` осталась
+`6.12.112 SMP mod_unload aarch64`, поскольку upstream OpenWrt фиксирует
+`KERNELRELEASE`; сравнивается проверенный package ABI hash, а не release string.
+
+Сборка завершилась с кодом 0 за 2837 с; `make world compile` — 1963 с,
+`make download` — 570 с, feeds refresh/check — 170 с, fetch/checkout — 96 с.
+На compile зарегистрировано 19 929 cacheable calls и 2473 hits (12,40%). Строгий
+firmware audit прошёл 18/18 проверок; APK база и manifest совпали (170/170),
+61 модуль согласован с kernel package, rootfs содержит 1262 объекта. Итоговый
+acceptance status и ABI postcondition — PASS:
+`artifacts/acceptance/run-20261114-r02-taskstats/run.json`. Первый R02 вариант с
+правкой generic kernel fragment сохранён как FAIL: он не изменил итоговый ABI.
+
+Первичный live preflight всей матрицы сохранён в
+`artifacts/acceptance/run-20261114-final-matrix-preflight/run.json`: R01–R03 и
+R06–R11 индивидуально READY. Старый preflight R05
+`artifacts/acceptance/run-20261114-r05-profile-fixture-preflight.json` фиксирует
+состояние до закрепления feeds. Актуальный READY preflight R05:
+`artifacts/acceptance/run-20261114-r05-locked-preflight.json`.
+Исправленный R10 имеет READY preflight и проходит
+сборку/аудит артефактов, но остаётся `UNVERIFIED` из-за отсутствующих vermagic
+данных в 45 legacy-модулях.
+
+## Offline итоговая приёмка
+
+`scripts/acceptance.py matrix-report` сводит сохранённые отчёты без запуска сборок.
+Он сверяет сценарий и pinned source/profile, build snapshot и target config,
+SHA256 сохранённых байтов образов, строгую validation, firmware audit и rootfs tree.
+Для каждого образа ведомость содержит SHA256 эффективного staged-профиля. Новые
+запуски сохраняют его байты; исторические профили детерминированно восстанавливаются
+из закреплённого профиля и сценарных преобразований, затем их хеш сверяется со snapshot.
+Для R01/R05 первичный `FAIL` остаётся неизменным; их отдельный текущий recheck
+может дать только `VERIFIED_RECHECK`. R10 без независимого ABI-доказательства
+остаётся `UNVERIFIED`. Агрегатор выбирает самый поздний полный успешный комплект
+доказательств; если подходящего нет, показывает конкретные причины.
+
+`scripts/acceptance.py plan` — только inventory, не приёмка; по умолчанию он
+пишет в игнорируемый `artifacts/acceptance/coverage_plan.json` и явно выводит
+`acceptance_verdict: not evaluated`. Для финального отчёта используется
+`matrix-report`; динамические результаты хранятся под `artifacts/acceptance/`.
+
+Матрица явно оставляет исключения: R05 SB all-on не включает Fantastic (он
+проверен отдельно в R04), два неидентифицированных исторических ITB, RAX
+multiprofile образ без rootfs, старые сборки без snapshot и предупреждение о
+Fantastic URL в профиле R11. Они не повышаются до PASS по наличию старых файлов.
+
+Финальный отчёт: 8 `PASS`, 2 `VERIFIED_RECHECK`, R10 `UNVERIFIED`;
+современная матрица PASS, полная legacy матрица `PARTIAL/WAIVER_REQUIRED`.
+Docker smoke `artifacts/acceptance/smoke-final-hardening-20261114` извлёк все
+6 выбранных R06–R08 образов и распознал rootfs; статус отчёта остался
+`UNVERIFIED`, так как использованные старые коллекции не содержат build snapshot.
+Повторный smoke `smoke-final-hardening-20261114-postconditions` дал тот же
+результат: 6/6 образов прошли извлечение/rootfs identity, но 3 сценария остались
+`UNVERIFIED` из-за отсутствующих build snapshot. Hosted CI не проверялся: изменения
+не опубликованы и отдельного SHA для CI нет.
+SHA-пинованные текстовые фикстуры закреплены за LF в `.gitattributes`; APK исключены
+из текстовой нормализации, регрессия проверяет хеши после checkout.
+Архив доказательств без firmware-бинарников:
+`artifacts/acceptance/acceptance-evidence-20261114.zip`.

@@ -15,7 +15,7 @@ error() { echo -e "${RED}[FATAL] $1${NC}"; exit 1; }
 
 snapshot_runtime() {
 python3 -B - "$@" <<'PY_ROUTERFW_SNAPSHOT'
-import hashlib, json, os, sys
+import hashlib, json, os, re, sys
 from pathlib import Path
 
 def sha256(path):
@@ -39,21 +39,51 @@ def tree_hash(path):
             digest.update(f"D\0{rel}\0".encode())
     return digest.hexdigest()
 
+def overlay_inventory(path):
+    root = Path(path)
+    entries = []
+    if root.is_dir():
+        for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+            if item.is_symlink():
+                entries.append({"path": item.relative_to(root).as_posix(), "type": "symlink",
+                                "target": os.readlink(item), "mode": item.lstat().st_mode & 0o777})
+            elif item.is_file():
+                entries.append({"path": item.relative_to(root).as_posix(), "type": "file",
+                                "sha256": sha256(item), "size": item.stat().st_size,
+                                "mode": item.stat().st_mode & 0o777})
+    return entries
+
 action, *args = sys.argv[1:]
 if action == "capture":
     profile, profile_id, destination, *inputs = args
     snapshot = {"schema": 1, "profile_id": profile_id, "profile_sha256": sha256(profile),
                 "inputs": {label: tree_hash(Path(path)) for label, path in
                            (value.split("=", 1) for value in inputs)}}
+    for line in Path(profile).read_text(encoding="utf-8-sig").splitlines():
+        match = re.match(r'^\s*(?:export\s+)?TARGET_PROFILE\s*=\s*["\']?([A-Za-z0-9._-]+)["\']?\s*(?:#.*)?$', line)
+        if match:
+            snapshot["target_profile"] = match.group(1)
+            break
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 elif action == "finalize":
-    capture_file, output, mode, config = args
+    capture_file, output, mode, config, overlay, hook_file, hooks_executed, *provenance = args
     output = Path(output)
     snapshot = json.loads(Path(capture_file).read_text(encoding="utf-8"))
     config = Path(config)
-    snapshot.update({"mode": mode, "config_sha256": sha256(config) if config.is_file() else None})
+    hook_file = Path(hook_file)
+    snapshot.update({"mode": mode, "config_sha256": sha256(config) if config.is_file() else None,
+                     "rootfs_overlay": overlay_inventory(overlay),
+                     "hooks": {"present": hook_file.is_file(),
+                               "sha256": sha256(hook_file) if hook_file.is_file() else None,
+                               "executed": hooks_executed == "1"}})
+    if mode == "imagebuilder":
+        archive, configured_url = (provenance + [None, None])[:2]
+        snapshot["imagebuilder"] = {
+            "url": configured_url,
+            "archive_sha256": sha256(archive) if archive and Path(archive).is_file() else None,
+        }
     (output / "routerfw-build-snapshot.json").write_text(
         json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     checksums, upstream = output / "sha256sums", output / ".routerfw-upstream.sha256sums"
@@ -83,7 +113,7 @@ echo -e "tries = 5\ntimeout = 20\nretry_connrefused = on\nwaitretry = 2" > ~/.wg
 # === 1. ПОДГОТОВКА КОНФИГУРАЦИИ ===
 log "Normalizing config..."
 cat "/profiles/$CONF_FILE" | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/clean_config.env
-unset PKGS IMAGE_PKGS EXTRA_IMAGE_NAME IMAGE_EXTRA_NAME CUSTOM_KEYS CUSTOM_REPOS DISABLED_SERVICES ROOTFS_SIZE KERNEL_SIZE SRC_PACKAGES
+unset PKGS IMAGE_PKGS EXTRA_IMAGE_NAME IMAGE_EXTRA_NAME CUSTOM_KEYS CUSTOM_KEY_SHA256 CUSTOM_REPOS DISABLED_SERVICES ROOTFS_SIZE KERNEL_SIZE SRC_PACKAGES VERIFY_APK_SIGNATURES
 source /tmp/clean_config.env
 
 # Обратная совместимость: поддержка старых имён переменных в профилях
@@ -97,13 +127,54 @@ REL_PATH="${HOST_OUTPUT_DIR#*firmware_output/}"
 OUTPUT_BASE="/output/$REL_PATH"
 
 START_TIME=$(date +%s)
+BUILD_START_MS=$(($(date +%s%N) / 1000000))
+IB_PHASE_ROWS=()
+IB_ACTIVE_PHASE=''
+IB_PHASE_START_MS=''
 TIMESTAMP=$(TZ='UTC-3' date +%d%m%y-%H%M%S)
 BUILD_CAPTURE="/tmp/routerfw-build-${CONF_FILE%.conf}-$$.json"
-trap 'rm -f -- "$BUILD_CAPTURE"' EXIT
+
+# BEGIN IB BUILD PROFILE HELPERS
+ib_now_ms() { printf '%s' "$(( $(date +%s%N) / 1000000 ))"; }
+ib_phase_start() { IB_ACTIVE_PHASE="$1"; IB_PHASE_START_MS=$(ib_now_ms); }
+ib_phase_finish() {
+    local end_ms elapsed_ms
+    end_ms=$(ib_now_ms)
+    elapsed_ms=$((end_ms - IB_PHASE_START_MS))
+    IB_PHASE_ROWS+=("$elapsed_ms"$'\t'"$IB_ACTIVE_PHASE")
+    printf '[TIME] %s ms | %s\n' "$elapsed_ms" "$IB_ACTIVE_PHASE"
+    IB_ACTIVE_PHASE=''
+    IB_PHASE_START_MS=''
+}
+ib_print_slowest_phases() {
+    (( ${#IB_PHASE_ROWS[@]} > 0 )) || return 0
+    printf '\n[PROFILE] Slowest IB phases:\n'
+    printf '%s\n' "${IB_PHASE_ROWS[@]}" | LC_ALL=C sort -t $'\t' -k1,1nr | head -n 5 |
+        while IFS=$'\t' read -r elapsed name; do printf '[TOP] %s ms | %s\n' "$elapsed" "$name"; done
+}
+ib_profile_exit() {
+    local status=$? end_ms elapsed_ms
+    rm -f -- "$BUILD_CAPTURE"
+    if (( status != 0 && ${IB_PROFILE_SUMMARY_DONE:-0} != 1 )); then
+        end_ms=$(ib_now_ms 2>/dev/null || true)
+        if [[ "$end_ms" =~ ^[0-9]+$ ]]; then
+            if [[ -n "$IB_ACTIVE_PHASE" && "$IB_PHASE_START_MS" =~ ^[0-9]+$ ]]; then
+                elapsed_ms=$((end_ms - IB_PHASE_START_MS))
+                IB_PHASE_ROWS+=("$elapsed_ms"$'\t'"$IB_ACTIVE_PHASE (failed)")
+                printf '[TIME] %s ms | %s (failed)\n' "$elapsed_ms" "$IB_ACTIVE_PHASE"
+            fi
+            printf '[TIME] %s ms | IB build total (failed)\n' "$((end_ms - BUILD_START_MS))"
+        fi
+        ib_print_slowest_phases
+    fi
+}
+# END IB BUILD PROFILE HELPERS
+trap ib_profile_exit EXIT
 snapshot_runtime capture "/profiles/$CONF_FILE" "${CONF_FILE%.conf}" "$BUILD_CAPTURE" \
     "custom_files=/overlay_files" "custom_packages=/input_packages"
 
 # --- 2. СКАЧИВАНИЕ SDK (БЕЗ ОЖИДАНИЯ, С ПЕРЕЗАПУСКОМ) ---
+ib_phase_start 'SDK acquisition and verification'
 if [[ "$IMAGEBUILDER_URL" =~ ^https?:// ]]; then
     # Сетевой URL: очищаем от ? (например ?download=), качаем в кэш
     CLEAN_URL=$(echo "$IMAGEBUILDER_URL" | sed 's/[?&].*//')
@@ -136,8 +207,17 @@ else
     fi
 fi
 
+if [ -n "${IMAGEBUILDER_SHA256:-}" ]; then
+    [[ "$IMAGEBUILDER_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || error "IMAGEBUILDER_SHA256 must be a 64-character SHA256."
+    ACTUAL_IMAGEBUILDER_SHA256=$(sha256sum "$CACHE_FILE" | awk '{print $1}')
+    [ "${ACTUAL_IMAGEBUILDER_SHA256,,}" = "${IMAGEBUILDER_SHA256,,}" ] || error "Image Builder SHA256 does not match the pinned profile value."
+    log "Image Builder archive SHA256 matches the pinned value."
+fi
+ib_phase_finish
+
 # Compose recreates containers, but failed/interrupted local runs can still leave
 # mutated ImageBuilder state. Always unpack into a clean workspace.
+ib_phase_start 'workspace reset, SDK extraction and compatibility'
 find . -mindepth 1 -maxdepth 1 ! -name 'dl' -exec rm -rf {} +
 
 # Распаковка
@@ -171,6 +251,7 @@ if [ -n "$CURRENT_GLIBC" ] && [ -n "$REQUIRED_GLIBC" ]; then
     fi
     log "GLIBC compatibility check passed: container=$CURRENT_GLIBC, required=$REQUIRED_GLIBC"
 fi
+ib_phase_finish
 
 config_value() {
     local key="$1"
@@ -181,6 +262,7 @@ version_repo_default() {
     sed -n 's/^VERSION_REPO:=.*,\(https\?:\/\/[^)]*\)).*/\1/p' include/version.mk 2>/dev/null | tail -1
 }
 
+ib_phase_start 'package and repository preparation'
 # Some locally generated OpenWrt 25.x ImageBuilder archives contain APK
 # packages and Makefile support, but omit the repositories file expected by
 # apk. Recreate the standard release repository list from embedded metadata.
@@ -339,10 +421,20 @@ fi
 if [ -n "$CUSTOM_KEYS" ]; then
     log "Downloading custom keys..."
     for key_url in $CUSTOM_KEYS; do
-        wget -q --tries=5 --timeout=15 --retry-connrefused "$key_url" -P keys/ || warn "Failed to download key: $key_url"
+        if ! wget -q --tries=5 --timeout=15 --retry-connrefused "$key_url" -P keys/; then
+            [ "$VERIFY_APK_SIGNATURES" = "1" ] && error "Cannot download required APK signing key: $key_url"
+            warn "Failed to download key: $key_url"
+            continue
+        fi
         key_filename=$(basename "$key_url")
         key_id=${key_filename%.*}
         if [ -f "keys/$key_filename" ] && [ "$key_filename" != "$key_id" ]; then cp "keys/$key_filename" "keys/$key_id"; fi
+        if [ "$VERIFY_APK_SIGNATURES" = "1" ]; then
+            # shortcut: signed acceptance profiles pin one key; use URL-to-digest mapping for key rotation.
+            [[ "$CUSTOM_KEY_SHA256" =~ ^[0-9a-fA-F]{64}$ ]] || error "Signed APK mode requires one pinned CUSTOM_KEY_SHA256."
+            actual_key_sha256=$(sha256sum "keys/$key_filename" | awk '{print $1}')
+            [ "${actual_key_sha256,,}" = "${CUSTOM_KEY_SHA256,,}" ] || error "APK signing key SHA256 does not match its profile pin."
+        fi
     done
 fi
 
@@ -376,13 +468,25 @@ if [ -n "$CUSTOM_REPOS" ]; then
     fi
 fi
 
+if [ "$VERIFY_APK_SIGNATURES" = "1" ]; then
+    mkdir -p keys
+    (umask 077; openssl ecparam -name prime256v1 -genkey -noout -out keys/local-private-key.pem) || error "Cannot create temporary local APK signing key."
+    openssl ec -in keys/local-private-key.pem -pubout -out keys/local-public-key.pem || error "Cannot derive temporary local APK signing key."
+    chmod 600 keys/local-private-key.pem
+    chmod 644 keys/local-public-key.pem
+fi
+
 if [ -f "repositories" ] && [ -x "staging_dir/host/bin/apk" ]; then
     APK_ARCH="${REPO_ARCH:-$(config_value CONFIG_TARGET_ARCH_PACKAGES)}"
     if [ -n "$APK_ARCH" ]; then
         log "Checking APK package availability..."
         if [ -d "packages" ] && ls packages/*.apk 1>/dev/null 2>&1; then
             if [ ! -f "packages/packages.adb" ] || [ -n "$(find packages -maxdepth 1 -name '*.apk' -newer packages/packages.adb -print -quit 2>/dev/null)" ]; then
-                (cd packages && ../staging_dir/host/bin/apk mkndx --allow-untrusted --output packages.adb *.apk) >/dev/null 2>&1 || true
+                if [ "$VERIFY_APK_SIGNATURES" = "1" ]; then
+                    (cd packages && ../staging_dir/host/bin/apk mkndx --keys-dir ../keys --sign ../keys/local-private-key.pem --allow-untrusted --output packages.adb *.apk) >/dev/null 2>&1 || error "Cannot sign local APK package index."
+                else
+                    (cd packages && ../staging_dir/host/bin/apk mkndx --allow-untrusted --output packages.adb *.apk) >/dev/null 2>&1 || true
+                fi
             fi
         fi
 
@@ -394,6 +498,7 @@ if [ -f "repositories" ] && [ -x "staging_dir/host/bin/apk" ]; then
         APK_REPOSITORIES="$(realpath repositories)"
         APK_LOCAL_REPO="$(realpath packages/packages.adb 2>/dev/null || true)"
         APK_CHECK_ARGS=(--root "$APK_CHECK_ROOT" --repositories-file "$APK_REPOSITORIES" --allow-untrusted --cache-dir "$APK_CHECK_CACHE")
+        [ "$VERIFY_APK_SIGNATURES" = "1" ] && APK_CHECK_ARGS+=(--keys-dir "$(realpath keys)")
         [ -n "$APK_LOCAL_REPO" ] && APK_CHECK_ARGS+=(--repository "$APK_LOCAL_REPO")
 
         if "$APK_CHECK_BIN" "${APK_CHECK_ARGS[@]}" add --arch "$APK_ARCH" --initdb >/dev/null 2>&1; then
@@ -418,6 +523,8 @@ if [ -f "repositories" ] && [ -x "staging_dir/host/bin/apk" ]; then
 fi
 
 # === ПОДГОТОВКА OVERLAY ===
+ib_phase_finish
+ib_phase_start 'custom overlay preparation'
 log "Preparing custom files..."
 mkdir -p /tmp/clean_overlay || error "Cannot create overlay staging directory."
 if [ -d /overlay_files ]; then
@@ -425,22 +532,27 @@ if [ -d /overlay_files ]; then
 fi
 rm -f -- /tmp/clean_overlay/hooks.sh /tmp/clean_overlay/README.md
 routerfw_normalize_overlay_permissions /tmp/clean_overlay || error "Invalid custom overlay permissions."
+ib_phase_finish
 
 # --- 6. ЗАПУСК СБОРКИ (С ПОВТОРОМ) ---
+ib_phase_start 'make image'
 log "Starting make image for $TARGET_PROFILE..."
-# Жестко отключаем signature-check в .config (для локальных неподписанных/чужих APK)
 touch .config
 sed -i '/^CONFIG_SIGNATURE_CHECK=/d;/^# CONFIG_SIGNATURE_CHECK is not set/d' .config
-echo '# CONFIG_SIGNATURE_CHECK is not set' >> .config
+if [ "$VERIFY_APK_SIGNATURES" = "1" ]; then
+    echo 'CONFIG_SIGNATURE_CHECK=y' >> .config
+else
+    # Preserve legacy support for local unsigned APKs unless a profile opts into verification.
+    echo '# CONFIG_SIGNATURE_CHECK is not set' >> .config
+fi
 
 # Используем очищенный overlay (/tmp/clean_overlay), а не исходный
-# CONFIG_SIGNATURE_CHECK="" отключает проверку подписей локальных (и сетевых) APK
 MAKE_ARGS=(
     "PROFILE=$TARGET_PROFILE"
     "FILES=/tmp/clean_overlay"
     "PACKAGES=$PKGS"
-    "CONFIG_SIGNATURE_CHECK="
 )
+[ "$VERIFY_APK_SIGNATURES" = "1" ] && MAKE_ARGS+=("CONFIG_SIGNATURE_CHECK=y") || MAKE_ARGS+=("CONFIG_SIGNATURE_CHECK=")
 [ -n "$EXTRA_IMAGE_NAME" ] && MAKE_ARGS+=("EXTRA_IMAGE_NAME=$EXTRA_IMAGE_NAME")
 [ -n "$DISABLED_SERVICES" ] && MAKE_ARGS+=("DISABLED_SERVICES=$DISABLED_SERVICES")
 
@@ -459,13 +571,18 @@ done
 set +o pipefail
 
 [ $SUCCESS -eq 0 ] && error "Build failed after 2 attempts."
+ib_phase_finish
 
 # --- 7. СОХРАНЕНИЕ РЕЗУЛЬТАТОВ ---
+ib_phase_start 'artifact export and snapshot'
 log "Saving artifacts..."
 TARGET_DIR="$OUTPUT_BASE/$TIMESTAMP"
 mkdir -p "$TARGET_DIR"
 find bin/targets -type f -not -path "*/packages/*" -exec cp {} "$TARGET_DIR/" \;
-snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" imagebuilder "$TARGET_DIR/config.buildinfo"
+cp -- .config "$TARGET_DIR/config.buildinfo" || error "Could not save effective Image Builder configuration."
+snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" imagebuilder "$TARGET_DIR/config.buildinfo" \
+    /tmp/clean_overlay /overlay_files/hooks.sh 0 "$CACHE_FILE" "$IMAGEBUILDER_URL"
+ib_phase_finish
 
 # Метаданные ядра из profiles.json (версия и vermagic)
 META_FILE="$TARGET_DIR/profiles.json"
@@ -496,8 +613,12 @@ for f in "$TARGET_DIR"/*; do
 done
 
 ELAPSED=$(($(date +%s) - START_TIME))
+END_TIME_MS=$(ib_now_ms)
+printf '[TIME] %s ms | IB build total\n' "$((END_TIME_MS - BUILD_START_MS))"
+ib_print_slowest_phases
+IB_PROFILE_SUMMARY_DONE=1
 echo -e "\n============================================================"
 echo -e "=== Build completed in ${ELAPSED}s."
 echo -e "=== Artifacts: firmware_output/$REL_PATH/$TIMESTAMP"
 echo -e "============================================================\n"
-# checksum:MD5=08ba05dc54724fc903184892119a1d4f
+# checksum:MD5=2625cb2703192d5738855ae96fb9631c

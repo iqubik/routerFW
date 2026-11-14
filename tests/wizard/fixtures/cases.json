@@ -1,0 +1,62 @@
+{
+  "openwrt-release": {
+    "source": "OpenWrt", "release": "24.10.2", "target": "ramips", "subtarget": "mt7621",
+    "model_id": "fixture-device", "profile_name": "fixture_ow_release", "mirror": "official",
+    "extra_packages": "luci-app-firewall extra-package", "profiles_json": "profiles.json",
+    "listing": "openwrt-release.html"
+  },
+  "openwrt-snapshot": {
+    "source": "OpenWrt", "release": "snapshots", "target": "rockchip", "subtarget": "armv8",
+    "model_id": "fixture-device", "profile_name": "fixture_ow_snapshot", "mirror": "official",
+    "extra_packages": "luci-app-firewall extra-package", "profiles_json": "profiles.json",
+    "listing": "openwrt-snapshot.html"
+  },
+  "immortalwrt-release": {
+    "source": "ImmortalWrt", "release": "24.10.4", "target": "mediatek", "subtarget": "filogic",
+    "model_id": "fixture-device", "profile_name": "fixture_iw_release", "mirror": "sjtu",
+    "extra_packages": "luci-app-firewall extra-package", "profiles_json": "profiles.json",
+    "listing": "immortalwrt-release.html"
+  },
+  "immortalwrt-snapshot": {
+    "source": "ImmortalWrt", "release": "snapshots", "target": "x86", "subtarget": "64",
+    "model_id": "fixture-device", "profile_name": "fixture_iw_snapshot", "mirror": "official",
+    "extra_packages": "luci-app-firewall extra-package", "profiles_json": "profiles.json",
+    "listing": "immortalwrt-snapshot.html"
+  },
+  "openwrt-legacy-ipk": {
+    "source": "OpenWrt", "release": "19.07.10", "target": "ar71xx", "subtarget": "tiny",
+    "model_id": "fixture-device", "profile_name": "fixture_ow_legacy", "mirror": "official",
+    "extra_packages": "luci-app-firewall extra-package", "profiles_json": "profiles.json",
+    "listing": "openwrt-legacy.html"
+  },
+  "unknown-target": {
+    "source": "OpenWrt", "release": "24.10.2", "target": "unknown-target", "subtarget": "generic",
+    "model_id": "fixture-device", "profile_name": "must_not_be_written", "mirror": "official",
+    "extra_packages": "luci", "profiles_json": "profiles.json", "listing": "openwrt-release.html"
+  },
+  "unknown-subtarget": {
+    "source": "ImmortalWrt", "release": "24.10.4", "target": "mediatek", "subtarget": "unknown-subtarget",
+    "model_id": "fixture-device", "profile_name": "must_not_write_unknown_subtarget", "mirror": "official",
+    "extra_packages": "luci", "profiles_json": "profiles.json", "listing": "immortalwrt-release.html"
+  },
+  "invalid-profile-json": {
+    "source": "OpenWrt", "release": "24.10.2", "target": "ramips", "subtarget": "mt7621",
+    "model_id": "fixture-device", "profile_name": "must_not_write_invalid_json", "mirror": "official",
+    "extra_packages": "luci", "profiles_json": "profiles-invalid.json", "listing": "openwrt-release.html"
+  },
+  "missing-profile": {
+    "source": "OpenWrt", "release": "24.10.2", "target": "ramips", "subtarget": "mt7621",
+    "model_id": "fixture-device", "profile_name": "must_not_write_missing_profile", "mirror": "official",
+    "extra_packages": "luci", "profiles_json": "profiles-missing-profile.json", "listing": "openwrt-release.html"
+  },
+  "empty-profiles": {
+    "source": "OpenWrt", "release": "24.10.2", "target": "ramips", "subtarget": "mt7621",
+    "model_id": "fixture-device", "profile_name": "must_not_write_empty_profiles", "mirror": "official",
+    "extra_packages": "luci", "profiles_json": "profiles-empty.json", "listing": "openwrt-release.html"
+  },
+  "missing-imagebuilder": {
+    "source": "OpenWrt", "release": "24.10.2", "target": "ramips", "subtarget": "mt7621",
+    "model_id": "fixture-device", "profile_name": "must_not_write_missing_ib", "mirror": "official",
+    "extra_packages": "luci", "profiles_json": "profiles.json", "listing": "empty-listing.html"
+  }
+}

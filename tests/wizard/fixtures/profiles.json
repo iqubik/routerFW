@@ -1,0 +1,9 @@
+{
+  "default_packages": ["base-files", "remove-me", "zlib"],
+  "profiles": {
+    "fixture-device": {
+      "titles": [{"title": "Fixture Router"}],
+      "device_packages": ["-remove-me", "luci", "routerfw-test", "routerfw-test"]
+    }
+  }
+}

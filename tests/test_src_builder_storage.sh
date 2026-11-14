@@ -11,6 +11,16 @@ TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 
 awk '
+    /^# BEGIN SOURCE BUILD PROFILE HELPERS/ { in_block=1; next }
+    /^# END SOURCE BUILD PROFILE HELPERS/ { in_block=0; done=1; exit }
+    in_block { print }
+    END { if (!done) exit 1 }
+' "$SOURCE" > "$TMP/profile_helpers.sh"
+bash -n "$TMP/profile_helpers.sh"
+# shellcheck source=/dev/null
+source "$TMP/profile_helpers.sh"
+
+awk '
     /^# BEGIN SOURCE STORAGE HEALTH HELPERS / { in_block=1; next }
     /^# END SOURCE STORAGE HEALTH HELPERS/ { in_block=0; done=1; exit }
     in_block { print }
@@ -359,7 +369,7 @@ pass 'SHA mismatch first seen in make world -> remove, redownload, resume compil
 # with mock make/df and without touching real OpenWrt volumes.
 sed -n "/^storage_check 'before make download' || exit 1$/,/^# 6. СОХРАНЕНИЕ/p" "$SOURCE" | sed '$d' > "$TMP/compile_flow.sh"
 bash -n "$TMP/compile_flow.sh"
-if ! grep -Fq 'run_source_compile "${MAKE_ARGS[@]}" || exit 1' "$TMP/compile_flow.sh"; then
+if ! grep -Fq 'source_measure '\''make world compile'\'' run_source_compile "${MAKE_ARGS[@]}"' "$TMP/compile_flow.sh"; then
     printf '[FAIL] main compile call not found in extracted orchestration\n' >&2
     exit 1
 fi
@@ -444,9 +454,10 @@ assert_calls 'download'
 pass 'main orchestration failed precompile probe -> no compile'
 
 # Guard that production actually calls the health probe at both stages.
-for hook in "storage_check 'before make download' || exit 1" "storage_check 'before compile' || exit 1" 'run_source_download || exit 1' 'run_source_compile "${MAKE_ARGS[@]}" || exit 1'; do
+for hook in "storage_check 'before make download' || exit 1" "storage_check 'before compile' || exit 1" 'run_source_download || exit 1'; do
     assert_contains "$SOURCE" "$hook"
 done
+assert_contains "$SOURCE" 'source_measure '\''make world compile'\'' run_source_compile "${MAKE_ARGS[@]}"'
 pass 'production call-site wiring present'
 
 printf '\nSource Builder storage tests: %s PASS, 0 FAIL\n' "$OK"

@@ -105,9 +105,48 @@ The **padavanonly** repository is used in this lesson for a reason. For MediaTek
 
 For ready-made images for other models or vanilla OpenWrt, see the 4pda discussion and [Releases](https://github.com/iqubik/routerFW/releases); for your own customization, use the builder and the appropriate repository in the profile.
 
+### Source Builder profiling
+
+Every Source Builder run reports the duration of its main phases, total build time, the five slowest phases, and CCache counter deltas for `make download` and compilation. CCache statistics are cumulative and are not reset; the log reports the difference between samples.
+
+The artifact validator checks the build snapshot and image integrity independently of later profile edits. Current-profile drift is a warning by default; `--strict-profile` promotes it to a failure.
+
+To additionally time the `target/linux/compile`, `target/linux/install`, and `target/imagebuilder/install` make targets, enable GNU Make tracing before launching the builder:
+
+```powershell
+$env:ROUTERFW_SRC_PROFILE = "1"
+```
+
+In `cmd.exe`:
+
+```bat
+set ROUTERFW_SRC_PROFILE=1
+```
+
+Then run the usual BAT or SH builder. The extra tracing changes GNU Make diagnostics only; it does not split or reorder build targets.
+
+### Inspecting firmware contents
+
+Start the interactive audit menu:
+
+```powershell
+& .\tools\runtime\python313\python.exe -B .\scripts\audit_firmware.py
+```
+
+Or pass a build collection, image and profile through the CLI:
+
+```powershell
+& .\tools\runtime\python313\python.exe -B .\scripts\validate_build.py `
+  firmware_output\sourcebuilder\<profile>\<build> --profile <profile> --rootfs-audit
+```
+
+`audit_firmware.py` opens the selected sysupgrade image in Docker. The inspector recognizes FIT/U-Boot wrappers, Sercomm factory images, SquashFS, ext4, EROFS, JFFS2, UBI/UBIFS, tar/cpio, and gzip/xz/zstd-compressed variants; extraction runs in the container's temporary filesystem with memory, CPU, time, and decompressed-size limits, not in the project tree. The report and complete rootfs JSON snapshot are saved under `artifacts/firmware_audit/`. Extraction errors are written to the JSON report as FAIL, and dependent checks are marked UNVERIFIED.
+
+The audit compares effective overlay files with rootfs, installed packages with the build manifest, module vermagic with the kernel release/package, and records rootfs paths, types, modes, owners, sizes, hashes and symlink targets. Source Builder snapshots record successful hook execution and the overlay after hooks. Image Builder does not execute hooks. A build without a snapshot receives a provenance check FAIL, while available firmware and rootfs checks still run; rebuild it with the current builder to verify provenance.
+
 ---
 
 **Summary:** You have completed a Source Builder workflow using `make defconfig` and a source compilation. It lets the OpenWrt build system resolve configuration dependencies, but it cannot guarantee compatibility of every third-party package or modification. This is a more complete workflow than simply editing `SRC_EXTRA_CONFIG`.
 
 In the next advanced lesson, we will show you how to embed your own files into SourceBuild and how to work with build files and VerMagic.
-# checksum:MD5=f5285e439d1bc2992942182cf414d4d4
+# checksum:MD5=adb7e8072556cf4b22d213cad82cf0ed

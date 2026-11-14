@@ -16,12 +16,14 @@ C_MAG='\033[0;35m'
 C_RST='\033[0m'
 
 # --- ПРОВЕРКА ЗАВИСИМОСТЕЙ ---
+if [ "${1:-}" != --contract-test ]; then
 for cmd in curl jq; do
     if ! command -v $cmd &> /dev/null; then
         echo -e "${C_RED}Error: '$cmd' not found. Install it (sudo apt install $cmd)${C_RST}"
         exit 1
     fi
 done
+fi
 
 # --- ЛОКАЛИЗАЦИЯ ---
 FORCE_LANG="AUTO"
@@ -93,7 +95,7 @@ fi
 
 # --- ИНИЦИАЛИЗАЦИЯ ---
 PROFILES_DIR="./profiles"
-mkdir -p "$PROFILES_DIR"
+if [ "${1:-}" != --contract-test ]; then mkdir -p "$PROFILES_DIR"; fi
 
 # Состояние
 SOURCE=""
@@ -169,6 +171,151 @@ read_selection() {
     done
 }
 
+source_details() {
+    case "$1" in
+        OpenWrt) printf '%s\n' 'https://downloads.openwrt.org' 'https://github.com/openwrt/openwrt.git' ;;
+        ImmortalWrt) printf '%s\n' 'https://downloads.immortalwrt.org' 'https://github.com/immortalwrt/immortalwrt.git' ;;
+        *) echo "Unsupported firmware source: $1" >&2; return 2 ;;
+    esac
+}
+
+target_arch() {
+    case "$1" in
+        ramips) echo mipsel_24kc ;;
+        ath79|ar71xx|lantiq|realtek) echo mips_24kc ;;
+        x86) [ "$2" = 64 ] && echo x86_64 || echo i386_pentium4 ;;
+        mediatek) [[ "$2" =~ mt798|mt7622|filogic ]] && echo aarch64_cortex-a53 || { [ "$2" = mt7623 ] && echo arm_cortex-a7_neon-vfpv4 || { echo "Unsupported target architecture: $1/$2" >&2; return 2; }; } ;;
+        mvebu) [ "$2" = cortexa72 ] && echo aarch64_cortex-a72 || echo arm_cortex-a9_vfpv3-d16 ;;
+        ipq40xx) echo arm_cortex-a7_neon-vfpv4 ;;
+        ipq806x) echo arm_cortex-a15_neon-vfpv4 ;;
+        rockchip) echo aarch64_generic ;;
+        bcm27xx) [ "$2" = bcm2711 ] && echo aarch64_cortex-a72 || { [ "$2" = bcm2710 ] && echo aarch64_cortex-a53 || echo arm_arm1176jzf-s_vfp; } ;;
+        sunxi) echo arm_cortex-a7_neon-vfpv4 ;;
+        layerscape) [ "$2" = 64b ] && echo aarch64_generic || echo arm_cortex-a7_neon-vfpv4 ;;
+        *64*) echo aarch64_generic ;;
+        *) echo "Unsupported target architecture: $1/$2" >&2; return 2 ;;
+    esac
+}
+
+profile_packages() {
+    local profile_json="$1" model_id="$2"
+    jq -er --arg id "$model_id" 'if (.default_packages | type) != "array" or (.profiles | type) != "object" or .profiles[$id] == null then error("invalid profiles.json or missing profile") else ((.default_packages - [.profiles[$id].device_packages[]? | select(startswith("-")) | ltrimstr("-")]) + [.profiles[$id].device_packages[]? | select(startswith("-") | not)] | unique | join(" ")) end' "$profile_json"
+}
+
+render_profile() {
+    local profile_name="$1" model_id="$2" source="$3" release="$4" packages="$5" ib_url="$6"
+    local repo_url="$7" branch="$8" target="$9" subtarget="${10}" arch="${11}"
+    cat <<EOF
+# === Profile for $model_id ($source $release) ===
+
+PROFILE_NAME="$profile_name"
+TARGET_PROFILE="$model_id"
+
+COMMON_LIST="$packages"
+
+# === IMAGE BUILDER CONFIG
+IMAGEBUILDER_URL="$ib_url"
+#CUSTOM_KEYS="https://fantastic-packages.github.io/packages/releases/24.10/53ff2b6672243d28.pub"
+#CUSTOM_REPOS="src/gz fantastic_luci https://fantastic-packages.github.io/packages/releases/24.10/packages/$arch/luci
+#src/gz fantastic_packages https://fantastic-packages.github.io/packages/releases/24.10/packages/$arch/packages
+#src/gz fantastic_special https://fantastic-packages.github.io/packages/releases/24.10/packages/$arch/special"
+#DISABLED_SERVICES="transmission-daemon minidlna"
+IMAGE_PKGS="\$COMMON_LIST"
+#IMAGE_EXTRA_NAME="custom"
+
+# === Extra config options
+#ROOTFS_SIZE="512"
+#KERNEL_SIZE="64"
+
+# === SOURCE BUILDER CONFIG
+SRC_REPO="$repo_url"
+SRC_BRANCH="$branch"
+SRC_TARGET="$target"
+SRC_SUBTARGET="$subtarget"
+SRC_ARCH="$arch"
+SRC_PACKAGES="\$IMAGE_PKGS"
+# Number of cores, "safe" (all-1), or "debug" for single-core verbose build
+SRC_CORES="safe"
+
+## SPACE SAVING (For 4MB / 8MB flash devices)
+#    - CONFIG_LUCI_SRCDIET=y      -> Compresses Lua/JS in LuCI (saves ~100-200KB)
+#    - CONFIG_IPV6=n              -> Completely removes IPv6 support (saves ~300KB)
+#    - CONFIG_KERNEL_DEBUG_INFO=n -> Removes debugging information from the kernel
+#    - CONFIG_STRIP_KERNEL_EXPORTS=y -> Strips kernel export symbols (if no external kmods needed)
+## FILE SYSTEMS (For SD cards / x86 / NanoPi)
+#    By default, SquashFS (Read-Only) is created. EXT4 is recommended for SBCs.
+#    - CONFIG_TARGET_ROOTFS_SQUASHFS=n -> Disable SquashFS
+#    - CONFIG_TARGET_ROOTFS_EXT4FS=y   -> Enable EXT4 (Read/Write partition)
+#    - CONFIG_TARGET_ROOTFS_TARGZ=y    -> Create an archive (for containers/backups)
+## DEBUGGING AND LOGS
+#    - CONFIG_KERNEL_PRINTK=n     -> Disables boot log output to console (quiet boot)
+#    - CONFIG_BUILD_LOG=y         -> Saves build logs for each package (to debug build errors)
+## FORCED MODULE INCLUSION
+#    If a package fails to install via SRC_PACKAGES, you can force-enable it here.
+# CONFIG_PACKAGE_kmod-usb-net-rndis=y
+
+SRC_EXTRA_CONFIG='CONFIG_TARGET_$target=y
+CONFIG_TARGET_${target}_${subtarget}=y
+CONFIG_TARGET_${target}_${subtarget}_DEVICE_${model_id}=y
+CONFIG_DEVEL=y
+CONFIG_CCACHE=y
+CONFIG_CCACHE_DIR="/ccache"'
+EOF
+}
+
+write_profile_safely() {
+    local path="$1" content="$2" allow_overwrite="${3:-no}" tmp_file
+    [ -d "$(dirname "$path")" ] || { echo 'Profile output directory is missing' >&2; return 2; }
+    [ ! -e "$path" ] || [ "$allow_overwrite" = yes ] || { echo 'Profile already exists; overwrite was not authorized' >&2; return 2; }
+    tmp_file=$(mktemp "${path}.tmp.XXXXXX") || return 2
+    if ! printf '%s\n' "$content" >"$tmp_file"; then rm -f -- "$tmp_file"; return 2; fi
+    if [ "$allow_overwrite" = yes ]; then
+        mv -f -- "$tmp_file" "$path"
+    else
+        if ! ln -- "$tmp_file" "$path"; then rm -f -- "$tmp_file"; echo 'Profile already exists; overwrite was not authorized' >&2; return 2; fi
+        rm -f -- "$tmp_file"
+    fi
+}
+
+wizard_contract_test() {
+    local fixture_root="$1" case_id="$2" out_dir="$3" overwrite="${4:-no}"
+    local repo_root source release target subtarget model profile mirror listing base repo release_path final_url ib_file ib_url branch arch packages extra
+    repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+    [ "$(realpath "$fixture_root")" = "$(realpath "$repo_root/tests/wizard/fixtures")" ] || { echo "Fixture root is not checked-in fixture directory" >&2; return 2; }
+    case "$(realpath -m "$out_dir")" in "$(realpath -m "$repo_root/tmp")"/*) ;; *) echo "Contract output must stay under repository tmp" >&2; return 2;; esac
+    local python="${ROUTERFW_CONTRACT_PYTHON:-python3}"
+    mapfile -t fixture_data < <("$python" -B "$repo_root/tests/wizard/fixture_data.py" "$fixture_root" "$case_id") || return 2
+    [ "${#fixture_data[@]}" -eq 10 ] || { echo 'Invalid wizard fixture data' >&2; return 2; }
+    local i; for i in "${!fixture_data[@]}"; do fixture_data[$i]="${fixture_data[$i]%$'\r'}"; done
+    source="${fixture_data[0]}"; release="${fixture_data[1]}"; target="${fixture_data[2]}"; subtarget="${fixture_data[3]}"
+    model="${fixture_data[4]}"; profile="${fixture_data[5]}"; mirror="${fixture_data[6]}"; extra="${fixture_data[7]}"
+    source_data=($(source_details "$source")) || return 2
+    base="${source_data[0]}"; repo="${source_data[1]}"; listing="$fixture_root/${fixture_data[8]}"; packages_file="$fixture_root/${fixture_data[9]}"
+    release_path=$([ "$release" = snapshots ] && echo snapshots || echo "releases/$release")
+    final_url="$base/$release_path/targets/$target/$subtarget/"
+    packages=$(profile_packages "$packages_file" "$model") || { echo 'Invalid profiles.json or missing profile packages' >&2; return 2; }
+    packages=$(printf '%s %s\n' "$packages" "$extra" | xargs -n1 | sort -u | xargs)
+    ib_file=$(grep -oE '(openwrt|immortalwrt)-imagebuilder-[^" ]+\.tar\.(xz|zst)' "$listing" | head -n1)
+    [ -n "$ib_file" ] || { echo 'ImageBuilder archive is missing' >&2; return 2; }
+    ib_url="${final_url}${ib_file}"
+    if [ "$source" = ImmortalWrt ]; then
+        case "$mirror" in sjtu) ib_url="${ib_url/downloads.immortalwrt.org/mirrors.sjtug.sjtu.edu.cn/immortalwrt}";; pku) ib_url="${ib_url/downloads.immortalwrt.org/mirrors.pku.edu.cn/immortalwrt}";; kyaru) ib_url="${ib_url/downloads.immortalwrt.org/immortalwrt.kyarucloud.moe}";; esac
+    fi
+    arch=$(target_arch "$target" "$subtarget") || return 2
+    branch=$([ "$release" = snapshots ] && echo master || echo "v$release")
+    mkdir -p "$out_dir" || return 2
+    local out="$out_dir/$profile.conf"
+    local content
+    content=$(render_profile "$profile" "$model" "$source" "$release" "$packages" "$ib_url" "$repo" "$branch" "$target" "$subtarget" "$arch") || return 2
+    write_profile_safely "$out" "$content" "$overwrite" || return 2
+    echo "[OK] $case_id $arch"
+}
+
+if [ "${1:-}" = --contract-test ]; then
+    wizard_contract_test "${2:-}" "${3:-}" "${4:-}" "${5:-no}" || { echo '[WIZARD CONTRACT ERROR]' >&2; exit 2; }
+    exit 0
+fi
+
 # --- ОСНОВНОЙ ЦИКЛ ---
 while true; do
     case $STEP in
@@ -176,11 +323,9 @@ while true; do
             SOURCE=""; show_header "${L[Step1_Title]}" 1
             echo " 1. ${L[Step1_OW]}"; echo " 2. ${L[Step1_IW]}"
             read_selection 2 false; sel=$?
-            if [ $sel -eq 1 ]; then
-                SOURCE="OpenWrt"; BASE_URL="https://downloads.openwrt.org"; REPO_URL="https://github.com/openwrt/openwrt.git"
-            else
-                SOURCE="ImmortalWrt"; BASE_URL="https://downloads.immortalwrt.org"; REPO_URL="https://github.com/immortalwrt/immortalwrt.git"
-            fi
+            [ $sel -eq 1 ] && SOURCE="OpenWrt" || SOURCE="ImmortalWrt"
+            mapfile -t source_data < <(source_details "$SOURCE") || exit 2
+            BASE_URL="${source_data[0]}"; REPO_URL="${source_data[1]}"
             LAST_STEP=1; ((STEP++))
             ;;
         2) # Выбор релиза
@@ -255,7 +400,7 @@ while true; do
             for p in $device_pkgs; do if [[ $p == -* ]]; then pkgs_to_remove+=" ${p:1}"; else pkgs_to_add+=" $p"; fi; done
             final_list=""
             for p in $DEF_PKGS; do [[ " $pkgs_to_remove " == *" $p "* ]] || final_list+=" $p"; done
-            DEF_PKGS=$(echo "$final_list $pkgs_to_add" | xargs -n1 | sort -u | xargs)
+            DEF_PKGS=$(profile_packages <(printf '%s\n' "$p_json") "$MODEL_ID") || { echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; ((STEP--)); continue; }
             LAST_STEP=5; ((STEP++))
             ;;
         6) # Финализация
@@ -286,33 +431,14 @@ while true; do
             FINAL_COMMON_LIST=$(echo "$DEF_PKGS $extra" | xargs -n1 | sort -u | xargs)
 
             # Полный Маппинг архитектуры (Mirror PS1)
-            case "$TARGET" in
-                ramips) ARCH="mipsel_24kc" ;;
-                ath79|ar71xx|lantiq|realtek) ARCH="mips_24kc" ;;
-                x86) [ "$SUBTARGET" == "64" ] && ARCH="x86_64" || ARCH="i386_pentium4" ;;
-                mediatek) 
-                    if [[ "$SUBTARGET" =~ mt798|mt7622|filogic ]]; then ARCH="aarch64_cortex-a53"
-                    elif [ "$SUBTARGET" == "mt7623" ]; then ARCH="arm_cortex-a7_neon-vfpv4"
-                    else ARCH="mipsel_24kc"; fi ;;
-                mvebu) [ "$SUBTARGET" == "cortexa72" ] && ARCH="aarch64_cortex-a72" || ARCH="arm_cortex-a9_vfpv3-d16" ;;
-                ipq40xx) ARCH="arm_cortex-a7_neon-vfpv4" ;;
-                ipq806x) ARCH="arm_cortex-a15_neon-vfpv4" ;;
-                rockchip) ARCH="aarch64_generic" ;;
-                bcm27xx) 
-                    if [ "$SUBTARGET" == "bcm2711" ]; then ARCH="aarch64_cortex-a72"
-                    elif [ "$SUBTARGET" == "bcm2710" ]; then ARCH="aarch64_cortex-a53"
-                    else ARCH="arm_arm1176jzf-s_vfp"; fi ;;
-                sunxi) ARCH="arm_cortex-a7_neon-vfpv4" ;;
-                layerscape) [ "$SUBTARGET" == "64b" ] && ARCH="aarch64_generic" || ARCH="arm_cortex-a7_neon-vfpv4" ;;
-                *64*) ARCH="aarch64_generic" ;;
-                *) ARCH="mipsel_24kc" ;;
-            esac
+            ARCH=$(target_arch "$TARGET" "$SUBTARGET") || { echo -e "${C_RED}Unsupported architecture; profile not written.${C_RST}"; ((STEP--)); continue; }
 
             # Имя файла (Полное)
             ver_clean=$(echo "$RELEASE" | sed 's/\.//g;s/snapshots/snap/')
             src_short=$([ "$SOURCE" == "ImmortalWrt" ] && echo "iw" || echo "ow")
             mod_clean=$(echo "$MODEL_ID" | tr '-' '_')
             def_name="${mod_clean}_${ver_clean}_${src_short}_full"
+            allow_overwrite=no
 
             while true; do
                 echo -ne "\n${C_GRY}${L[Step6_FileName]} [$def_name]: ${C_RST}"
@@ -324,70 +450,15 @@ while true; do
                     echo -e " ${C_YEL}${L[Step6_Exists]}${C_RST}"
                     read -p " ${L[Step6_Overwrite]} (y/n) [n]: " ovr
                     [[ "$ovr" == "y" ]] || continue
+                    allow_overwrite=yes
                 fi
                 break
             done
 
             branch=$([ "$RELEASE" == "snapshots" ] && echo "master" || echo "v$RELEASE")
 
-            # Генерация (По образцу NanoPi R5C)
-            cat <<EOF > "$conf_path"
-# === Profile for $MODEL_ID ($SOURCE $RELEASE) ===
-
-PROFILE_NAME="$profile_name"
-TARGET_PROFILE="$MODEL_ID"
-
-COMMON_LIST="$FINAL_COMMON_LIST"
-
-# === IMAGE BUILDER CONFIG
-IMAGEBUILDER_URL="$IB_URL"
-#CUSTOM_KEYS="https://fantastic-packages.github.io/packages/releases/24.10/53ff2b6672243d28.pub"
-#CUSTOM_REPOS="src/gz fantastic_luci https://fantastic-packages.github.io/packages/releases/24.10/packages/$ARCH/luci
-#src/gz fantastic_packages https://fantastic-packages.github.io/packages/releases/24.10/packages/$ARCH/packages
-#src/gz fantastic_special https://fantastic-packages.github.io/packages/releases/24.10/packages/$ARCH/special"
-#DISABLED_SERVICES="transmission-daemon minidlna"
-IMAGE_PKGS="\$COMMON_LIST"
-#IMAGE_EXTRA_NAME="custom"
-
-# === Extra config options
-#ROOTFS_SIZE="512"
-#KERNEL_SIZE="64"
-
-# === SOURCE BUILDER CONFIG
-SRC_REPO="$REPO_URL"
-SRC_BRANCH="$branch"
-SRC_TARGET="$TARGET"
-SRC_SUBTARGET="$SUBTARGET"
-SRC_ARCH="$ARCH"
-SRC_PACKAGES="\$IMAGE_PKGS"
-# Number of cores, "safe" (all-1), or "debug" for single-core verbose build
-SRC_CORES="safe"
-
-## SPACE SAVING (For 4MB / 8MB flash devices)
-#    - CONFIG_LUCI_SRCDIET=y      -> Compresses Lua/JS in LuCI (saves ~100-200KB)
-#    - CONFIG_IPV6=n              -> Completely removes IPv6 support (saves ~300KB)
-#    - CONFIG_KERNEL_DEBUG_INFO=n -> Removes debugging information from the kernel
-#    - CONFIG_STRIP_KERNEL_EXPORTS=y -> Strips kernel export symbols (if no external kmods needed)
-## FILE SYSTEMS (For SD cards / x86 / NanoPi)
-#    By default, SquashFS (Read-Only) is created. EXT4 is recommended for SBCs.
-#    - CONFIG_TARGET_ROOTFS_SQUASHFS=n -> Disable SquashFS
-#    - CONFIG_TARGET_ROOTFS_EXT4FS=y   -> Enable EXT4 (Read/Write partition)
-#    - CONFIG_TARGET_ROOTFS_TARGZ=y    -> Create an archive (for containers/backups)
-## DEBUGGING AND LOGS
-#    - CONFIG_KERNEL_PRINTK=n     -> Disables boot log output to console (quiet boot)
-#    - CONFIG_BUILD_LOG=y         -> Saves build logs for each package (to debug build errors)
-## FORCED MODULE INCLUSION
-#    If a package fails to install via SRC_PACKAGES, you can force-enable it here.
-# CONFIG_PACKAGE_kmod-usb-net-rndis=y
-
-SRC_EXTRA_CONFIG='CONFIG_TARGET_${TARGET}=y
-CONFIG_TARGET_${TARGET}_${SUBTARGET}=y
-CONFIG_TARGET_${TARGET}_${SUBTARGET}_DEVICE_${MODEL_ID}=y
-CONFIG_DEVEL=y
-CONFIG_CCACHE=y
-CONFIG_CCACHE_DIR="/ccache"'
-
-EOF
+            content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}Profile render failed${C_RST}"; ((STEP--)); continue; }
+            write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}Profile save failed${C_RST}"; continue; }
             echo -e "\n${C_GRN}[OK] ${L[Step6_Saved]} $conf_path${C_RST}"
             echo -e "\n${L[FinalAction]}"
             read -r final_act

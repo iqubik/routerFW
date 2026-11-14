@@ -1,0 +1,8 @@
+{
+  "openwrt-release": {"repo": "https://github.com/openwrt/openwrt.git", "branch": "v24.10.2", "target": "ramips", "subtarget": "mt7621", "arch": "mipsel_24kc", "ib_url": "https://downloads.openwrt.org/releases/24.10.2/targets/ramips/mt7621/openwrt-imagebuilder-ramips-mt7621.Linux-x86_64.tar.zst"},
+  "openwrt-snapshot": {"repo": "https://github.com/openwrt/openwrt.git", "branch": "master", "target": "rockchip", "subtarget": "armv8", "arch": "aarch64_generic", "ib_url": "https://downloads.openwrt.org/snapshots/targets/rockchip/armv8/openwrt-imagebuilder-rockchip-armv8.Linux-x86_64.tar.zst"},
+  "immortalwrt-release": {"repo": "https://github.com/immortalwrt/immortalwrt.git", "branch": "v24.10.4", "target": "mediatek", "subtarget": "filogic", "arch": "aarch64_cortex-a53", "ib_url": "https://mirrors.sjtug.sjtu.edu.cn/immortalwrt/releases/24.10.4/targets/mediatek/filogic/immortalwrt-imagebuilder-mediatek-filogic.Linux-x86_64.tar.zst"},
+  "immortalwrt-snapshot": {"repo": "https://github.com/immortalwrt/immortalwrt.git", "branch": "master", "target": "x86", "subtarget": "64", "arch": "x86_64", "ib_url": "https://downloads.immortalwrt.org/snapshots/targets/x86/64/immortalwrt-imagebuilder-x86-64.Linux-x86_64.tar.zst"},
+  "openwrt-legacy-ipk": {"repo": "https://github.com/openwrt/openwrt.git", "branch": "v19.07.10", "target": "ar71xx", "subtarget": "tiny", "arch": "mips_24kc", "ib_url": "https://downloads.openwrt.org/releases/19.07.10/targets/ar71xx/tiny/openwrt-imagebuilder-ar71xx-tiny.Linux-x86_64.tar.xz"},
+  "packages": "base-files extra-package luci luci-app-firewall routerfw-test zlib"
+}

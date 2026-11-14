@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,19 @@ def tree_hash(path):
 def profile_values(path):
     """Read only simple profile assignments; never source/evaluate profile text."""
     values: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    logical_lines = []
+    pending = ""
+    for line in lines:
+        current = pending + line
+        if current.rstrip().endswith("\\"):
+            pending = current.rstrip()[:-1] + " "
+            continue
+        logical_lines.append(current)
+        pending = ""
+    if pending:
+        logical_lines.append(pending)
+    for line in logical_lines:
         match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
         if not match:
             continue
@@ -52,14 +65,33 @@ def profile_values(path):
     return values
 
 
+def image_target_profile(metadata, image):
+    profiles = metadata.get("profiles") if isinstance(metadata, dict) else None
+    image = Path(image)
+    if not isinstance(profiles, dict) or not image.is_file():
+        return None
+    size, digest = image.stat().st_size, sha256(image).lower()
+    matches = set()
+    for target_id, profile in profiles.items():
+        images = profile.get("images") if isinstance(profile, dict) else None
+        if not isinstance(images, list):
+            continue
+        if any(isinstance(item, dict) and item.get("name") == image.name
+               and ("size" not in item or (type(item.get("size")) is int and item["size"] == size))
+               and isinstance(item.get("sha256"), str) and item["sha256"].lower() == digest
+               for item in images):
+            matches.add(target_id)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def profile_packages(values):
     raw = values.get("SRC_PACKAGES", values.get("IMAGE_PKGS", values.get("PKGS", "")))
     for _ in range(4):
         raw = re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?",
                      lambda match: values.get(match.group(1), match.group(0)), raw)
     words = raw.split()
-    return ({word for word in words if not word.startswith("-")},
-            {word[1:] for word in words if word.startswith("-") and len(word) > 1})
+    excluded = {word[1:] for word in words if word.startswith("-") and len(word) > 1}
+    return ({word for word in words if not word.startswith("-")} - excluded, excluded)
 
 
 def capture(profile, profile_id, inputs, destination):
@@ -73,13 +105,39 @@ def capture(profile, profile_id, inputs, destination):
         "profile_sha256": sha256(profile),
         "inputs": input_hashes,
     }
+    target_profile = profile_values(profile).get("TARGET_PROFILE", "").strip("\"'")
+    if re.fullmatch(r"[A-Za-z0-9._-]+", target_profile):
+        snapshot["target_profile"] = target_profile
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def finalize(capture_file, output, mode, config):
+def overlay_inventory(path):
+    if not path:
+        return None
+    root = Path(path)
+    entries = []
+    if root.is_dir():
+        for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+            if item.is_symlink():
+                entries.append({"path": item.relative_to(root).as_posix(), "type": "symlink",
+                                "target": os.readlink(item), "mode": item.lstat().st_mode & 0o777})
+            elif item.is_file():
+                entries.append({"path": item.relative_to(root).as_posix(), "type": "file",
+                                "sha256": sha256(item), "size": item.stat().st_size,
+                                "mode": item.stat().st_mode & 0o777})
+    return entries
+
+
+def finalize(capture_file, output, mode, config, overlay=None, hook=None, hooks_executed=False):
     snapshot = json.loads(capture_file.read_text(encoding="utf-8"))
     snapshot.update({"mode": mode, "config_sha256": sha256(config) if config and config.is_file() else None})
+    if overlay:
+        snapshot["rootfs_overlay"] = overlay_inventory(overlay)
+    if hook:
+        hook = Path(hook)
+        snapshot["hooks"] = {"present": hook.is_file(), "sha256": sha256(hook) if hook.is_file() else None,
+                             "executed": bool(hooks_executed)}
     (output / SNAPSHOT).write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     checksums = output / "sha256sums"
     upstream = output / ".routerfw-upstream.sha256sums"
@@ -93,7 +151,7 @@ def finalize(capture_file, output, mode, config):
     ), encoding="utf-8")
 
 
-def verify(output, profile_id):
+def verify(output, profile_id, strict_profile=False, selected_image=None):
     checks = []
     def add(name, ok, detail):
         checks.append((name, ok, detail))
@@ -130,16 +188,31 @@ def verify(output, profile_id):
         try:
             metadata = json.loads(profiles_json.read_text(encoding="utf-8"))
             profile = ROOT / "profiles" / f"{profile_id}.conf" if profile_id else None
-            target_id = profile_values(profile).get("TARGET_PROFILE") if profile and profile.is_file() else None
+            snapshot_file = output / SNAPSHOT
+            try:
+                snapshot_data = json.loads(snapshot_file.read_text(encoding="utf-8")) if snapshot_file.is_file() else {}
+            except (OSError, ValueError):
+                snapshot_data = {}
+            if not isinstance(snapshot_data, dict):
+                snapshot_data = {}
+            target_id = snapshot_data.get("target_profile")
+            if profile_id and snapshot_data.get("profile_id") != profile_id:
+                target_id = None
+            if (not isinstance(target_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", target_id)):
+                target_id = None
+            if (not target_id and profile_id and profile and profile.is_file()
+                    and snapshot_data.get("profile_sha256") == sha256(profile)):
+                target_id = profile_values(profile).get("TARGET_PROFILE")
             available = metadata.get("profiles") if isinstance(metadata, dict) else None
             if not isinstance(available, dict):
                 raise ValueError("profiles.json must contain a profiles object")
+            if not target_id and selected_image is not None:
+                target_id = image_target_profile(metadata, selected_image)
             # An explicit profile must never silently validate an unrelated entry.
             if profile_id:
-                selected = next((name for name in (target_id, profile_id)
-                                 if name and name in available), None)
+                selected = target_id if target_id in available else None
             else:
-                selected = next(iter(available), None)
+                selected = target_id if target_id in available else None
             if selected is None:
                 expected = target_id or profile_id or "an image profile"
                 add("profiles.json images", False,
@@ -163,7 +236,9 @@ def verify(output, profile_id):
                     path = output / name
                     if not path.is_file():
                         errors.append(f"missing image: {name}")
-                    elif path.stat().st_size != image.get("size") or sha256(path) != image.get("sha256"):
+                    elif (("size" in image and (type(image.get("size")) is not int
+                                                    or path.stat().st_size != image["size"]))
+                          or sha256(path) != image.get("sha256")):
                         errors.append(f"size/hash differs: {name}")
                 add("profiles.json images", bool(images) and not errors,
                     "; ".join(errors) if errors else f"{selected}: {len(images)} images present and match")
@@ -182,35 +257,46 @@ def verify(output, profile_id):
             installed = {line.partition(" - ")[0].strip() for line in manifest_lines}
             expected, excluded = profile_packages(profile_values(profile_file)) if profile_file.is_file() else (set(), set())
             aliases = {"libgcc": ("libgcc1",), "libustream-mbedtls": ("libustream-mbedtls20201210",),
+                       "libustream-openssl": ("libustream-openssl20201210",),
+                       "libustream-wolfssl": ("libustream-wolfssl20201210",),
+                       "dnsmasq": ("dnsmasq-full",),
                        "nftables": ("nftables-json",)}
             resolved = {name for name in expected if name in installed or any(alias in installed for alias in aliases.get(name, ()))}
             missing, unexpected = expected - resolved, excluded & installed
-            add("profile packages", not missing and not unexpected,
-                f"missing={sorted(missing)} excluded-but-present={sorted(unexpected)}" if missing or unexpected
-                else f"all {len(expected)} requested packages present; exclusions absent")
+            add("current profile packages", (not missing and not unexpected) or not strict_profile,
+                f"input drift: missing={sorted(missing)} excluded-but-present={sorted(unexpected)}" if missing or unexpected
+                else f"all {len(expected)} currently requested packages present; exclusions absent")
     else:
         add("package manifest", False, "no *.manifest file")
 
     snapshot_file = output / SNAPSHOT
+    build_mode = None
     if not snapshot_file.is_file():
         add("build snapshot", False, "missing; available on builds made with this validator")
     else:
         try:
             snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
+            if not isinstance(snapshot, dict):
+                raise ValueError("snapshot must contain a JSON object")
+            build_mode = snapshot.get("mode")
+            inputs = snapshot.get("inputs", {})
+            if not isinstance(inputs, dict):
+                raise ValueError("snapshot inputs must contain a JSON object")
             add("snapshot profile", profile_id is None or snapshot.get("profile_id") == profile_id,
                 f"built with {snapshot.get('profile_id')}")
             if profile_id:
                 profile = ROOT / "profiles" / f"{profile_id}.conf"
                 current_hash = sha256(profile) if profile.is_file() else "missing"
-                add("current profile", snapshot.get("profile_sha256") == current_hash,
-                    "matches build-time profile" if snapshot.get("profile_sha256") == current_hash else "profile changed since build")
+                profile_matches = snapshot.get("profile_sha256") == current_hash
+                add("current profile", profile_matches or not strict_profile,
+                    "matches build-time profile" if profile_matches else "profile drift: changed since build")
                 for label in ("custom_files", "custom_patches", "src_packages", "custom_packages"):
-                    if label not in snapshot.get("inputs", {}):
+                    if label not in inputs:
                         continue
                     current_tree = tree_hash(ROOT / label / profile_id)
-                    matches = snapshot["inputs"][label] == current_tree
-                    add(f"current {label}", matches,
-                        "matches build-time inputs" if matches else "input files changed since build")
+                    matches = inputs[label] == current_tree
+                    add(f"current {label}", matches or not strict_profile,
+                        "matches build-time inputs" if matches else "input drift: changed since build")
             config_name = "config.buildinfo" if (output / "config.buildinfo").is_file() else "build.config"
             config = output / config_name
             expected = snapshot.get("config_sha256")
@@ -226,10 +312,22 @@ def verify(output, profile_id):
         profile = ROOT / "profiles" / f"{profile_id}.conf"
         config = output / ("config.buildinfo" if (output / "config.buildinfo").is_file() else "build.config")
         if profile.is_file() and config.is_file():
+            profile_text = profile.read_text(encoding="utf-8-sig")
+            if build_mode == "imagebuilder":
+                lines = []
+                inside_src_extra = False
+                for line in profile_text.splitlines():
+                    if inside_src_extra:
+                        if line.rstrip().endswith("'"):
+                            inside_src_extra = False
+                        continue
+                    if re.match(r"^\s*SRC_EXTRA_CONFIG='", line):
+                        inside_src_extra = not line.rstrip().endswith("'")
+                        continue
+                    lines.append(line)
+                profile_text = "\n".join(lines)
             expected_options = dict(re.findall(
-                r"(?m)^\s*(CONFIG_[A-Za-z0-9_]+)=(.*)$",
-                profile.read_text(encoding="utf-8-sig"),
-            ))
+                r"(?m)^\s*(CONFIG_[A-Za-z0-9_]+)=(.*)$", profile_text))
             expected_options = {key: (value[:-1] if value.endswith("'") else value)
                                 for key, value in expected_options.items()}
             actual_options = dict(re.findall(
@@ -238,9 +336,11 @@ def verify(output, profile_id):
             ))
             differences = [key for key, value in expected_options.items()
                            if actual_options.get(key) != value]
-            add("profile build options", not differences,
-                "all explicitly declared CONFIG options match" if not differences
-                else f"missing/different: {', '.join(differences)}")
+            detail = ("not applicable: SRC_EXTRA_CONFIG is used by Source Builder"
+                      if build_mode == "imagebuilder" and not expected_options else
+                      "all currently declared CONFIG options match" if not differences else
+                      f"input drift: missing/different: {', '.join(differences)}")
+            add("current profile build options", not differences or not strict_profile, detail)
     return checks
 
 
@@ -266,7 +366,8 @@ def menu():
         print(f"{index:2}. {path.stem}")
     choice = input("Профиль # (Enter — без сравнения текущего профиля): ").strip()
     profile_id = profiles[int(choice) - 1].stem if choice else None
-    return output, profile_id
+    action = input("Проверка: [1] метаданные (по умолчанию) [2] содержимое rootfs: ").strip()
+    return output, profile_id, action == "2"
 
 
 def main():
@@ -285,28 +386,50 @@ def main():
             internal.add_argument("--output", type=Path, required=True)
             internal.add_argument("--mode", required=True)
             internal.add_argument("--config", type=Path)
+            internal.add_argument("--overlay", type=Path)
+            internal.add_argument("--hook", type=Path)
+            internal.add_argument("--hooks-executed", action="store_true")
             args = internal.parse_args()
-            finalize(args.file, args.output, args.mode, args.config)
+            finalize(args.file, args.output, args.mode, args.config,
+                     args.overlay, args.hook, args.hooks_executed)
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", nargs="?", type=Path, help="build artifact directory")
     parser.add_argument("--profile", help="current profile id, e.g. cmcc_rax3000m_25126_ow_full")
+    parser.add_argument("--strict-profile", action="store_true",
+                        help="fail when the current profile differs from the build-time snapshot")
+    parser.add_argument("--rootfs-audit", action="store_true",
+                        help="extract one firmware image in Docker and inspect rootfs contents")
     parser.add_argument("--json", action="store_true", help="emit machine-readable results")
     args = parser.parse_args()
     try:
         if args.output is None:
-            output, profile_id = menu()
+            output, profile_id, menu_rootfs_audit = menu()
+            args.rootfs_audit = args.rootfs_audit or menu_rootfs_audit
         else:
             output, profile_id = args.output, args.profile
             if not output.is_absolute():
                 output = ROOT / output
-        results = verify(output.resolve(), profile_id)
+        if args.rootfs_audit:
+            command = [sys.executable, "-B", str(ROOT / "scripts" / "audit_firmware.py"),
+                       str(output.resolve())]
+            if profile_id:
+                command += ["--profile", profile_id]
+            if args.strict_profile:
+                command.append("--strict-profile")
+            return subprocess.run(command).returncode
+        results = verify(output.resolve(), profile_id, args.strict_profile)
         if args.json:
-            print(json.dumps([{"check": n, "ok": ok, "detail": d} for n, ok, d in results], indent=2))
+            print(json.dumps([{"check": n, "ok": ok,
+                               "status": ("warning" if n.startswith("current ") and ok and "drift:" in d
+                                          else "pass" if ok else "fail"),
+                               "detail": d} for n, ok, d in results], indent=2))
         else:
             for name, ok, detail in results:
-                print(f"{'PASS' if ok else 'FAIL'} | {name} | {detail}")
+                status = ("WARN" if name.startswith("current ") and ok and "drift:" in detail
+                          else "PASS" if ok else "FAIL")
+                print(f"{status} | {name} | {detail}")
         return 0 if all(ok for _, ok, _ in results) else 1
     except (OSError, ValueError, IndexError) as error:
         print(f"ERROR: {error}", file=sys.stderr)

@@ -43,6 +43,8 @@ nl_test
 /diff.new.zip
 /artifacts/worktree_diffs/
 /artifacts/testgate/
+/artifacts/firmware_audit/
+/artifacts/acceptance/
 # Optional source-tree snapshots (package_source_zip.bat / .py)
 /routerFW_source.zip
 /routerFW_source_*.zip

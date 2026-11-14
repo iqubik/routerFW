@@ -1,0 +1,766 @@
+{
+  "schema": 1,
+  "name": "representative",
+  "description": "Pinned, representative firmware acceptance scenarios; not a full Cartesian product.",
+  "scenarios": [
+    {
+      "id": "R01",
+      "builder": "sourcebuilder",
+      "profile": "cmcc_rax3000m_25126_ow_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v25.12.6",
+        "commit": "64900e756efa667774214f9c6b17c113222e01f7"
+      },
+      "target": {
+        "profile": "cmcc_rax3000m",
+        "target": "mediatek",
+        "subtarget": "filogic",
+        "abi": "aarch64_cortex-a53",
+        "package_manager": "apk"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*cmcc_rax3000m*squashfs-sysupgrade.itb",
+        "*cmcc_rax3000m*initramfs-recovery.itb"
+      ],
+      "assertions": [
+        "snapshot binds profile and target",
+        "export hashes match",
+        "kernel package and modules agree",
+        "no routerFW custom inputs",
+        "rootfs extraction and package database are verified"
+      ],
+      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "feed_lock": {
+        "schema": 1,
+        "feeds": [
+          {
+            "name": "packages",
+            "url": "https://git.openwrt.org/feed/packages.git",
+            "commit": "093d551675b1119a06ef224d419905e8d6b2af1a"
+          },
+          {
+            "name": "luci",
+            "url": "https://git.openwrt.org/project/luci.git",
+            "commit": "75a306df84a020c57a631ef5b4c02ace56d93387"
+          },
+          {
+            "name": "routing",
+            "url": "https://git.openwrt.org/feed/routing.git",
+            "commit": "48c808034414a2112cf9d5261a20a320e8d0d170"
+          },
+          {
+            "name": "telephony",
+            "url": "https://git.openwrt.org/feed/telephony.git",
+            "commit": "2618106d5846a4a542fdf5809f0d3ed228ce439b"
+          },
+          {
+            "name": "video",
+            "url": "https://github.com/openwrt/video.git",
+            "commit": "094bf58da6682f895255a35a84349a79dab4bf95"
+          }
+        ]
+      },
+      "postconditions": [
+        {
+          "type": "no_custom_inputs"
+        },
+        {
+          "type": "audit_check",
+          "name": "rootfs tree"
+        },
+        {
+          "type": "audit_check",
+          "name": "module vermagic"
+        }
+      ]
+    },
+    {
+      "id": "R02",
+      "builder": "sourcebuilder",
+      "profile": "cmcc_rax3000m_25126_ow_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v25.12.6",
+        "commit": "64900e756efa667774214f9c6b17c113222e01f7"
+      },
+      "target": {
+        "profile": "cmcc_rax3000m",
+        "target": "mediatek",
+        "subtarget": "filogic",
+        "abi": "aarch64_cortex-a53",
+        "package_manager": "apk"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": true
+      },
+      "kernel_config": {
+        "CONFIG_KERNEL_TASKSTATS": "y"
+      },
+      "expected_images": [
+        "*cmcc_rax3000m*squashfs-sysupgrade.itb"
+      ],
+      "assertions": [
+        "scenario variant enables kernel taskstats through SRC_EXTRA_CONFIG",
+        "kernel ABI hash differs from R01; module release may stay pinned",
+        "no stale kmod accepted",
+        "snapshot records variant provenance and resulting kernel ABI"
+      ],
+      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "feed_lock": {
+        "schema": 1,
+        "feeds": [
+          {
+            "name": "packages",
+            "url": "https://git.openwrt.org/feed/packages.git",
+            "commit": "093d551675b1119a06ef224d419905e8d6b2af1a"
+          },
+          {
+            "name": "luci",
+            "url": "https://git.openwrt.org/project/luci.git",
+            "commit": "75a306df84a020c57a631ef5b4c02ace56d93387"
+          },
+          {
+            "name": "routing",
+            "url": "https://git.openwrt.org/feed/routing.git",
+            "commit": "48c808034414a2112cf9d5261a20a320e8d0d170"
+          },
+          {
+            "name": "telephony",
+            "url": "https://git.openwrt.org/feed/telephony.git",
+            "commit": "2618106d5846a4a542fdf5809f0d3ed228ce439b"
+          },
+          {
+            "name": "video",
+            "url": "https://github.com/openwrt/video.git",
+            "commit": "094bf58da6682f895255a35a84349a79dab4bf95"
+          }
+        ]
+      },
+      "requires_scenarios": [
+        "R01"
+      ],
+      "postconditions": [
+        {
+          "type": "audit_check",
+          "name": "module vermagic"
+        },
+        {
+          "type": "kernel_abi_differs_from",
+          "scenario": "R01"
+        }
+      ]
+    },
+    {
+      "id": "R03",
+      "builder": "imagebuilder",
+      "profile": "cmcc_rax3000m_25126_ow_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v25.12.6",
+        "commit": "64900e756efa667774214f9c6b17c113222e01f7"
+      },
+      "target": {
+        "profile": "cmcc_rax3000m",
+        "target": "mediatek",
+        "subtarget": "filogic",
+        "abi": "aarch64_cortex-a53",
+        "package_manager": "apk"
+      },
+      "features": {
+        "custom_files": true,
+        "custom_packages": true,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "package_source": "local-apk",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-imagebuilder-25.12.6-mediatek-filogic.Linux-x86_64.tar.zst",
+        "sha256": "8ce0da1e2fb3d0454ebeb1e3df5705f2145e09ffe6f00d5077c18369719daf83"
+      },
+      "image_packages": [
+        "apk-mbedtls", "base-files", "ca-bundle", "dnsmasq", "dropbear", "e2fsprogs", "f2fsck",
+        "firewall4", "fitblk", "fstools", "kmod-crypto-hw-safexcel", "kmod-gpio-button-hotplug",
+        "kmod-leds-gpio", "kmod-mt7915e", "kmod-mt7981-firmware", "kmod-nft-offload", "kmod-usb3",
+        "libc", "libgcc", "libustream-mbedtls", "logd", "luci", "mkf2fs", "mt7981-wo-firmware",
+        "mtd", "netifd", "nftables", "odhcp6c", "odhcpd-ipv6only", "ppp", "ppp-mod-pppoe",
+        "procd-ujail", "uboot-envtools", "routerfw-acceptance-local-apk", "uci", "uclient-fetch", "urandom-seed", "urngd",
+        "wpad-basic-mbedtls"
+      ],
+      "package_lock": {
+        "schema": 1,
+        "packages": [
+          {
+            "name": "routerfw-acceptance-local-apk",
+            "version": "1.0-r1",
+            "architecture": "aarch64_cortex-a53",
+            "filename": "routerfw-acceptance-local-apk-1.0-r1.apk",
+            "path": "tests/acceptance/fixtures/custom_packages/routerfw-acceptance-local-apk-1.0-r1.apk",
+            "sha256": "8ae176ff45fc5623db4fa2b89e96260f3ddbde5018170c3bbd411cf0a1a2f605"
+          }
+        ]
+      },
+      "expected_images": [
+        "*cmcc_rax3000m*squashfs-sysupgrade.itb"
+      ],
+      "assertions": [
+        "unique local APK ABI and hash recorded",
+        "unique package appears in rootfs installed database and manifest",
+        "package marker digest exists in extracted rootfs"
+      ],
+      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "fixtures": {
+        "custom_files": [
+          {
+            "path": "tests/acceptance/fixtures/custom_files/acceptance-marker.txt",
+            "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689",
+            "destination": "etc/routerfw-acceptance/marker"
+          }
+        ],
+        "custom_packages": [
+          {
+            "path": "tests/acceptance/fixtures/custom_packages/routerfw-acceptance-local-apk-1.0-r1.apk",
+            "sha256": "8ae176ff45fc5623db4fa2b89e96260f3ddbde5018170c3bbd411cf0a1a2f605",
+            "destination": "routerfw-acceptance-local-apk-1.0-r1.apk"
+          }
+        ]
+      },
+      "postconditions": [
+        {
+          "type": "rootfs_file",
+          "path": "etc/routerfw-acceptance-local-apk/marker",
+          "sha256": "5b82948b425460fcd901c0635e9e57566165d8c17b891377906ecd52d831e363"
+        },
+        {
+          "type": "installed_package",
+          "name": "routerfw-acceptance-local-apk",
+          "version": "1.0-r1"
+        }
+      ]
+    },
+    {
+      "id": "R04",
+      "builder": "imagebuilder",
+      "profile": "cmcc_rax3000m_25126_ow_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v25.12.6",
+        "commit": "64900e756efa667774214f9c6b17c113222e01f7"
+      },
+      "target": {
+        "profile": "cmcc_rax3000m",
+        "target": "mediatek",
+        "subtarget": "filogic",
+        "abi": "aarch64_cortex-a53",
+        "package_manager": "apk"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "package_source": "fantastic-feed",
+      "external_feed_lock": {
+        "schema": 1,
+        "repository": "https://github.com/fantastic-packages/packages.git",
+        "ref": "master",
+        "commit": "d7b24273a316c15964c93cc857ce4dee8bfc8d5f",
+        "key_url": "https://fantastic-packages.github.io/releases/25.12/20241123170031.pub",
+        "key_sha256": "d7f6ae598dbc7523f87860e953398fb27f0125f9bf6876cdeccb305ba6eb6b6f",
+        "repositories": [
+          {
+            "name": "fantastic_luci",
+            "url": "https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/luci",
+            "index_sha256": "a8246074c42810d652750248275d3fa949b70bd2b845ea62a592b34ef267ce29"
+          }
+        ]
+      },
+      "verify_apk_signatures": true,
+      "package_lock": {
+        "schema": 1,
+        "packages": [
+          {
+            "name": "luci-app-tn-netports",
+            "version": "2.0.6-r1",
+            "architecture": "aarch64_cortex-a53",
+            "filename": "luci-app-tn-netports-2.0.6-r1.apk",
+            "url": "https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/luci/luci-app-tn-netports-2.0.6-r1.apk",
+            "sha256": "f9c5317ef0f9d7c9a9a246ca6d6c61790f2cc4c6f7452bb16efa46c1632f4068"
+          }
+        ]
+      },
+      "expected_images": [
+        "*cmcc_rax3000m*squashfs-sysupgrade.itb"
+      ],
+      "assertions": [
+        "feed source commit, signed index and keyring pinned",
+        "package URL, version, feed architecture and SHA256 recorded",
+        "package installed in rootfs"
+      ],
+      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-imagebuilder-25.12.6-mediatek-filogic.Linux-x86_64.tar.zst",
+        "sha256": "8ce0da1e2fb3d0454ebeb1e3df5705f2145e09ffe6f00d5077c18369719daf83"
+      },
+      "postconditions": [
+        {
+          "type": "installed_package",
+          "name": "luci-app-tn-netports",
+          "version": "2.0.6-r1"
+        }
+      ]
+    },
+    {
+      "id": "R05",
+      "builder": "sourcebuilder",
+      "profile": "acceptance_iw_25122_filogic",
+      "source": {
+        "repository": "https://github.com/immortalwrt/immortalwrt.git",
+        "ref": "v25.12.2",
+        "commit": "4fc16f2985a358bd43bb522e43f05395fcbd6ed5"
+      },
+      "feed_lock": {
+        "schema": 1,
+        "feeds": [
+          {"name": "packages", "url": "https://github.com/immortalwrt/packages.git", "commit": "84bd86384928955b568988ca0e09e2c78c75173d"},
+          {"name": "luci", "url": "https://github.com/immortalwrt/luci.git", "commit": "d6167ea0645cbd1327708d85f94824f42d0eb872"},
+          {"name": "routing", "url": "https://github.com/openwrt/routing.git", "commit": "e49d76035aafb85ddc993b59271d8c7ba56b5362"},
+          {"name": "telephony", "url": "https://github.com/openwrt/telephony.git", "commit": "2618106d5846a4a542fdf5809f0d3ed228ce439b"},
+          {"name": "video", "url": "https://github.com/openwrt/video.git", "commit": "094bf58da6682f895255a35a84349a79dab4bf95"}
+        ]
+      },
+      "target": {
+        "profile": "cmcc_rax3000m",
+        "target": "mediatek",
+        "subtarget": "filogic",
+        "abi": "aarch64_cortex-a53",
+        "package_manager": "apk"
+      },
+      "features": {
+        "custom_files": true,
+        "custom_packages": true,
+        "custom_patches": true,
+        "hooks": true,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "profile_fixture": {
+        "path": "tests/acceptance/fixtures/profiles/acceptance_iw_25122_filogic.conf",
+        "sha256": "2d0e273e93c03f2f714a62b1b2d493da670e9453290a257063496aa93fdfff91"
+      },
+      "expected_images": [
+        "*sysupgrade*"
+      ],
+      "assertions": [
+        "profile and target resolve on pinned source",
+        "each customization has its own rootfs/source postcondition",
+        "upstream feeds and local custom package fixture are pinned",
+        "stock vermagic agrees with the built kernel package ABI"
+      ],
+      "fixtures": {
+        "custom_files": [
+          {
+            "path": "tests/acceptance/fixtures/custom_files/acceptance-marker.txt",
+            "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689",
+            "destination": "etc/routerfw-acceptance/all-on-marker"
+          },
+          {
+            "path": "tests/acceptance/fixtures/custom_files/hooks.sh",
+            "sha256": "910698b8ab1e8c57e9835aeb4a5e346c0ac9f7007341fc94162143dd3daf0a6f",
+            "destination": "hooks.sh"
+          }
+        ],
+        "custom_patches": [
+          {
+            "path": "tests/acceptance/fixtures/custom_patches/package/base-files/files/etc/routerfw-acceptance/patch-marker",
+            "sha256": "66a962f550873ea7b17bd0d7f4de32281946e34e65dcbc0785bf2b21c9e84f32",
+            "destination": "package/base-files/files/etc/routerfw-acceptance/patch-marker"
+          }
+        ],
+        "custom_packages": [
+          {
+            "path": "tests/acceptance/fixtures/custom_packages/routerfw-acceptance-marker/Makefile",
+            "sha256": "04d6cc15db9499a16c492649c9ad0feb2e7d6717d45f7549785ed1e897a00e8d",
+            "destination": "routerfw-acceptance-marker/Makefile"
+          },
+          {
+            "path": "tests/acceptance/fixtures/custom_packages/routerfw-acceptance-marker/files/marker.txt",
+            "sha256": "381c80fa104ad3ec54770055f40521c3c5f7606f9d0fe70e6630d4906e9deaed",
+            "destination": "routerfw-acceptance-marker/files/marker.txt"
+          }
+        ]
+      },
+      "postconditions": [
+        {
+          "type": "rootfs_file",
+          "path": "etc/routerfw-acceptance/all-on-marker",
+          "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689"
+        },
+        {
+          "type": "installed_package",
+          "name": "routerfw-acceptance-marker"
+        },
+        {
+          "type": "rootfs_file",
+          "path": "usr/share/routerfw-acceptance/marker.txt",
+          "sha256": "381c80fa104ad3ec54770055f40521c3c5f7606f9d0fe70e6630d4906e9deaed"
+        },
+        {
+          "type": "hooks_executed"
+        },
+        {
+          "type": "audit_check",
+          "name": "module vermagic"
+        },
+        {
+          "type": "rootfs_file",
+          "path": "etc/routerfw-acceptance/hook-marker",
+          "sha256": "924c323b3477136d7384ebf7dc80f8906ba248b6750037545ec36e9acfe7f4e3"
+        },
+        {
+          "type": "patch_marker",
+          "path": "etc/routerfw-acceptance/patch-marker",
+          "sha256": "66a962f550873ea7b17bd0d7f4de32281946e34e65dcbc0785bf2b21c9e84f32"
+        }
+      ]
+    },
+    {
+      "id": "R06",
+      "builder": "imagebuilder",
+      "profile": "radxa_rock_5t_25122_ow_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v25.12.2",
+        "commit": "d266501ad6188cce279a487b1ce61f4f327cd496"
+      },
+      "target": {
+        "profile": "radxa_rock-5t",
+        "target": "rockchip",
+        "subtarget": "armv8",
+        "abi": "aarch64_generic",
+        "package_manager": "apk"
+      },
+      "features": {
+        "custom_files": true,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*radxa_rock-5t*sysupgrade*"
+      ],
+      "assertions": [
+        "target ABI and APK metadata agree",
+        "marker exists in extracted rootfs",
+        "image format, export and SHA256 are verified"
+      ],
+      "profile_sha256": "c4444f7317201a72199c6ad6578db971da8caae8bd1e6ecbda880355de570c94",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/25.12.2/targets/rockchip/armv8/openwrt-imagebuilder-25.12.2-rockchip-armv8.Linux-x86_64.tar.zst",
+        "sha256": "76213c7434b5c8347f0ef3b244690686bf1e2d640d9ee88cec116407134f1f6d"
+      },
+      "image_packages": [],
+      "fixtures": {
+        "custom_files": [
+          {
+            "path": "tests/acceptance/fixtures/custom_files/acceptance-marker.txt",
+            "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689",
+            "destination": "etc/routerfw-acceptance/radxa-marker"
+          }
+        ]
+      },
+      "postconditions": [
+        {
+          "type": "rootfs_file",
+          "path": "etc/routerfw-acceptance/radxa-marker",
+          "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689"
+        }
+      ]
+    },
+    {
+      "id": "R07",
+      "builder": "imagebuilder",
+      "profile": "giga_24104_immortal_full",
+      "source": {
+        "repository": "https://github.com/immortalwrt/immortalwrt.git",
+        "ref": "v24.10.4",
+        "commit": "6eaea72a2c25ff33f044132d9edd6db3b8577f36"
+      },
+      "target": {
+        "profile": "beeline_smartbox-giga",
+        "target": "ramips",
+        "subtarget": "mt7621",
+        "abi": "mipsel_24kc",
+        "package_manager": "opkg"
+      },
+      "features": {
+        "custom_files": true,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*beeline_smartbox-giga*factory.img"
+      ],
+      "assertions": [
+        "bounded overlay marker is present in rootfs",
+        "package manager, kernel and factory wrapper are verified"
+      ],
+      "profile_sha256": "546cdc3ccea210e6527b411f198dae6be121bffdef0b5284b9afffba59774c3b",
+      "imagebuilder_lock": {
+        "url": "https://downloads.immortalwrt.org/releases/24.10.4/targets/ramips/mt7621/immortalwrt-imagebuilder-24.10.4-ramips-mt7621.Linux-x86_64.tar.zst",
+        "sha256": "c2c94eb615bab0e203f114a2eb91d695e5636bebbc8d856204373b7f702a2fbf"
+      },
+      "fixtures": {
+        "custom_files": [
+          {
+            "path": "tests/acceptance/fixtures/custom_files/acceptance-marker.txt",
+            "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689",
+            "destination": "etc/routerfw-acceptance/giga-marker"
+          }
+        ]
+      },
+      "postconditions": [
+        {
+          "type": "rootfs_file",
+          "path": "etc/routerfw-acceptance/giga-marker",
+          "sha256": "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689"
+        },
+        {
+          "type": "audit_check",
+          "name": "installed packages"
+        },
+        {
+          "type": "audit_check",
+          "name": "module vermagic"
+        },
+        {
+          "type": "audit_check",
+          "name": "selected firmware image"
+        }
+      ]
+    },
+    {
+      "id": "R08",
+      "builder": "imagebuilder",
+      "profile": "rt_s1010_23056_for_breed",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v23.05.6",
+        "commit": "761ee326d7e0c9be4569ec1428816c008a202757"
+      },
+      "target": {
+        "profile": "rostelecom_s1010",
+        "target": "ramips",
+        "subtarget": "mt7620",
+        "abi": "mipsel_24kc",
+        "package_manager": "opkg"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*s1010*factory*",
+        "*s1010*sysupgrade*"
+      ],
+      "assertions": [
+        "factory extraction and exact model identity",
+        "sysupgrade rootfs and packages verified",
+        "no unsupported image gets PASS"
+      ],
+      "profile_sha256": "c407b16189bd3a015a49896a056dd03d8d01a6fcafb8f83ed9eef6eca6851265",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/23.05.6/targets/ramips/mt7620/openwrt-imagebuilder-23.05.6-ramips-mt7620.Linux-x86_64.tar.xz",
+        "sha256": "791f767f54e8302a5b8eaa677507087e7e1182d35ffde477a73d0c4099119d1f"
+      },
+      "image_manifests": [
+        {
+          "image": "*rostelecom_s1010-initramfs-factory.img",
+          "path": "tests/acceptance/fixtures/package_manifests/r08-initramfs-factory.manifest",
+          "sha256": "c7c329207e5bf13916ae489df2fb70fb632e63168534950280c8b979374f5ec2"
+        }
+      ],
+      "postconditions": [
+        {
+          "type": "audit_check",
+          "name": "selected firmware image"
+        },
+        {
+          "type": "audit_check",
+          "name": "rootfs tree"
+        }
+      ]
+    },
+    {
+      "id": "R09",
+      "builder": "imagebuilder",
+      "profile": "zbt_wr8305rt_22037_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v22.03.7",
+        "commit": "b5dc35c8bb260e56ab7280264fb9270544a7d69f"
+      },
+      "target": {
+        "profile": "zbtlink_zbt-wr8305rt",
+        "target": "ramips",
+        "subtarget": "mt7620",
+        "abi": "mipsel_24kc",
+        "package_manager": "opkg"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*zbt-wr8305rt*sysupgrade*"
+      ],
+      "assertions": [
+        "export, package database, kernel and rootfs tree match snapshot"
+      ],
+      "profile_sha256": "d6366762d9bc8cd9d7b6e9a605d96d4f22221003672dbc5a9bd5d53107028232",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/22.03.7/targets/ramips/mt7620/openwrt-imagebuilder-22.03.7-ramips-mt7620.Linux-x86_64.tar.xz",
+        "sha256": "5b1d5cd1d7e8ac5405437d1c52193d21deccba22467f68fcdc266b45f893393e"
+      },
+      "postconditions": [
+        {
+          "type": "audit_check",
+          "name": "selected firmware image"
+        },
+        {
+          "type": "audit_check",
+          "name": "rootfs tree"
+        }
+      ]
+    },
+    {
+      "id": "R10",
+      "builder": "imagebuilder",
+      "profile": "tplink_841n_v9_190710_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v19.07.10",
+        "commit": "d03dc49943db1d02ff89e056a18eefe5e2d51dec"
+      },
+      "target": {
+        "profile": "tl-wr841-v9",
+        "target": "ar71xx",
+        "subtarget": "tiny",
+        "abi": "mips_24kc",
+        "package_manager": "opkg"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*tl-wr841-v9*factory*",
+        "*tl-wr841-v9*sysupgrade*"
+      ],
+      "assertions": [
+        "legacy builder and target resolve",
+        "exact model and IPK rootfs verified",
+        "unsupported upstream archive reports BLOCKED"
+      ],
+      "profile_sha256": "2653a0610e9a1c474f12c96839f59b83878442bdb42863be1d81d182ca2ab703",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/19.07.10/targets/ar71xx/tiny/openwrt-imagebuilder-19.07.10-ar71xx-tiny.Linux-x86_64.tar.xz",
+        "sha256": "875ac28700b4b7c7f9c700268794bcc1e00f3937823088d4274fe09925b10045"
+      },
+      "postconditions": [
+        {
+          "type": "audit_check",
+          "name": "selected firmware image"
+        },
+        {
+          "type": "audit_check",
+          "name": "rootfs tree"
+        }
+      ]
+    },
+    {
+      "id": "R11",
+      "builder": "imagebuilder",
+      "profile": "tplink_tl_wr1043nd_v2_24105_ow_full",
+      "source": {
+        "repository": "https://github.com/openwrt/openwrt.git",
+        "ref": "v24.10.5",
+        "commit": "4f7e6e554be2aef6a55be36f9f954d56705eb2ee"
+      },
+      "target": {
+        "profile": "tplink_tl-wr1043nd-v2",
+        "target": "ath79",
+        "subtarget": "generic",
+        "abi": "mips_24kc",
+        "package_manager": "opkg"
+      },
+      "features": {
+        "custom_files": false,
+        "custom_packages": false,
+        "custom_patches": false,
+        "hooks": false,
+        "vermagic_override": false,
+        "kernel_config_change": false
+      },
+      "expected_images": [
+        "*tl-wr1043nd-v2*factory*",
+        "*tl-wr1043nd-v2*sysupgrade*"
+      ],
+      "assertions": [
+        "modern ath79 target verified independently from ar71xx",
+        "model, kernel and package ABI agree",
+        "stock vermagic policy has no forced hash"
+      ],
+      "profile_sha256": "504fb764209cc62208f5dad125e144fa09d200ec74157cb68222c3b45a8ab044",
+      "imagebuilder_lock": {
+        "url": "https://downloads.openwrt.org/releases/24.10.5/targets/ath79/generic/openwrt-imagebuilder-24.10.5-ath79-generic.Linux-x86_64.tar.zst",
+        "sha256": "d4b3d8b441b665fea4177868a3c6c79bf6d0e744d008b8361d4030e52e553328"
+      },
+      "postconditions": [
+        {
+          "type": "audit_check",
+          "name": "selected firmware image"
+        },
+        {
+          "type": "audit_check",
+          "name": "module vermagic"
+        }
+      ]
+    }
+  ]
+}

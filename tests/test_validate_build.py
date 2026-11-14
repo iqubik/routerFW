@@ -2,6 +2,8 @@
 
 import hashlib
 import importlib.util
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import re
@@ -22,6 +24,49 @@ SPEC.loader.exec_module(validator)
 
 
 class FirmwareValidationTests(unittest.TestCase):
+    def test_explicit_package_exclusion_overrides_positive_selection(self):
+        expected, excluded = validator.profile_packages({"SRC_PACKAGES": "keep remove -remove"})
+        self.assertEqual(expected, {"keep"})
+        self.assertEqual(excluded, {"remove"})
+
+    def test_profile_package_parser_handles_continuations_and_libustream_abi_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "profiles").mkdir()
+            profile = root / "profiles" / "demo.conf"
+            profile.write_text('PROFILE_NAME="demo"\nTARGET_PROFILE="demo"\n'
+                               'COMMON_LIST="base-files dnsmasq libustream-wolfssl libustream-openssl \\\nkmod-usb2"\n'
+                               'IMAGE_PKGS="$COMMON_LIST"\nSRC_PACKAGES="$IMAGE_PKGS"\n', encoding="utf-8")
+            output = root / "output"
+            output.mkdir()
+            image = output / "demo.bin"
+            image.write_bytes(b"firmware")
+            manifest = output / "demo.manifest"
+            manifest.write_text("base-files - 1\ndnsmasq-full - 1\nlibustream-wolfssl20201210 - 1\n"
+                                "libustream-openssl20201210 - 1\nkmod-usb2 - 1\n",
+                                encoding="utf-8")
+            metadata = {"profiles": {"demo": {"images": [{"name": image.name,
+                        "sha256": hashlib.sha256(image.read_bytes()).hexdigest()}]}}}
+            metadata_file = output / "profiles.json"
+            metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
+            snapshot = {"profile_id": "demo", "target_profile": "demo",
+                        "profile_sha256": hashlib.sha256(profile.read_bytes()).hexdigest()}
+            snapshot_file = output / validator.SNAPSHOT
+            snapshot_file.write_text(json.dumps(snapshot), encoding="utf-8")
+            sums = output / "sha256sums"
+            files = (image, manifest, metadata_file, snapshot_file)
+            sums.write_text("".join(
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()} *{path.name}\n" for path in files),
+                encoding="utf-8")
+            original_root = validator.ROOT
+            validator.ROOT = root
+            try:
+                checks = dict((name, ok) for name, ok, _ in
+                              validator.verify(output, "demo", strict_profile=True))
+            finally:
+                validator.ROOT = original_root
+            self.assertTrue(checks["current profile packages"])
+
     def test_both_build_modes_publish_snapshot_support(self):
         root = Path(__file__).resolve().parents[1]
         for compose in ("docker-compose.yaml", "docker-compose-src.yaml"):
@@ -31,8 +76,17 @@ class FirmwareValidationTests(unittest.TestCase):
             text = (root / "system" / script).read_text(encoding="utf-8")
             self.assertIn("snapshot_runtime capture", text)
             self.assertIn("snapshot_runtime finalize", text)
+            self.assertIn('"rootfs_overlay": overlay_inventory(overlay)', text)
+            self.assertIn('"hooks": {"present": hook_file.is_file()', text)
+            if script == "ib_builder.sh":
+                self.assertLess(text.index('cp -- .config "$TARGET_DIR/config.buildinfo"'),
+                                text.index('snapshot_runtime finalize'))
         self.assertNotIn("scripts/validate_build.py", (root / "_packer.sh").read_text(encoding="utf-8"))
         self.assertNotIn("scripts/validate_build.py", (root / "_packer.bat").read_text(encoding="utf-8-sig"))
+        for packer in ("_packer.sh", "_packer.bat"):
+            text = (root / packer).read_text(encoding="utf-8-sig" if packer.endswith(".bat") else "utf-8")
+            self.assertNotIn("scripts/firmware_audit/", text)
+            self.assertNotIn("scripts/audit_firmware.py", text)
 
     def test_container_snapshot_runtime_is_embedded_in_builders(self):
         root = Path(__file__).resolve().parents[1]
@@ -51,10 +105,15 @@ class FirmwareValidationTests(unittest.TestCase):
                 helper = work / "snapshot_runtime.py"
                 helper.write_text(match.group(1) + "\n", encoding="utf-8")
                 profile = work / "profile.conf"
-                profile.write_text('PROFILE_NAME="demo"\n', encoding="utf-8")
+                profile.write_text('PROFILE_NAME="demo"\nTARGET_PROFILE="demo"\n', encoding="utf-8")
                 inputs = work / "custom_files"
                 inputs.mkdir()
                 (inputs / "probe.txt").write_text("fixture\n", encoding="utf-8")
+                hook = inputs / "hooks.sh"
+                hook.write_text("#!/bin/sh\n", encoding="utf-8")
+                overlay = work / "effective_files"
+                overlay.mkdir()
+                (overlay / "probe.txt").write_text("fixture\n", encoding="utf-8")
                 output = work / "artifacts"
                 output.mkdir()
                 image = output / "demo.bin"
@@ -77,15 +136,60 @@ class FirmwareValidationTests(unittest.TestCase):
                             f"custom_files={inputs}"], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 result = subprocess.run(
-                    base + ["finalize", str(capture), str(output), mode, str(config)],
+                    base + ["finalize", str(capture), str(output), mode, str(config),
+                            str(overlay), str(hook), "1" if mode == "sourcebuilder" else "0"],
                     capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 snapshot = json.loads((output / validator.SNAPSHOT).read_text(encoding="utf-8"))
                 self.assertEqual(snapshot["mode"], mode)
                 self.assertEqual(snapshot["inputs"]["custom_files"], validator.tree_hash(inputs))
+                self.assertEqual(snapshot["rootfs_overlay"][0]["path"], "probe.txt")
+                self.assertEqual(snapshot["hooks"]["present"], True)
+                self.assertEqual(snapshot["hooks"]["executed"], mode == "sourcebuilder")
                 results = validator.verify(output, None)
                 self.assertTrue(all(ok for _, ok, _ in results), results)
                 self.assertTrue((output / ".routerfw-upstream.sha256sums").is_file())
+
+                snapshot_file = output / validator.SNAPSHOT
+                snapshot_file.unlink()
+                checks = {name: ok for name, ok, _ in validator.verify(output, None)}
+                self.assertFalse(checks["build snapshot"])
+                validator.finalize(capture, output, mode, config)
+
+                profiles.unlink()
+                checks = {name: ok for name, ok, _ in validator.verify(output, None)}
+                self.assertFalse(checks["profiles.json"])
+                profiles.write_text(json.dumps({"profiles": {"demo": {"images": [{
+                    "name": image.name, "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                    "size": image.stat().st_size,
+                }]}}}), encoding="utf-8")
+                validator.finalize(capture, output, mode, config)
+
+                manifest = output / "sha256sums"
+                lines = manifest.read_text(encoding="utf-8").splitlines()
+                lines[0] = "0" * 64 + lines[0][64:]
+                manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                checks = {name: ok for name, ok, _ in validator.verify(output, None)}
+                self.assertFalse(checks["SHA256 manifest"])
+                validator.finalize(capture, output, mode, config)
+
+                metadata = json.loads(profiles.read_text(encoding="utf-8"))
+                metadata["profiles"]["demo"]["images"][0]["sha256"] = "0" * 64
+                profiles.write_text(json.dumps(metadata), encoding="utf-8")
+                validator.finalize(capture, output, mode, config)
+                checks = {name: ok for name, ok, _ in validator.verify(output, None)}
+                self.assertTrue(checks["SHA256 manifest"])
+                self.assertFalse(checks["profiles.json images"])
+
+                profiles.write_text(json.dumps({"profiles": {"demo": {"images": [{
+                    "name": image.name, "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                    "size": image.stat().st_size,
+                }]}}}), encoding="utf-8")
+                validator.finalize(capture, output, mode, config)
+                image.write_bytes(b"firmwarE")
+                checks = {name: ok for name, ok, _ in validator.verify(output, None)}
+                self.assertFalse(checks["SHA256 manifest"])
+                self.assertFalse(checks["profiles.json images"])
 
     def test_checks_manifest_profiles_and_image_bytes(self):
         with tempfile.TemporaryDirectory(prefix="routerfw-validate-") as scratch:
@@ -108,7 +212,7 @@ class FirmwareValidationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             profile = Path(scratch) / "profile.conf"
-            profile.write_text('PROFILE_NAME="demo"\n', encoding="utf-8")
+            profile.write_text('PROFILE_NAME="demo"\nTARGET_PROFILE="demo"\n', encoding="utf-8")
             capture = Path(scratch) / "capture.json"
             validator.capture(profile, "demo", [], capture)
             validator.finalize(capture, output, "sourcebuilder", output / "config.buildinfo")
@@ -197,6 +301,9 @@ class FirmwareValidationTests(unittest.TestCase):
             (output / "profiles.json").write_text(json.dumps({
                 "profiles": {"demo": {"images": ["invalid-image-entry"]}}
             }), encoding="utf-8")
+            (output / validator.SNAPSHOT).write_text(json.dumps({
+                "profile_id": "demo", "target_profile": "demo"
+            }), encoding="utf-8")
             checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, None)}
             self.assertFalse(checks["profiles.json images"][0], checks)
             self.assertIn("malformed", checks["profiles.json images"][1])
@@ -221,6 +328,76 @@ class FirmwareValidationTests(unittest.TestCase):
             checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, None)}
             self.assertFalse(checks["build config snapshot"][0], checks)
             self.assertIn("hash missing", checks["build config snapshot"][1])
+
+    def test_non_object_build_snapshot_fails_without_crashing(self):
+        with tempfile.TemporaryDirectory(prefix="routerfw-invalid-snapshot-") as scratch:
+            output = Path(scratch) / "artifacts"
+            output.mkdir()
+            snapshot_file = output / validator.SNAPSHOT
+            for value, detail in (([], "snapshot must contain a JSON object"),
+                                  ({"inputs": []}, "snapshot inputs must contain a JSON object")):
+                with self.subTest(snapshot=value):
+                    snapshot_file.write_text(json.dumps(value), encoding="utf-8")
+                    checks = {name: (ok, message) for name, ok, message in validator.verify(output, None)}
+                    self.assertFalse(checks["build snapshot"][0], checks)
+                    self.assertEqual(checks["build snapshot"][1], detail)
+
+    def test_profile_drift_warns_by_default_and_fails_in_strict_mode(self):
+        with tempfile.TemporaryDirectory(prefix="routerfw-profile-drift-") as scratch:
+            root = Path(scratch)
+            profile = root / "profiles" / "demo.conf"
+            profile.parent.mkdir()
+            profile.write_text('PROFILE_NAME="before"\n', encoding="utf-8")
+            output = root / "artifacts"
+            output.mkdir()
+            config = output / "config.buildinfo"
+            config.write_text("CONFIG_CCACHE=y\n", encoding="utf-8")
+            capture = root / "capture.json"
+            validator.capture(profile, "demo", [], capture)
+            validator.finalize(capture, output, "sourcebuilder", config)
+            profile.write_text('PROFILE_NAME="after"\n', encoding="utf-8")
+
+            with mock.patch.object(validator, "ROOT", root):
+                checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, "demo")}
+                self.assertTrue(checks["current profile"][0])
+                self.assertTrue(checks["current profile"][1].startswith("profile drift:"))
+                strict = {name: (ok, detail) for name, ok, detail in
+                          validator.verify(output, "demo", strict_profile=True)}
+                self.assertFalse(strict["current profile"][0])
+
+                with mock.patch.object(sys, "argv", [str(SCRIPT), str(output), "--profile", "demo", "--json"]):
+                    stream = StringIO()
+                    with redirect_stdout(stream):
+                        validator.main()
+                    report = json.loads(stream.getvalue())
+                profile_check = next(item for item in report if item["check"] == "current profile")
+                self.assertEqual(profile_check["status"], "warning")
+
+                with mock.patch.object(sys, "argv", [str(SCRIPT), str(output), "--profile", "demo", "--strict-profile"]):
+                    stream = StringIO()
+                    with redirect_stdout(stream):
+                        validator.main()
+                self.assertIn("FAIL | current profile | profile drift:", stream.getvalue())
+
+    def test_imagebuilder_does_not_compare_sourcebuilder_kernel_options(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "tmp") as scratch:
+            root = Path(scratch)
+            profile = root / "profiles" / "demo.conf"
+            profile.parent.mkdir()
+            profile.write_text("SRC_EXTRA_CONFIG='CONFIG_CCACHE=y'\n", encoding="utf-8")
+            output = root / "artifacts"
+            output.mkdir()
+            config = output / "config.buildinfo"
+            config.write_text("CONFIG_TARGET_x=y\n", encoding="utf-8")
+            capture = root / "capture.json"
+            validator.capture(profile, "demo", [], capture)
+            validator.finalize(capture, output, "imagebuilder", config)
+
+            with mock.patch.object(validator, "ROOT", root):
+                checks = {name: (ok, detail) for name, ok, detail in
+                          validator.verify(output, "demo", strict_profile=True)}
+            self.assertTrue(checks["current profile build options"][0])
+            self.assertIn("not applicable", checks["current profile build options"][1])
 
 
 if __name__ == "__main__":

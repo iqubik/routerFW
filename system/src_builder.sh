@@ -19,7 +19,7 @@ export HOME=/home/build
 
 snapshot_runtime() {
 python3 -B - "$@" <<'PY_ROUTERFW_SNAPSHOT'
-import hashlib, json, os, sys
+import hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 
 def sha256(path):
@@ -43,21 +43,65 @@ def tree_hash(path):
             digest.update(f"D\0{rel}\0".encode())
     return digest.hexdigest()
 
+def overlay_inventory(path):
+    root = Path(path)
+    entries = []
+    if root.is_dir():
+        for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+            if item.is_symlink():
+                entries.append({"path": item.relative_to(root).as_posix(), "type": "symlink",
+                                "target": os.readlink(item), "mode": item.lstat().st_mode & 0o777})
+            elif item.is_file():
+                entries.append({"path": item.relative_to(root).as_posix(), "type": "file",
+                                "sha256": sha256(item), "size": item.stat().st_size,
+                                "mode": item.stat().st_mode & 0o777})
+    return entries
+
 action, *args = sys.argv[1:]
 if action == "capture":
     profile, profile_id, destination, *inputs = args
     snapshot = {"schema": 1, "profile_id": profile_id, "profile_sha256": sha256(profile),
                 "inputs": {label: tree_hash(Path(path)) for label, path in
                            (value.split("=", 1) for value in inputs)}}
+    for line in Path(profile).read_text(encoding="utf-8-sig").splitlines():
+        match = re.match(r'^\s*(?:export\s+)?TARGET_PROFILE\s*=\s*["\']?([A-Za-z0-9._-]+)["\']?\s*(?:#.*)?$', line)
+        if match:
+            snapshot["target_profile"] = match.group(1)
+            break
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 elif action == "finalize":
-    capture_file, output, mode, config = args
+    capture_file, output, mode, config, overlay, hook_file, hooks_executed, *provenance = args
     output = Path(output)
     snapshot = json.loads(Path(capture_file).read_text(encoding="utf-8"))
     config = Path(config)
-    snapshot.update({"mode": mode, "config_sha256": sha256(config) if config.is_file() else None})
+    hook_file = Path(hook_file)
+    snapshot.update({"mode": mode, "config_sha256": sha256(config) if config.is_file() else None,
+                     "rootfs_overlay": overlay_inventory(overlay),
+                     "hooks": {"present": hook_file.is_file(),
+                               "sha256": sha256(hook_file) if hook_file.is_file() else None,
+                               "executed": hooks_executed == "1"}})
+    if mode == "sourcebuilder":
+        source_commit, feed_lock = (provenance + [None, None])[:2]
+        feeds = []
+        feed_root = Path("feeds")
+        if feed_root.is_dir():
+            for path in sorted(feed_root.iterdir()):
+                if not path.is_dir() or not (path / ".git").exists():
+                    continue
+                commit = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
+                                        capture_output=True, text=True, check=False)
+                remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
+                                        capture_output=True, text=True, check=False)
+                if commit.returncode == 0 and remote.returncode == 0:
+                    feeds.append({"name": path.name, "url": remote.stdout.strip(),
+                                  "commit": commit.stdout.strip()})
+        snapshot["source"] = {"repository": os.environ.get("SRC_REPO"),
+                              "ref": os.environ.get("SRC_BRANCH"), "commit": source_commit}
+        snapshot["feeds"] = {"locked": bool(feed_lock and Path(feed_lock).is_file()),
+                             "lock_sha256": sha256(feed_lock) if feed_lock and Path(feed_lock).is_file() else None,
+                             "revisions": feeds}
     (output / "routerfw-build-snapshot.json").write_text(
         json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     checksums, upstream = output / "sha256sums", output / ".routerfw-upstream.sha256sums"
@@ -105,10 +149,86 @@ echo "=================================================="
 echo "   OpenWrt SOURCE Builder for $PROFILE_NAME"
 echo "=================================================="
 
-START_TIME=$(date +%s)
+BUILD_START_MS=$(($(date +%s%N) / 1000000))
+SOURCE_PHASE_ROWS=()
 TIMESTAMP=$(TZ='UTC-3' date +%d%m%y-%H%M%S)
 BUILD_CAPTURE="/tmp/routerfw-build-${PROFILE_ID}-$$.json"
-trap 'rm -f -- "$BUILD_CAPTURE"' EXIT
+
+# BEGIN SOURCE BUILD PROFILE HELPERS
+source_now_ms() {
+    local now
+    now=$(date +%s%N) || return 1
+    [[ "$now" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$((now / 1000000))"
+}
+
+source_record_phase() {
+    SOURCE_PHASE_ROWS+=("$1"$'\t'"$2")
+    printf '[TIME] %s ms | %s\n' "$1" "$2"
+}
+
+source_measure() {
+    local name="$1" start end status
+    shift
+    start=$(source_now_ms) || return 1
+    if "$@"; then status=0; else status=$?; fi
+    end=$(source_now_ms) || return 1
+    source_record_phase "$((end - start))" "$name"
+    return "$status"
+}
+
+source_cache_snapshot() {
+    LC_ALL=C ccache -s 2>/dev/null | awk '
+        /^Cacheable calls:/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value); sub(/[[:space:]].*$/, "", value); cacheable=value }
+        /^[[:space:]]+Hits:/ && !hits_seen { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value); sub(/[[:space:]].*$/, "", value); hits=value; hits_seen=1 }
+        /^[[:space:]]+Misses:/ && !misses_seen { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value); sub(/[[:space:]].*$/, "", value); misses=value; misses_seen=1 }
+        /^Uncacheable calls:/ { value=$0; sub(/^[^:]*:[[:space:]]*/, "", value); sub(/[[:space:]].*$/, "", value); uncacheable=value }
+        END { if (cacheable == "" || hits == "" || misses == "" || uncacheable == "") exit 1; print cacheable, hits, misses, uncacheable }
+    '
+}
+
+source_cache_report_delta() {
+    local before="$1" after="$2" label="$3"
+    local bc bh bm bu ac ah am au cacheable hits misses uncacheable percent
+    if [[ -z "$before" || -z "$after" ]]; then
+        printf '[CACHE DELTA WARN] %s: counters unavailable.\n' "$label"
+        return 0
+    fi
+    read -r bc bh bm bu <<< "$before"
+    read -r ac ah am au <<< "$after"
+    cacheable=$((ac - bc)); hits=$((ah - bh)); misses=$((am - bm)); uncacheable=$((au - bu))
+    if (( cacheable < 0 || hits < 0 || misses < 0 || uncacheable < 0 )); then
+        printf '[CACHE DELTA WARN] %s: counters reset during the measurement interval.\n' "$label"
+        return 0
+    fi
+    percent=0
+    (( cacheable == 0 )) || percent=$((hits * 10000 / cacheable))
+    printf '[CACHE DELTA] %s: cacheable +%s, hits +%s, misses +%s, uncacheable +%s, hit rate %d.%02d%%\n' \
+        "$label" "$cacheable" "$hits" "$misses" "$uncacheable" "$((percent / 100))" "$((percent % 100))"
+}
+
+source_print_slowest_phases() {
+    (( ${#SOURCE_PHASE_ROWS[@]} > 0 )) || return 0
+    printf '\n[PROFILE] Slowest phases (target timings are nested in make compile):\n'
+    printf '%s\n' "${SOURCE_PHASE_ROWS[@]}" | LC_ALL=C sort -t $'\t' -k1,1nr | head -n 5 |
+        while IFS=$'\t' read -r elapsed name; do printf '[TOP] %s ms | %s\n' "$elapsed" "$name"; done
+}
+# END SOURCE BUILD PROFILE HELPERS
+
+source_profile_exit() {
+    local status=$? end_ms elapsed_ms
+    rm -f -- "$BUILD_CAPTURE"
+    if (( status != 0 && ${SOURCE_PROFILE_SUMMARY_DONE:-0} != 1 )); then
+        end_ms=$(source_now_ms 2>/dev/null || true)
+        if [[ "$end_ms" =~ ^[0-9]+$ ]]; then
+            elapsed_ms=$((end_ms - BUILD_START_MS))
+            printf '[TIME] %s ms | SB build total (failed)\n' "$elapsed_ms"
+        fi
+        source_print_slowest_phases
+    fi
+}
+trap source_profile_exit EXIT
+
 snapshot_runtime capture "/profiles/$CONF_FILE" "$PROFILE_ID" "$BUILD_CAPTURE" \
     "custom_files=/overlay_files" "custom_patches=/patches" "src_packages=/input_packages"
 
@@ -184,7 +304,7 @@ source_sync_git() {
 
 source_sync_feeds() {
     local state_dir="${ROUTERFW_FEEDS_STATE_DIR:-/ccache}" state_file stamp_file
-    local config_file='' feeds_config_hash='' fingerprint='' now last_version last_fingerprint last_update
+    local config_file='' feeds_config_hash='' feeds_lock_hash='' fingerprint='' now last_version last_fingerprint last_update
     local age_seconds max_age_hours="${SRC_FEEDS_MAX_AGE_HOURS:-24}" refresh_reason=''
     state_file="$state_dir/.routerfw_feeds_state_v2"
     if [[ ! "$max_age_hours" =~ ^[0-9]{1,5}$ ]]; then
@@ -197,7 +317,33 @@ source_sync_feeds() {
         echo '[FEEDS ERROR] SRC_FEEDS_MAX_AGE_HOURS must be at most 8760.' >&2
         return 1
     fi
-    if [[ -f feeds.conf ]]; then
+    if [[ -n "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]]; then
+        [ -f "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" ] || {
+            echo '[FEEDS ERROR] Acceptance feed lock file is missing.' >&2
+            return 1
+        }
+        python3 -B - "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" <<'PY_ROUTERFW_FEEDS_LOCK' || return 1
+import json, re, sys
+from pathlib import Path
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if not isinstance(lock, dict) or lock.get("schema") != 1 or not isinstance(lock.get("feeds"), list) or not lock["feeds"]:
+    raise SystemExit("acceptance feeds lock must contain a non-empty feeds array")
+seen, lines = set(), []
+for item in lock["feeds"]:
+    if not isinstance(item, dict):
+        raise SystemExit("acceptance feed entry must be an object")
+    name, url, commit = item.get("name"), item.get("url"), item.get("commit")
+    if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in seen or
+            not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() for c in url) or
+            not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
+        raise SystemExit("invalid or duplicate acceptance feed lock entry")
+    seen.add(name)
+    lines.append(f"src-git {name} {url}\n")
+Path("feeds.conf").write_text("".join(lines), encoding="utf-8")
+PY_ROUTERFW_FEEDS_LOCK
+        config_file=feeds.conf
+        feeds_lock_hash=$(sha256sum -- "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" | awk '{print $1}') || return 1
+    elif [[ -f feeds.conf ]]; then
         config_file=feeds.conf
     elif [[ -f feeds.conf.default ]]; then
         config_file=feeds.conf.default
@@ -206,7 +352,7 @@ source_sync_feeds() {
         return 1
     fi
     feeds_config_hash=$(sha256sum -- "$config_file" | awk '{print $1}') || return 1
-    fingerprint=$(printf '%s\0' "$SRC_REPO" "$SRC_BRANCH" "$SOURCE_COMMIT" "$feeds_config_hash" | sha256sum | awk '{print $1}') || return 1
+    fingerprint=$(printf '%s\0' "$SRC_REPO" "$SRC_BRANCH" "$SOURCE_COMMIT" "$feeds_config_hash" "$feeds_lock_hash" | sha256sum | awk '{print $1}') || return 1
     now=$(date +%s) || return 1
     if [[ ! -d feeds || -z "$(find feeds -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
         refresh_reason='feeds directory absent/empty'
@@ -226,7 +372,9 @@ source_sync_feeds() {
         fi
     fi
 
-    if [[ -z "$refresh_reason" ]]; then
+    if [[ -n "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]]; then
+        refresh_reason='immutable acceptance feed lock requested'
+    elif [[ -z "$refresh_reason" ]]; then
         echo "[FEEDS] Cached feeds still valid (max age: ${max_age_hours}h); skipping update/install."
         return 0
     fi
@@ -234,6 +382,32 @@ source_sync_feeds() {
     # Invalidate before running: failed install must not leave a 'valid' cache marker.
     rm -f -- "$state_file" || return 1
     ./scripts/feeds update -a || return 1
+    if [[ -n "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]]; then
+        python3 -B - "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" <<'PY_ROUTERFW_FEEDS_PIN' || return 1
+import json, re, subprocess, sys
+from pathlib import Path
+lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+expected = {item["name"]: item for item in lock["feeds"]}
+entries = {path.name for path in Path("feeds").iterdir() if path.is_dir() and not path.is_symlink()}
+metadata = {name + ".tmp" for name in expected}
+configured = entries & set(expected)
+unexpected = entries - set(expected) - metadata
+if configured != set(expected) or unexpected:
+    raise SystemExit(f"feed directory set differs from lock: configured={sorted(configured)} unexpected={sorted(unexpected)} locked={sorted(expected)}")
+def git(feed, *args):
+    return subprocess.run(["git", "-C", str(Path("feeds") / feed), *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+for name, item in sorted(expected.items()):
+    if git(name, "remote", "get-url", "origin").removesuffix(".git") != item["url"].removesuffix(".git"):
+        raise SystemExit(f"feed {name}: origin does not match the pinned URL")
+    subprocess.run(["git", "-C", str(Path("feeds") / name), "fetch", "origin", item["commit"]], check=True)
+    subprocess.run(["git", "-C", str(Path("feeds") / name), "checkout", "--detach", item["commit"]], check=True)
+    actual = git(name, "rev-parse", "HEAD")
+    if actual != item["commit"]:
+        raise SystemExit(f"feed {name}: expected {item['commit']}, got {actual}")
+    print(f"[FEEDS LOCK] {name} {actual}")
+PY_ROUTERFW_FEEDS_PIN
+    fi
     ./scripts/feeds install -a || return 1
     stamp_file=$(mktemp -- "$state_dir/.routerfw-feeds.XXXXXXXXXX") || return 1
     if ! printf 'v2 %s %s\n' "$fingerprint" "$now" > "$stamp_file" || ! mv -f -- "$stamp_file" "$state_file"; then
@@ -245,7 +419,7 @@ source_sync_feeds() {
 }
 # END SOURCE GIT AND FEEDS HELPERS
 
-source_sync_git || exit 1
+source_measure 'git fetch and checkout' source_sync_git || exit 1
 
 # Only the default feed configuration is mirrored; preserve a user-defined feeds.conf.
 if [[ -f feeds.conf.default ]] && ! grep -q 'immortalwrt' feeds.conf.default; then
@@ -253,7 +427,8 @@ if [[ -f feeds.conf.default ]] && ! grep -q 'immortalwrt' feeds.conf.default; th
     sed -i 's|https://git.openwrt.org/project/|https://github.com/openwrt/|g' feeds.conf.default
 fi
 
-source_sync_feeds || exit 1
+source_measure 'feeds refresh/check' source_sync_feeds || exit 1
+SOURCE_PREP_START_MS=$(source_now_ms) || exit 1
 
 # BEGIN SOURCE OVERLAY LIFECYCLE HELPERS (tests extract this block)
 # Manifests contain NUL-separated (SHA256, relative path) pairs for routerFW-owned
@@ -587,6 +762,7 @@ TARGET_MK="include/kernel-defaults.mk"
 BACKUP_MK="include/kernel-defaults.mk.bak"
 VERMAGIC_MARKER=".last_vermagic"
 
+HOOKS_EXECUTED=0
 if [ -f "/overlay_files/hooks.sh" ]; then
     echo "[HOOKS] Executing hooks.sh..."
     tr -d '\r' < "/overlay_files/hooks.sh" > /tmp/hooks.sh
@@ -595,6 +771,7 @@ if [ -f "/overlay_files/hooks.sh" ]; then
         source_record_files || true  # Preserve ownership for cleanup after a failed hook.
         exit 1
     fi
+    HOOKS_EXECUTED=1
 else
     # ЛОГИКА ОТКАТА (Rollback) с детальной диагностикой
     echo -e "${CYAN}[HOOKS] hooks.sh not found. Validating system state...${NC}"
@@ -663,6 +840,9 @@ fi
 
 source_record_files || exit 1
 
+# Дополнительные source packages должны быть видны Kconfig до make defconfig.
+[ -d "/input_packages" ] && [ "$(ls -A /input_packages)" ] && cp -rf /input_packages/* package/
+
 # 3. КОНФИГУРАЦИЯ (.config)
 rm -f .config
 if [ -f "/output/manual_config" ]; then
@@ -701,8 +881,7 @@ make defconfig
 if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then echo '[CONFIG ERROR] OpenWrt rejected persistent CCache settings after defconfig.' >&2; exit 1; fi
 echo '[CACHE] OpenWrt CCache enabled: directory=/ccache, maximum=20G.'
 
-# 4. ДОПОЛНИТЕЛЬНЫЕ ПАКЕТЫ (the files/ overlay already precedes hooks)
-[ -d "/input_packages" ] && [ "$(ls -A /input_packages)" ] && cp -rf /input_packages/* package/
+source_record_phase "$(($(source_now_ms) - SOURCE_PREP_START_MS))" 'overlay/hooks/config'
 
 # 5. СБОРКА
 # BEGIN SOURCE STORAGE HEALTH HELPERS (used by tests/test_src_builder_storage.sh)
@@ -799,11 +978,53 @@ storage_check() {
 # (not the potentially enormous make log), and preserve make's exit status.
 # END output remains streamed to the caller without buffering until completion.
 source_make_capture_hash_errors() {
-    local bad_log="$1"
+    local bad_log="$1" target_log='' phase_profile=0
+    local -a make_args=()
     shift
     : > "$bad_log" || return 1
-    make "$@" 2>&1 | LC_ALL=C awk -v report="$bad_log" '
+    if [[ "${ROUTERFW_SRC_PROFILE:-0}" == 1 ]]; then
+        phase_profile=1
+        target_log=$(mktemp "${TMPDIR:-/tmp}/routerfw-make-phases.XXXXXXXX") || return 1
+        make_args+=(--debug=b)
+    fi
+    make "${make_args[@]}" "$@" 2>&1 | LC_ALL=C awk -v report="$bad_log" -v timings="$target_log" -v profile="$phase_profile" '
+        function now_ns(command, value) {
+            command = "date +%s%N"
+            command | getline value
+            close(command)
+            return value + 0
+        }
+        function phase_name(target) {
+            if (target == "target/linux/compile") return "target/linux compile"
+            if (target == "target/linux/install") return "target/linux install"
+            if (target == "target/imagebuilder/install") return "target/imagebuilder install"
+            return ""
+        }
         {
+            if (profile) {
+                line = $0
+                kind = ""
+                if (index(line, "Must remake target '\''")) {
+                    sub(/^.*Must remake target '\''/, "", line); sub(/'\''.*$/, "", line); kind = "start"
+                } else if (index(line, "Successfully remade target file '\''")) {
+                    sub(/^.*Successfully remade target file '\''/, "", line); sub(/'\''.*$/, "", line); kind = "end"
+                } else if (index(line, "No need to remake target '\''")) {
+                    sub(/^.*No need to remake target '\''/, "", line); sub(/'\''.*$/, "", line); kind = "current"
+                }
+                if (kind != "") {
+                    phase = phase_name(line)
+                    if (phase != "") {
+                        if (kind == "start") started[phase] = now_ns()
+                        else if (kind == "current") { print phase "\t0" >> timings; close(timings) }
+                        else if (phase in started) {
+                            elapsed = int((now_ns() - started[phase]) / 1000000)
+                            print phase "\t" elapsed >> timings
+                            close(timings)
+                        }
+                        next
+                    }
+                }
+            }
             print
             fflush()
             if (index($0, "Hash of the local file ") ||
@@ -815,8 +1036,13 @@ source_make_capture_hash_errors() {
     '
     local -a statuses=("${PIPESTATUS[@]}")
     if (( statuses[1] != 0 )); then
+        [[ -z "$target_log" ]] || rm -f -- "$target_log"
         echo '[DOWNLOAD REPAIR] Output capture failed; refusing success.' >&2
         return 1
+    fi
+    if [[ -n "$target_log" ]]; then
+        while IFS=$'\t' read -r phase elapsed; do source_record_phase "$elapsed" "$phase"; done < "$target_log"
+        rm -f -- "$target_log"
     fi
     return "${statuses[0]}"
 }
@@ -961,7 +1187,14 @@ run_source_compile() {
 # END SOURCE STORAGE HEALTH HELPERS
 
 storage_check 'before make download' || exit 1
-run_source_download || exit 1
+CACHE_BEFORE_DOWNLOAD=$(source_cache_snapshot || true)
+source_measure 'make download' run_source_download || exit 1
+CACHE_AFTER_DOWNLOAD=$(source_cache_snapshot || true)
+if [[ -n "$CACHE_BEFORE_DOWNLOAD" && -n "$CACHE_AFTER_DOWNLOAD" ]]; then
+    source_cache_report_delta "$CACHE_BEFORE_DOWNLOAD" "$CACHE_AFTER_DOWNLOAD" 'make download'
+else
+    echo '[CACHE DELTA INFO] make download: baseline counters unavailable; this phase does not compile code.'
+fi
 
 SYS_CORES=$(nproc)
 BUILD_JOBS=$SYS_CORES
@@ -978,7 +1211,19 @@ elif [[ "$SRC_CORES" =~ ^[0-9]+$ ]]; then
 fi
 
 storage_check 'before compile' || exit 1
-run_source_compile "${MAKE_ARGS[@]}" || exit 1
+CACHE_BEFORE_COMPILE="$CACHE_AFTER_DOWNLOAD"
+if source_measure 'make world compile' run_source_compile "${MAKE_ARGS[@]}"; then
+    COMPILE_STATUS=0
+else
+    COMPILE_STATUS=$?
+fi
+CACHE_AFTER_COMPILE=$(source_cache_snapshot || true)
+source_cache_report_delta "$CACHE_BEFORE_COMPILE" "$CACHE_AFTER_COMPILE" 'make world compile'
+if [[ -n "$CACHE_BEFORE_DOWNLOAD" ]]; then
+    source_cache_report_delta "$CACHE_BEFORE_DOWNLOAD" "$CACHE_AFTER_COMPILE" 'download + compile total'
+else
+    echo '[CACHE DELTA INFO] download + compile total: pre-download baseline unavailable; compile delta starts after download.'
+fi
 # Show measurements from the same environment as compiler invocations; running
 # `ccache -s` in a separate container shell without CCACHE_DIR/CCACHE_MAXSIZE
 # otherwise reports unrelated defaults (notably the default 5 GiB limit).
@@ -986,6 +1231,7 @@ echo '[CACHE] Compiler cache statistics (persistent /ccache):'
 if ! ccache -s; then
     echo '[CACHE WARN] Unable to read CCache statistics; verify the container tool installation.' >&2
 fi
+(( COMPILE_STATUS == 0 )) || exit "$COMPILE_STATUS"
 
 # 6. СОХРАНЕНИЕ
 # BEGIN SOURCE ARTIFACT EXPORT HELPERS (offline regression tests extract this block)
@@ -1166,8 +1412,10 @@ for component in "$SRC_TARGET" "$SRC_SUBTARGET"; do
     }
 done
 # Export selected subtarget firmware artifacts, excluding only top-level packages/.
-source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" || exit 1
-snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" sourcebuilder "$TARGET_DIR/config.buildinfo"
+source_measure 'artifact export' source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" || exit 1
+source_measure 'snapshot and checksums' snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" sourcebuilder \
+    "$TARGET_DIR/config.buildinfo" files /overlay_files/hooks.sh "$HOOKS_EXECUTED" \
+    "$SOURCE_COMMIT" "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" || exit 1
 
 # Метаданные ядра из profiles.json (версия и vermagic)
 META_FILE="$TARGET_DIR/profiles.json"
@@ -1201,7 +1449,12 @@ for f in "$TARGET_DIR"/*; do
     printf '%s  %b\n' "$name" "${col}[${mb} MB]${NC}"
 done
 
-ELAPSED=$(($(date +%s) - START_TIME))
+BUILD_END_MS=$(source_now_ms)
+ELAPSED_MS=$((BUILD_END_MS - BUILD_START_MS))
+ELAPSED=$(printf '%d.%03d' "$((ELAPSED_MS / 1000))" "$((ELAPSED_MS % 1000))")
+printf '[TIME] %s ms | SB build total\n' "$ELAPSED_MS"
+source_print_slowest_phases
+SOURCE_PROFILE_SUMMARY_DONE=1
 echo -e "\n=== Build $PROFILE_NAME completed in ${ELAPSED}s. ===\n"
 EOF
-# checksum:MD5=0be7e9b1145d51a79fe0409d94e43860
+# checksum:MD5=f71554b2c621bad44d17f76a22302e6e

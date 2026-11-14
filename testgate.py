@@ -196,6 +196,7 @@ def main() -> int:
     artifacts = artifact_dir()
     print(f"Testgate logs: {artifacts}", flush=True)
     gate_started = time.perf_counter()
+    suite_jobs = os.environ.get("ROUTERFW_TEST_JOBS", "4")
 
     results: dict[str, tuple[int, tuple[int, int] | None]] = {}
     elapsed = {"bat": 0.0, "wsl": 0.0}
@@ -229,8 +230,8 @@ def main() -> int:
             linux_root = wsl_repo_path()
             wsl_command = [
                 "wsl.exe", "--distribution", WSL_DISTRO, "--exec", "bash", "-lc",
-                'cd -- "$1" && ROUTERFW_TEST_LOG="$2" exec bash ./tester.sh',
-                "testgate", linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(),
+                'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" exec bash ./tester.sh',
+                "testgate", linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(), suite_jobs,
             ]
             launch("wsl", wsl_command)
             print(f"{COLORS['wsl'] if ansi else ''}[WSL] Запущен tester.sh в {WSL_DISTRO}{COLORS['reset'] if ansi else ''}", flush=True)
@@ -245,7 +246,8 @@ def main() -> int:
         try:
             launch(
                 "bat", ["cmd.exe", "/d", "/c", "call", "tester.bat"],
-                os.environ | {"ROUTERFW_TEST_LOG": str(native_logs["bat"])},
+                os.environ | {"ROUTERFW_TEST_LOG": str(native_logs["bat"]),
+                              "ROUTERFW_TEST_JOBS": suite_jobs},
             )
             print(f"{COLORS['bat'] if ansi else ''}[BAT] Запущен tester.bat{COLORS['reset'] if ansi else ''}", flush=True)
         except OSError as error:

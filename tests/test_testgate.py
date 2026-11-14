@@ -44,6 +44,12 @@ class TestgateTests(unittest.TestCase):
         self.assertEqual(top[0], "1.100 s | WSL | check with spaces")
         self.assertEqual(top[-1], "0.003 s | BAT | a")
 
+    def test_parallel_suite_limit_is_shared_with_bat_and_wsl(self):
+        source = MODULE_PATH.read_text(encoding="utf-8")
+        self.assertIn('suite_jobs = os.environ.get("ROUTERFW_TEST_JOBS", "4")', source)
+        self.assertIn('ROUTERFW_TEST_JOBS="$3"', source)
+        self.assertIn('"ROUTERFW_TEST_JOBS": suite_jobs', source)
+
 
 if __name__ == "__main__":
     unittest.main()

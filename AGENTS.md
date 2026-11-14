@@ -8,6 +8,8 @@ AGENTS.md is now the canonical repository guidance. The GEMINI.md and .cursor/ru
 
 - Windows test and local maintenance tools use the repository's `tools/runtime/python313` embeddable CPython with `-B`. WSL/Linux use native Python with `-B`; the bundled interpreter is Windows-only.
 - Do not add repository-only tools or the Python runtime to `_packer.bat` or `_packer.sh`. `scripts/validate_build.py` is local audit tooling; IB/SB build snapshot capture/finalize code lives in the builder scripts.
+- IB and SB log phase timings in milliseconds and the five slowest phases by default; failures include the active phase and total elapsed time. IB covers SDK acquisition/verification, extraction/compatibility, package/repository prep, overlay, `make image`, and artifact export. SB also logs CCache counter deltas; `ROUTERFW_SRC_PROFILE=1` adds GNU Make timing for `target/linux/compile`, `target/linux/install` and `target/imagebuilder/install` without changing build goals. Build artifact validation warns on profile drift by default; `--strict-profile` makes that drift fail.
+- `scripts/audit_firmware.py` extracts one firmware image in a disposable, resource-limited Docker container and audits its rootfs; helper checks live under `scripts/firmware_audit/`. Build snapshots must record the effective overlay and hook execution outcome.
 - `system/profile_state.ps1` is the canonical source for the Windows state scanner, embedded in `_Builder.bat` and excluded as a separate packer payload. `_Builder.sh` implements its state scan in Bash.
 
 ## GEMINI.md (migrated verbatim)
@@ -113,6 +115,7 @@ Image Builder currently disables APK signature checking in its build invocation 
 
 Read `.github/workflows/tests.yml` before describing CI. Its jobs call the same locally runnable test harnesses:
 - Linux: `bash ./tester.sh` (syntax, ShellCheck, CLI, packaging/unpacking, corruption, Source Builder storage and Git/feeds regressions). Requires installed ShellCheck. CI runner OS labels are pinned to `ubuntu-24.04` / `windows-2025` (not immutable package versions); do not silently revert to `*-latest`.
+- `testgate.bat` runs BAT and WSL suites concurrently with four workers per suite by default to limit host oversubscription; `ROUTERFW_TEST_JOBS` overrides this for both.
 - Windows: `tester.bat` (native Windows CLI and packer/unpacker regression suite). Windows Python CLI/CCache fixtures prefer Git for Windows Bash, then other candidates (including installed WSL). Selection checks Bash syntax, reading the repository script, and mktemp/sed file operations, with POSIX TMPDIR=/tmp. A missing or incompatible interpreter fails the regression explicitly rather than silently skipping.
 - Docker and Podman: individual CI jobs call `bash ./tester.sh "Docker Smoke"` and `bash ./tester.sh "Podman Smoke"`; full local parity via `bash ./tester.sh --ci` when runtimes and dependencies are installed.
 - Real container smoke does **not** compile device firmware. Passing the local harness does not establish an unrun remote CI result.

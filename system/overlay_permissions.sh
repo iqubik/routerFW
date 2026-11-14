@@ -146,7 +146,11 @@ routerfw_normalize_overlay_permissions() {
         rel="${entry#"$stage"/}"
         mode="${overrides[$rel]-}"
         [[ -n "$mode" ]] || mode=$(routerfw_permission_default "$rel" directory)
-        chmod -- "$mode" "$entry" || { rm -f -- "$entries" "$sorted_dirs"; return 1; }
+        # Some filesystems retain an inherited setgid bit after numeric chmod.
+        if ! chmod -- "$mode" "$entry" || ! chmod g-s -- "$entry"; then
+            rm -f -- "$entries" "$sorted_dirs"
+            return 1
+        fi
         dir_count=$((dir_count + 1))
     done < "$sorted_dirs"
     rm -f -- "$sorted_dirs"
@@ -158,4 +162,4 @@ routerfw_normalize_overlay_permissions() {
     rm -f -- "$entries"
     printf '[PERMISSIONS] Normalized %d files and %d directories; host sources untouched.\n' "$file_count" "$dir_count"
 }
-# checksum:MD5=12e449666299841f9db22547916343a1
+# checksum:MD5=6188a4863b7b74c82c059f5396daebb2

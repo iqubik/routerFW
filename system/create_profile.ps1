@@ -17,6 +17,13 @@
     - Handles new profiles.json structure (titles array).
     - Robust State Machine.
 #>
+param(
+    [switch]$ContractTest,
+    [string]$FixtureRoot,
+    [string]$Case,
+    [string]$OutputDir,
+    [switch]$Overwrite
+)
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -105,7 +112,7 @@ if ($Lang -eq "RU") {
 # --- INIT ---
 $ProfilesDir = Join-Path (Split-Path -Parent $PSScriptRoot) "profiles"
 # Создаем рабочую папку для профилей, если её нет
-if (-not (Test-Path $ProfilesDir)) { New-Item -ItemType Directory -Path $ProfilesDir | Out-Null }
+if (-not $ContractTest -and -not (Test-Path $ProfilesDir)) { New-Item -ItemType Directory -Path $ProfilesDir | Out-Null }
 
 # --- ХРАНИЛИЩЕ СОСТОЯНИЯ (GLOBAL STATE) ---
 # Позволяет реализовать логику "Назад" без потери контекста.
@@ -212,6 +219,208 @@ function Read-Selection {
     } while ($true)
 }
 
+function Get-SourceDetails($Source) {
+    switch ($Source) {
+        "OpenWrt" { return @{ BaseUrl = "https://downloads.openwrt.org"; RepoUrl = "https://github.com/openwrt/openwrt.git" } }
+        "ImmortalWrt" { return @{ BaseUrl = "https://downloads.immortalwrt.org"; RepoUrl = "https://github.com/immortalwrt/immortalwrt.git" } }
+        default { throw "Unsupported firmware source: $Source" }
+    }
+}
+
+function Get-ProfilePackages($Data, [string]$ModelID) {
+    if (-not $Data -or -not ($Data.default_packages -is [array]) -or -not $Data.profiles -or
+        -not $Data.profiles.PSObject.Properties[$ModelID]) { throw "Invalid profiles.json or missing profile: $ModelID" }
+    $profile = $Data.profiles.PSObject.Properties[$ModelID].Value
+    $devicePackages = @($profile.device_packages | Where-Object { $_ -is [string] })
+    if ($profile.device_packages -and $devicePackages.Count -ne @($profile.device_packages).Count) {
+        throw "Invalid device_packages for profile: $ModelID"
+    }
+    $remove = @($devicePackages | Where-Object { $_.StartsWith('-') } | ForEach-Object { $_.Substring(1) })
+    $add = @($devicePackages | Where-Object { -not $_.StartsWith('-') })
+    $packages = @($Data.default_packages | Where-Object { $_ -is [string] -and $_ -notin $remove }) + $add
+    $title = if ($profile.titles -and $profile.titles[0].title) { $profile.titles[0].title } else { $profile.title }
+    if (-not $title) { $title = $ModelID }
+    return [PSCustomObject]@{ Title = [string]$title; Packages = ($packages | Where-Object { $_ } | Sort-Object -Unique) -join " " }
+}
+
+function Merge-Packages([string]$Packages, [string]$Extra) {
+    $values = @("$Packages $Extra" -split '\s+' | Where-Object { $_ })
+    return ($values | Sort-Object -Unique) -join " "
+}
+
+function Get-TargetArch([string]$Target, [string]$Subtarget) {
+    $arch = switch -Wildcard ($Target) {
+        'ramips'   { 'mipsel_24kc' }
+        'ath79'    { 'mips_24kc' }
+        'ar71xx'   { 'mips_24kc' }
+        'lantiq'   { 'mips_24kc' }
+        'realtek'  { 'mips_24kc' }
+        'x86'      { if ($Subtarget -eq '64') { 'x86_64' } else { 'i386_pentium4' } }
+        'mediatek' {
+            if ($Subtarget -match 'mt798|mt7622|filogic') { 'aarch64_cortex-a53' }
+            elseif ($Subtarget -eq 'mt7623') { 'arm_cortex-a7_neon-vfpv4' }
+            else { $null }
+        }
+        'mvebu'    { if ($Subtarget -eq 'cortexa72') { 'aarch64_cortex-a72' } else { 'arm_cortex-a9_vfpv3-d16' } }
+        'ipq40xx'  { 'arm_cortex-a7_neon-vfpv4' }
+        'ipq806x'  { 'arm_cortex-a15_neon-vfpv4' }
+        'rockchip' { 'aarch64_generic' }
+        'bcm27xx' {
+            if ($Subtarget -eq 'bcm2711') { 'aarch64_cortex-a72' }
+            elseif ($Subtarget -eq 'bcm2710') { 'aarch64_cortex-a53' }
+            else { 'arm_arm1176jzf-s_vfp' }
+        }
+        'sunxi' { 'arm_cortex-a7_neon-vfpv4' }
+        'layerscape' { if ($Subtarget -eq '64b') { 'aarch64_generic' } else { 'arm_cortex-a7_neon-vfpv4' } }
+        '*64*' { 'aarch64_generic' }
+        default { $null }
+    }
+    if ([string]::IsNullOrWhiteSpace($arch)) { throw "Unsupported target architecture: $Target/$Subtarget" }
+    return $arch
+}
+
+function Get-ImageBuilderUrl([string]$Source, [string]$FinalUrl, [string]$Html, [string]$Mirror) {
+    $match = [regex]::Match($Html, 'href="((openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst))"')
+    if (-not $match.Success) { throw "ImageBuilder archive is missing" }
+    $url = "$FinalUrl$($match.Groups[1].Value)"
+    if ($Source -eq "ImmortalWrt") {
+        switch ($Mirror) {
+            "official" { }
+            "sjtu" { $url = $url.Replace("https://downloads.immortalwrt.org", "https://mirrors.sjtug.sjtu.edu.cn/immortalwrt") }
+            "kyaru" { $url = $url.Replace("https://downloads.immortalwrt.org", "https://immortalwrt.kyarucloud.moe") }
+            default { $url = $url.Replace("https://downloads.immortalwrt.org", "https://mirrors.pku.edu.cn/immortalwrt") }
+        }
+    }
+    return $url
+}
+
+function Normalize-ProfileName([string]$Value, [string]$Default) {
+    $name = if ([string]::IsNullOrWhiteSpace($Value)) { $Default } else {
+        $Value.Trim().ToLower() -replace '[\s\-\.]+', '_' -replace '[^a-z0-9_]', ''
+    }
+    if ([string]::IsNullOrWhiteSpace($name) -or $name -eq '.' -or $name -eq '..') {
+        throw "Profile name must contain at least one ASCII letter, digit, or underscore"
+    }
+    return $name
+}
+
+function Render-Profile($Values) {
+    return @"
+# === Profile for $($Values.ModelID) ($($Values.Source) $($Values.Release)) ===
+
+PROFILE_NAME="$($Values.ProfileName)"
+TARGET_PROFILE="$($Values.ModelID)"
+
+COMMON_LIST="$($Values.Packages)"
+
+# === IMAGE BUILDER CONFIG
+IMAGEBUILDER_URL="$($Values.IBUrl)"
+#CUSTOM_KEYS="https://fantastic-packages.github.io/packages/releases/24.10/53ff2b6672243d28.pub"
+#CUSTOM_REPOS="src/gz fantastic_luci https://fantastic-packages.github.io/packages/releases/24.10/packages/$($Values.Arch)/luci
+#src/gz fantastic_packages https://fantastic-packages.github.io/packages/releases/24.10/packages/$($Values.Arch)/packages
+#src/gz fantastic_special https://fantastic-packages.github.io/packages/releases/24.10/packages/$($Values.Arch)/special"
+#DISABLED_SERVICES="transmission-daemon minidlna"
+IMAGE_PKGS="`$COMMON_LIST"
+#IMAGE_EXTRA_NAME="custom"
+
+# === Extra config options
+#ROOTFS_SIZE="512"
+#KERNEL_SIZE="64"
+
+# === SOURCE BUILDER CONFIG
+SRC_REPO="$($Values.RepoUrl)"
+SRC_BRANCH="$($Values.Branch)"
+SRC_TARGET="$($Values.Target)"
+SRC_SUBTARGET="$($Values.Subtarget)"
+SRC_ARCH="$($Values.Arch)"
+SRC_PACKAGES="`$IMAGE_PKGS"
+# Number of cores, "safe" (all-1), or "debug" for single-core verbose build
+SRC_CORES="safe"
+
+## SPACE SAVING (For 4MB / 8MB flash devices)
+#    - CONFIG_LUCI_SRCDIET=y      -> Compresses Lua/JS in LuCI (saves ~100-200KB)
+#    - CONFIG_IPV6=n              -> Completely removes IPv6 support (saves ~300KB)
+#    - CONFIG_KERNEL_DEBUG_INFO=n -> Removes debugging information from the kernel
+#    - CONFIG_STRIP_KERNEL_EXPORTS=y -> Strips kernel export symbols (if no external kmods needed)
+## FILE SYSTEMS (For SD cards / x86 / NanoPi)
+#    By default, SquashFS (Read-Only) is created. EXT4 is recommended for SBCs.
+#    - CONFIG_TARGET_ROOTFS_SQUASHFS=n -> Disable SquashFS
+#    - CONFIG_TARGET_ROOTFS_EXT4FS=y   -> Enable EXT4 (Read/Write partition)
+#    - CONFIG_TARGET_ROOTFS_TARGZ=y    -> Create an archive (for containers/backups)
+## DEBUGGING AND LOGS
+#    - CONFIG_KERNEL_PRINTK=n     -> Disables boot log output to console (quiet boot)
+#    - CONFIG_BUILD_LOG=y         -> Saves build logs for each package (to debug build errors)
+## FORCED MODULE INCLUSION
+#    If a package fails to install via SRC_PACKAGES, you can force-enable it here.
+# CONFIG_PACKAGE_kmod-usb-net-rndis=y
+
+SRC_EXTRA_CONFIG='CONFIG_TARGET_$($Values.Target)=y
+CONFIG_TARGET_$($Values.Target)_$($Values.Subtarget)=y
+CONFIG_TARGET_$($Values.Target)_$($Values.Subtarget)_DEVICE_$($Values.ModelID)=y
+CONFIG_DEVEL=y
+CONFIG_CCACHE=y
+CONFIG_CCACHE_DIR="/ccache"'
+
+"@
+}
+
+function Write-ProfileSafely([string]$Path, [string]$Content, [switch]$AllowOverwrite) {
+    if ((Test-Path -LiteralPath $Path) -and -not $AllowOverwrite) { throw "Profile already exists; overwrite was not authorized" }
+    $parent = Split-Path -Parent $Path
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw "Profile output directory is missing" }
+    $temporaryPath = Join-Path $parent ("." + [System.IO.Path]::GetFileName($Path) + "." + [guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        [System.IO.File]::WriteAllText($temporaryPath, $Content, (New-Object System.Text.UTF8Encoding($false)))
+        if ($AllowOverwrite) {
+            Move-Item -LiteralPath $temporaryPath -Destination $Path -Force
+        } else {
+            [System.IO.File]::Move($temporaryPath, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -Force }
+    }
+}
+
+function Invoke-ContractTest {
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $fixtureRootFull = [System.IO.Path]::GetFullPath($FixtureRoot)
+    $expectedFixtureRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "tests\wizard\fixtures"))
+    if (-not $fixtureRootFull.Equals($expectedFixtureRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Fixture root is not the checked-in wizard fixture directory"
+    }
+    $outputFull = [System.IO.Path]::GetFullPath($OutputDir)
+    $tmpRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot "tmp")) + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $outputFull.StartsWith($tmpRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Contract output must stay under repository tmp"
+    }
+    $cases = Get-Content -LiteralPath (Join-Path $fixtureRootFull "cases.json") -Raw | ConvertFrom-Json
+    $caseData = $cases.PSObject.Properties[$Case].Value
+    if (-not $caseData) { throw "Unknown wizard fixture case: $Case" }
+    $sourceInfo = Get-SourceDetails $caseData.source
+    $releasePath = if ($caseData.release -eq "snapshots") { "snapshots" } else { "releases/$($caseData.release)" }
+    $finalUrl = "$($sourceInfo.BaseUrl)/$releasePath/targets/$($caseData.target)/$($caseData.subtarget)/"
+    $profileJson = Get-Content -LiteralPath (Join-Path $fixtureRootFull $caseData.profiles_json) -Raw | ConvertFrom-Json
+    $selection = Get-ProfilePackages $profileJson $caseData.model_id
+    $packages = Merge-Packages $selection.Packages $caseData.extra_packages
+    $html = Get-Content -LiteralPath (Join-Path $fixtureRootFull $caseData.listing) -Raw
+    $ibUrl = Get-ImageBuilderUrl $caseData.source $finalUrl $html $caseData.mirror
+    $arch = Get-TargetArch $caseData.target $caseData.subtarget
+    $profileName = Normalize-ProfileName $caseData.profile_name $caseData.profile_name
+    $branch = if ($caseData.release -eq "snapshots") { "master" } else { "v$($caseData.release)" }
+    $content = Render-Profile @{ ProfileName = $profileName; ModelID = $caseData.model_id;
+        Source = $caseData.source; Release = $caseData.release; Packages = $packages; IBUrl = $ibUrl;
+        RepoUrl = $sourceInfo.RepoUrl; Branch = $branch; Target = $caseData.target;
+        Subtarget = $caseData.subtarget; Arch = $arch }
+    New-Item -ItemType Directory -Path $outputFull -Force | Out-Null
+    Write-ProfileSafely (Join-Path $outputFull "$profileName.conf") $content -AllowOverwrite:$Overwrite
+    Write-Output "[OK] $Case $arch"
+}
+
+if ($ContractTest) {
+    try { Invoke-ContractTest; exit 0 }
+    catch { [Console]::Error.WriteLine("[WIZARD CONTRACT ERROR] $($_.Exception.Message)"); exit 2 }
+}
+
 # Логика скрипта построена на машине состояний.
 # Переменная $Step определяет текущий экран.
 # --- ОСНОВНОЙ ЦИКЛ ---
@@ -229,13 +438,12 @@ $Step = 1
                 $sel = Read-Selection -MaxCount 2 -AllowBack $false
                 if ($sel -eq 1) {
                     $GlobalState.Source = "OpenWrt"
-                    $GlobalState.BaseUrl = "https://downloads.openwrt.org"
-                    $GlobalState.RepoUrl = "https://github.com/openwrt/openwrt.git"
                 } else {
                     $GlobalState.Source = "ImmortalWrt"
-                    $GlobalState.BaseUrl = "https://downloads.immortalwrt.org"
-                    $GlobalState.RepoUrl = "https://github.com/immortalwrt/immortalwrt.git"
                 }
+                $sourceInfo = Get-SourceDetails $GlobalState.Source
+                $GlobalState.BaseUrl = $sourceInfo.BaseUrl
+                $GlobalState.RepoUrl = $sourceInfo.RepoUrl
                 $GlobalState.LastStep = 1; $Step++ 
             }
 
@@ -335,19 +543,10 @@ $Step = 1
                 $selectedProfile = $profileList[($idx-1)]
                 $GlobalState.ModelID = $selectedProfile.ID
                 $GlobalState.ModelName = $selectedProfile.Title
-                
-                # Анализ пакетов
-                $basePackages = @($data.default_packages); $devicePackages = @($data.profiles.$($selectedProfile.ID).device_packages)
-                $pkgsToRemove = @(); $pkgsToAdd = @()
-                foreach ($pkg in $devicePackages) {
-                    $p = [string]$pkg
-                    if ($p.StartsWith("-")) { $pkgsToRemove += $p.Substring(1) } else { $pkgsToAdd += $p }
-                }
-                # 3. Фильтруем базовый список и добавляем специфичные пакеты
-                $finalList = $basePackages | Where-Object { $_ -notin $pkgsToRemove }
-                $finalList += $pkgsToAdd
-                # 4. Сохраняем чистый список (строкой)
-                $GlobalState.DefPkgs = ($finalList | Select-Object -Unique | Sort-Object) -join " "
+                # Analyze device package additions and exclusions through the shared pure helper.
+                $selection = Get-ProfilePackages $data $selectedProfile.ID
+                $GlobalState.ModelName = $selection.Title
+                $GlobalState.DefPkgs = $selection.Packages
                 $GlobalState.LastStep = 5; $Step++
             }
 
@@ -358,15 +557,13 @@ $Step = 1
                 # 1. Поиск ImageBuilder
                 $folderHtml = (Invoke-WebRequest -Uri $GlobalState.FinalUrl -UseBasicParsing).Content
                 if ($folderHtml -match 'href="((openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst))"') {
-                    $ibFileName = $Matches[1]; $currentUrl = "$($GlobalState.FinalUrl)$ibFileName"
+                    $mirror = "official"
                     if ($GlobalState.Source -eq "ImmortalWrt") {
                         Write-Host "$($L.Step6_Mirror)`n 1. PKU (mirrors.pku.edu.cn)`n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)`n 3. Official`n 4. KyaruCloud (CDN)" -ForegroundColor Yellow
                         $mirrorSel = Read-Host "`n$($L.PromptSelect) (1-4) [Default: 1]"
-                        $GlobalState.IBUrl = if ($mirrorSel -eq '3') { $currentUrl }
-                            elseif ($mirrorSel -eq '4') { $currentUrl.Replace("https://downloads.immortalwrt.org", "https://immortalwrt.kyarucloud.moe") }
-                            elseif ($mirrorSel -eq '2') { $currentUrl.Replace("https://downloads.immortalwrt.org", "https://mirrors.sjtug.sjtu.edu.cn/immortalwrt") }
-                            else { $currentUrl.Replace("https://downloads.immortalwrt.org", "https://mirrors.pku.edu.cn/immortalwrt") }
-                    } else { $GlobalState.IBUrl = $currentUrl }
+                        $mirror = switch ($mirrorSel) { '2' { 'sjtu' } '3' { 'official' } '4' { 'kyaru' } default { 'pku' } }
+                    }
+                    $GlobalState.IBUrl = Get-ImageBuilderUrl $GlobalState.Source $GlobalState.FinalUrl $folderHtml $mirror
                 } else {
                     Write-Host "$($L.Step6_ErrIB)" -ForegroundColor Red; Read-Host; $Step--; continue
                 }
@@ -378,38 +575,9 @@ $Step = 1
                 
                 $extraPkgs = if ([string]::IsNullOrWhiteSpace($inputPkgs)) { "luci" } else { $inputPkgs }
                 # Собираем базу + ввод пользователя в одну строку без дубликатов
-                $finalCommonList = ("$($GlobalState.DefPkgs) $extraPkgs" -split "\s+" | Where-Object { $_ } | Select-Object -Unique | Sort-Object) -join " "
-
-                # 3. ПОЛНЫЙ МАППИНГ АРХИТЕКТУРЫ (Без сокращений)
-                $arch = switch -Wildcard ($GlobalState.Target) {
-                    'ramips'   { 'mipsel_24kc' }
-                    'ath79'    { 'mips_24kc' }
-                    'ar71xx'   { 'mips_24kc' }
-                    'lantiq'   { 'mips_24kc' }
-                    'realtek'  { 'mips_24kc' }
-                    'x86'      { if ($GlobalState.Subtarget -eq '64') { 'x86_64' } else { 'i386_pentium4' } }
-                    'mediatek' { 
-                        if ($GlobalState.Subtarget -match 'mt798|mt7622|filogic') { 'aarch64_cortex-a53' } 
-                        elseif ($GlobalState.Subtarget -eq 'mt7623') { 'arm_cortex-a7_neon-vfpv4' } 
-                        else { 'mipsel_24kc' } 
-                    }
-                    'mvebu'    { 
-                        if ($GlobalState.Subtarget -eq 'cortexa72') { 'aarch64_cortex-a72' } 
-                        else { 'arm_cortex-a9_vfpv3-d16' } 
-                    }
-                    'ipq40xx'  { 'arm_cortex-a7_neon-vfpv4' }
-                    'ipq806x'  { 'arm_cortex-a15_neon-vfpv4' }
-                    'rockchip' { 'aarch64_generic' }
-                    'bcm27xx'  { 
-                        if ($GlobalState.Subtarget -eq 'bcm2711') { 'aarch64_cortex-a72' } 
-                        elseif ($GlobalState.Subtarget -eq 'bcm2710') { 'aarch64_cortex-a53' } 
-                        else { 'arm_arm1176jzf-s_vfp' } 
-                    }
-                    'sunxi'    { 'arm_cortex-a7_neon-vfpv4' }
-                    'layerscape' { if ($GlobalState.Subtarget -eq '64b') { 'aarch64_generic' } else { 'arm_cortex-a7_neon-vfpv4' } }
-                    '*64*'     { 'aarch64_generic' }
-                    default    { '' }
-                }
+                $finalCommonList = Merge-Packages $GlobalState.DefPkgs $extraPkgs
+                # Resolve package architecture with the same fail-closed helper as contract tests.
+                $arch = Get-TargetArch $GlobalState.Target $GlobalState.Subtarget
 
                 # 4. Формирование имени файла (Полное, как вы просили)
                 $verClean = ($GlobalState.Release -replace '\.', '') -replace 'snapshots', 'snap'
@@ -418,6 +586,7 @@ $Step = 1
                 $defaultName = "${modClean}_${verClean}_${srcShort}_full"
 
                 $profileName = $null
+                $allowOverwrite = $false
                 do {
                     # Навигация
                     Write-Host "`n$($L.Step6_FileName) [$defaultName]: " -NoNewline -ForegroundColor Gray
@@ -427,15 +596,14 @@ $Step = 1
                     # Логика выбора и нормализации
                         # Форматирование: только мелкие буквы, цифры и подчеркивания
                     
-                    $profileName = if ([string]::IsNullOrWhiteSpace($inputName)) { $defaultName } else { 
-                        $inputName.Trim().ToLower() -replace '[\s\-\.]+', '_' -replace '[^a-z0-9_]', ''
-                    }
+                    $profileName = Normalize-ProfileName $inputName $defaultName
 
                     # Проверка на существование
                     if (Test-Path (Join-Path $ProfilesDir "$profileName.conf")) {
                         Write-Host " $($L.Step6_Exists)" -ForegroundColor Yellow
                         $ovr = Read-Host " $($L.Step6_Overwrite)"
                         if ($ovr.Trim().ToLower() -ne 'y') { continue }
+                        $allowOverwrite = $true
                     }
                     break 
                 } while ($true)
@@ -444,64 +612,11 @@ $Step = 1
                 $confPath = Join-Path $ProfilesDir "$profileName.conf"
                 $gitBranch = if ($GlobalState.Release -eq "snapshots") { "master" } else { "v$($GlobalState.Release)" }
                 
-                $content = @"
-# === Profile for $($GlobalState.ModelID) ($($GlobalState.Source) $($GlobalState.Release)) ===
-
-PROFILE_NAME="$profileName"
-TARGET_PROFILE="$($GlobalState.ModelID)"
-
-COMMON_LIST="$finalCommonList"
-
-# === IMAGE BUILDER CONFIG
-IMAGEBUILDER_URL="$($GlobalState.IBUrl)"
-#CUSTOM_KEYS="https://fantastic-packages.github.io/packages/releases/24.10/53ff2b6672243d28.pub"
-#CUSTOM_REPOS="src/gz fantastic_luci https://fantastic-packages.github.io/packages/releases/24.10/packages/$arch/luci
-#src/gz fantastic_packages https://fantastic-packages.github.io/packages/releases/24.10/packages/$arch/packages
-#src/gz fantastic_special https://fantastic-packages.github.io/packages/releases/24.10/packages/$arch/special"
-#DISABLED_SERVICES="transmission-daemon minidlna"
-IMAGE_PKGS="`$COMMON_LIST"
-#IMAGE_EXTRA_NAME="custom"
-
-# === Extra config options
-#ROOTFS_SIZE="512"
-#KERNEL_SIZE="64"
-
-# === SOURCE BUILDER CONFIG
-SRC_REPO="$($GlobalState.RepoUrl)"
-SRC_BRANCH="$gitBranch"
-SRC_TARGET="$($GlobalState.Target)"
-SRC_SUBTARGET="$($GlobalState.Subtarget)"
-SRC_ARCH="$arch"
-SRC_PACKAGES="`$IMAGE_PKGS"
-# Number of cores, "safe" (all-1), or "debug" for single-core verbose build
-SRC_CORES="safe"
-
-## SPACE SAVING (For 4MB / 8MB flash devices)
-#    - CONFIG_LUCI_SRCDIET=y      -> Compresses Lua/JS in LuCI (saves ~100-200KB)
-#    - CONFIG_IPV6=n              -> Completely removes IPv6 support (saves ~300KB)
-#    - CONFIG_KERNEL_DEBUG_INFO=n -> Removes debugging information from the kernel
-#    - CONFIG_STRIP_KERNEL_EXPORTS=y -> Strips kernel export symbols (if no external kmods needed)
-## FILE SYSTEMS (For SD cards / x86 / NanoPi)
-#    By default, SquashFS (Read-Only) is created. EXT4 is recommended for SBCs.
-#    - CONFIG_TARGET_ROOTFS_SQUASHFS=n -> Disable SquashFS
-#    - CONFIG_TARGET_ROOTFS_EXT4FS=y   -> Enable EXT4 (Read/Write partition)
-#    - CONFIG_TARGET_ROOTFS_TARGZ=y    -> Create an archive (for containers/backups)
-## DEBUGGING AND LOGS
-#    - CONFIG_KERNEL_PRINTK=n     -> Disables boot log output to console (quiet boot)
-#    - CONFIG_BUILD_LOG=y         -> Saves build logs for each package (to debug build errors)
-## FORCED MODULE INCLUSION
-#    If a package fails to install via SRC_PACKAGES, you can force-enable it here.
-# CONFIG_PACKAGE_kmod-usb-net-rndis=y
-
-SRC_EXTRA_CONFIG='CONFIG_TARGET_$($GlobalState.Target)=y
-CONFIG_TARGET_$($GlobalState.Target)_$($GlobalState.Subtarget)=y
-CONFIG_TARGET_$($GlobalState.Target)_$($GlobalState.Subtarget)_DEVICE_$($GlobalState.ModelID)=y
-CONFIG_DEVEL=y
-CONFIG_CCACHE=y
-CONFIG_CCACHE_DIR="/ccache"'
-
-"@
-                [System.IO.File]::WriteAllText($confPath, $content, (New-Object System.Text.UTF8Encoding($false)))
+                $content = Render-Profile @{ ProfileName = $profileName; ModelID = $GlobalState.ModelID;
+                    Source = $GlobalState.Source; Release = $GlobalState.Release; Packages = $finalCommonList;
+                    IBUrl = $GlobalState.IBUrl; RepoUrl = $GlobalState.RepoUrl; Branch = $gitBranch;
+                    Target = $GlobalState.Target; Subtarget = $GlobalState.Subtarget; Arch = $arch }
+                Write-ProfileSafely $confPath $content -AllowOverwrite:$allowOverwrite
                 Write-Host "`n[OK] $($L.Step6_Saved) $confPath" -ForegroundColor Green
                 
                 Write-Host "`n$($L.FinalAction)"
@@ -514,4 +629,4 @@ CONFIG_CCACHE_DIR="/ccache"'
         Read-Host "Press Enter to retry..."
     }
 } # <-- Закрывает While
-# checksum:MD5=85a98059f073c06cfa35c4aac71039f3
+# checksum:MD5=2d96719ad81e4a4c1e20b88236d9c907

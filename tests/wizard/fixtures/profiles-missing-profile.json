@@ -1,0 +1,4 @@
+{
+  "default_packages": ["base-files"],
+  "profiles": {"different-device": {"device_packages": ["routerfw-test"]}}
+}

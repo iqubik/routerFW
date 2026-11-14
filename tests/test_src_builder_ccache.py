@@ -20,8 +20,8 @@ def run_bash_fixture(script: str, **kwargs):
     """
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     return subprocess.run(
-        [bash_executable(), "-c", "printf %s " + encoded + ' | base64 -d | "$BASH"'],
-        env=bash_environment(), **kwargs,
+        [bash_executable(), "-c", 'base64 -d | "$BASH"'],
+        input=encoded, env=bash_environment(), **kwargs,
     )
 
 
@@ -31,7 +31,7 @@ SH = (ROOT / "_Builder.sh").read_text(encoding="utf-8")
 BAT = (ROOT / "_Builder.bat").read_text(encoding="utf-8")
 
 START = "# 3. КОНФИГУРАЦИЯ (.config)"
-END = "# 4. ДОПОЛНИТЕЛЬНЫЕ ПАКЕТЫ"
+END = "# 5. СБОРКА"
 
 
 class SourceCacheContract(unittest.TestCase):
@@ -41,6 +41,9 @@ class SourceCacheContract(unittest.TestCase):
         # Windows filesystem paths and PATH separators are not interchangeable.
         from types import SimpleNamespace
         block = SRC.split(START, 1)[1].split(END, 1)[0]
+        profile_helpers = "\n".join(
+            SRC[SRC.index(f"{name}() {{"):SRC.index("\n}\n", SRC.index(f"{name}() {{")) + 2]
+            for name in ("source_now_ms", "source_record_phase"))
         block = block.replace('/output/manual_config', 'out/manual_config')
         extra = ('# CONFIG_CCACHE is not set\nCONFIG_CCACHE_DIR=""\n'
                  '# CONFIG_DEVEL is not set') if overrides else ''
@@ -55,7 +58,7 @@ class SourceCacheContract(unittest.TestCase):
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-mkdir -p out
+mkdir -p out dl
 make() {
     [ "$1" = defconfig ] || return 12
     if [ "${REJECT_CCACHE:-0}" = 1 ] || ! grep -qx CONFIG_DEVEL=y .config; then
@@ -72,7 +75,8 @@ make() {
 """
         # Run the actual extracted SB config code in a subshell: the wrapper
         # can still inspect .config even when Source Builder deliberately exits.
-        script = (fixture + variables + "\nset +e\n( set -e\n" + block
+        script = (fixture + variables + "\nSOURCE_PHASE_ROWS=()\n" + profile_helpers
+                  + "\nSOURCE_PREP_START_MS=$(source_now_ms)\nset +e\n( set -e\n" + block
                   + "\n)\nrc=$?\nset -e\nprintf '__ROUTERFW_RC__=%s\\n' \"$rc\"\n"
                   + "if [ -f .config ]; then cat .config; fi\n")
         p = run_bash_fixture(script, capture_output=True, text=True, timeout=20)
@@ -119,6 +123,50 @@ make() {
             self.assertIn('HAD_ORIGINAL_CONFIG', s)
             self.assertIn('trap restore_menuconfig_config EXIT', s)
             self.assertIn('cp -p', s)
+
+    def test_build_profile_is_shared_by_bat_sh_and_reports_cache_delta(self):
+        compose = (ROOT / "system/docker-compose-src.yaml").read_text(encoding="utf-8")
+        self.assertEqual(compose.count("ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}"), 2)
+        self.assertIn("--debug=b", SRC)
+        self.assertIn("[CACHE DELTA]", SRC)
+        self.assertIn('if [[ -n "$CACHE_BEFORE_DOWNLOAD" && -n "$CACHE_AFTER_DOWNLOAD" ]]', SRC)
+        self.assertIn("pre-download baseline unavailable; compile delta starts after download", SRC)
+        self.assertIn("source_print_slowest_phases", SRC)
+
+        helpers = SRC.split("# BEGIN SOURCE BUILD PROFILE HELPERS", 1)[1].split(
+            "# END SOURCE BUILD PROFILE HELPERS", 1)[0]
+        script = ("SOURCE_PHASE_ROWS=()\n" + helpers +
+                  '\nsource_cache_report_delta "10 2 8 1" "20 12 8 2" test\n'
+                  "source_record_phase 10 quick\nsource_record_phase 25 slow\nsource_print_slowest_phases\n")
+        result = run_bash_fixture(script, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("cacheable +10, hits +10, misses +0, uncacheable +1, hit rate 100.00%", result.stdout)
+        self.assertLess(result.stdout.index("[TOP] 25 ms | slow"), result.stdout.index("[TOP] 10 ms | quick"))
+
+    def test_profile_mode_measures_make_target_phases_without_changing_goals(self):
+        function = SRC.split("source_make_capture_hash_errors() {", 1)[1].split("\n}", 1)[0]
+        script = """set -e
+source_record_phase() { printf '[TIME] %s ms | %s\\n' "$1" "$2"; }
+make() {
+    printf "Must remake target 'target/linux/compile'.\\n"
+    sleep 0.02
+    printf "Successfully remade target file 'target/linux/compile'.\\n"
+    printf "No need to remake target 'target/linux/install'.\\n"
+    printf "Must remake target 'target/imagebuilder/install'.\\n"
+    sleep 0.02
+    printf "Successfully remade target file 'target/imagebuilder/install'.\\n"
+}
+ROUTERFW_SRC_PROFILE=1
+""" + "source_make_capture_hash_errors() {" + function + "\n}\n" + "\n".join([
+            'bad=$(mktemp)',
+            'source_make_capture_hash_errors "$bad" -j2',
+            'rm -f -- "$bad"',
+        ])
+        result = run_bash_fixture(script, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"\[TIME\] [1-9][0-9]* ms \| target/linux compile")
+        self.assertIn("[TIME] 0 ms | target/linux install", result.stdout)
+        self.assertRegex(result.stdout, r"\[TIME\] [1-9][0-9]* ms \| target/imagebuilder install")
 
     def test_menuconfig_transaction_restores_prior_state(self):
         section = SH.split('# Menuconfig is a transaction:', 1)[1].split('# --- 1. Load Environment ---', 1)[0]

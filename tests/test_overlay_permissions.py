@@ -28,6 +28,15 @@ COMPOSE = [REPO / "system" / s for s in
 
 
 class PermissionWiring(unittest.TestCase):
+    def test_imagebuilder_signature_verification_is_opt_in_and_key_fail_closed(self):
+        content = IB.read_text(encoding="utf-8")
+        self.assertIn("VERIFY_APK_SIGNATURES", content)
+        self.assertIn("Cannot download required APK signing key", content)
+        self.assertIn("CONFIG_SIGNATURE_CHECK=y", content)
+        self.assertIn("# CONFIG_SIGNATURE_CHECK is not set", content)
+        self.assertIn("keys/local-private-key.pem", content)
+        self.assertIn("CUSTOM_KEY_SHA256", content)
+
     def test_single_policy_mounted_in_both_engines(self):
         for yaml_file in COMPOSE:
             text = yaml_file.read_text(encoding="utf-8")
@@ -126,6 +135,15 @@ class PermissionPolicyFixture(unittest.TestCase):
         self.assertEqual(self.mode("root"), 0o750)
         for path in ("root/.ssh", "etc/dropbear", "etc/ssl/private", "etc/wireguard"):
             self.assertEqual(self.mode(path), 0o700)
+
+    def test_directory_mode_clears_inherited_setgid(self):
+        self.stage.chmod(0o2777)
+        root = self.stage / "root"
+        root.mkdir()
+        if not root.stat().st_mode & stat.S_ISGID:
+            self.skipTest("filesystem does not inherit setgid on new directories")
+        self.normalize()
+        self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o750)
 
     def test_metadata_explicit_modes_crlf_bom_and_space(self):
         self.put("etc/routerfw/with space.txt")
