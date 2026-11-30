@@ -84,10 +84,10 @@ jobs:
           xz -c /tmp/rootfs.ext4 > /tmp/rootfs.ext4.xz
           tar -czf /tmp/rootfs.tar.gz -C /tmp/source .
           for image in /tmp/rootfs.squashfs /tmp/rootfs.ext4 /tmp/rootfs.erofs /tmp/rootfs.jffs2 /tmp/rootfs.ubi /tmp/rootfs.cpio /tmp/rootfs.cpio.gz /tmp/rootfs.ext4.zst /tmp/rootfs.ext4.xz /tmp/rootfs.tar.gz; do
-            name=$(basename "$image")
-            mkdir -p "/work/$name"
-            python3 -B extract_rootfs.py "$image" "/work/$name" >/dev/null
-            test "$(cat "/work/$name/rootfs/etc/probe" 2>/dev/null || cat "$(find "/work/$name" -path "*/etc/probe" -print -quit)")" = fixture
+            name=$(basename "$image") || exit 1
+            mkdir -p "/work/$name" || exit 1
+            python3 -B extract_rootfs.py "$image" "/work/$name" >/dev/null || exit 1
+            test "$(cat "/work/$name/rootfs/etc/probe" 2>/dev/null || cat "$(find "/work/$name" -path "*/etc/probe" -print -quit)")" = fixture || exit 1
           done
           BASH
       - name: Upload Docker smoke log

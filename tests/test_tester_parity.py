@@ -166,7 +166,7 @@ class TesterParity(unittest.TestCase):
 
     def test_docker_rootfs_smoke_stops_on_each_format_failure(self):
         workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-        loop = workflow.split("for image in /tmp/rootfs.squashfs", 1)[1].split("done'", 1)[0]
+        loop = workflow.split("for image in /tmp/rootfs.squashfs", 1)[1].split("\n          done\n", 1)[0]
         self.assertEqual(loop.count("|| exit 1"), 4)
 
     def test_declared_baseline_counts_mirror(self):
