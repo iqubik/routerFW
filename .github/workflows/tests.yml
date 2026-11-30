@@ -63,27 +63,33 @@ jobs:
       - name: Build rootfs audit tools
         run: docker build --tag routerfw-firmware-audit:ci --file scripts/firmware_audit/Dockerfile scripts/firmware_audit
       - name: Verify isolated OpenWrt rootfs formats
-        run: >-
-          docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m
-          --tmpfs /work:rw,nosuid,nodev,size=256m --cap-drop ALL --cap-add MKNOD
-          --entrypoint bash routerfw-firmware-audit:ci -lc
-          'set -e; mkdir -p /tmp/source/etc && echo fixture > /tmp/source/etc/probe && echo release > /tmp/source/etc/openwrt_release &&
-          mksquashfs /tmp/source /tmp/rootfs.squashfs -noappend -processors 1 >/dev/null &&
-          mkfs.ext4 -q -d /tmp/source -F /tmp/rootfs.ext4 16M &&
-          mkfs.erofs /tmp/rootfs.erofs /tmp/source >/dev/null &&
-          mkfs.jffs2 -r /tmp/source -o /tmp/rootfs.jffs2 -e 64KiB --little-endian &&
-          mkfs.ubifs -r /tmp/source -m 2048 -e 126976 -c 32 -o /tmp/rootfs.ubifs &&
-          printf '[rootfs]\nmode=ubi\nimage=/tmp/rootfs.ubifs\nvol_id=0\nvol_type=dynamic\nvol_name=rootfs\nvol_size=4MiB\n' > /tmp/ubinize.cfg &&
-          ubinize -o /tmp/rootfs.ubi -m 2048 -p 128KiB -s 2048 /tmp/ubinize.cfg &&
-          (cd /tmp/source && find . -print | cpio -o -H newc 2>/dev/null > /tmp/rootfs.cpio) &&
-          gzip -c /tmp/rootfs.cpio > /tmp/rootfs.cpio.gz && zstd -q /tmp/rootfs.ext4 -o /tmp/rootfs.ext4.zst && xz -c /tmp/rootfs.ext4 > /tmp/rootfs.ext4.xz &&
-          tar -czf /tmp/rootfs.tar.gz -C /tmp/source . &&
+        run: |
+          docker run --rm -i --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+          --tmpfs /work:rw,nosuid,nodev,size=256m --cap-drop ALL --cap-add MKNOD \
+          --entrypoint bash routerfw-firmware-audit:ci -s <<'BASH'
+          set -e
+          mkdir -p /tmp/source/etc
+          echo fixture > /tmp/source/etc/probe
+          echo release > /tmp/source/etc/openwrt_release
+          mksquashfs /tmp/source /tmp/rootfs.squashfs -noappend -processors 1 >/dev/null
+          mkfs.ext4 -q -d /tmp/source -F /tmp/rootfs.ext4 16M
+          mkfs.erofs /tmp/rootfs.erofs /tmp/source >/dev/null
+          mkfs.jffs2 -r /tmp/source -o /tmp/rootfs.jffs2 -e 64KiB --little-endian
+          mkfs.ubifs -r /tmp/source -m 2048 -e 126976 -c 32 -o /tmp/rootfs.ubifs
+          printf '%s\n' '[rootfs]' 'mode=ubi' 'image=/tmp/rootfs.ubifs' 'vol_id=0' 'vol_type=dynamic' 'vol_name=rootfs' 'vol_size=4MiB' > /tmp/ubinize.cfg
+          ubinize -o /tmp/rootfs.ubi -m 2048 -p 128KiB -s 2048 /tmp/ubinize.cfg
+          (cd /tmp/source && find . -print | cpio -o -H newc 2>/dev/null > /tmp/rootfs.cpio)
+          gzip -c /tmp/rootfs.cpio > /tmp/rootfs.cpio.gz
+          zstd -q /tmp/rootfs.ext4 -o /tmp/rootfs.ext4.zst
+          xz -c /tmp/rootfs.ext4 > /tmp/rootfs.ext4.xz
+          tar -czf /tmp/rootfs.tar.gz -C /tmp/source .
           for image in /tmp/rootfs.squashfs /tmp/rootfs.ext4 /tmp/rootfs.erofs /tmp/rootfs.jffs2 /tmp/rootfs.ubi /tmp/rootfs.cpio /tmp/rootfs.cpio.gz /tmp/rootfs.ext4.zst /tmp/rootfs.ext4.xz /tmp/rootfs.tar.gz; do
-            name=$(basename "$image") || exit 1;
-            mkdir -p "/work/$name" || exit 1;
-            python3 -B extract_rootfs.py "$image" "/work/$name" >/dev/null || exit 1;
-            test "$(cat "/work/$name/rootfs/etc/probe" 2>/dev/null || cat "$(find "/work/$name" -path "*/etc/probe" -print -quit)")" = fixture || exit 1;
-          done'
+            name=$(basename "$image")
+            mkdir -p "/work/$name"
+            python3 -B extract_rootfs.py "$image" "/work/$name" >/dev/null
+            test "$(cat "/work/$name/rootfs/etc/probe" 2>/dev/null || cat "$(find "/work/$name" -path "*/etc/probe" -print -quit)")" = fixture
+          done
+          BASH
       - name: Upload Docker smoke log
         if: always()
         uses: actions/upload-artifact@v6
