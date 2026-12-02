@@ -120,12 +120,15 @@ def choose(title, choices, default=None):
     if not raw and default in choices:
         return default
     try:
-        return choices[int(raw) - 1]
+        index = int(raw)
+        if 1 <= index <= len(choices):
+            return choices[index - 1]
     except (ValueError, IndexError):
-        raise ValueError("Неверный выбор")
+        pass
+    raise ValueError("Неверный выбор")
 
 
-def image_candidates(collection, profile_id=None):
+def image_candidates(collection, profile_id=None, *, prefer_sysupgrade=True):
     collection = Path(collection)
     metadata_path = collection / "profiles.json"
     preferred = []
@@ -145,12 +148,17 @@ def image_candidates(collection, profile_id=None):
                              if isinstance(item, dict) and isinstance(item.get("name"), str)]
         except (OSError, ValueError, TypeError, AttributeError):
             preferred = []
-    candidates = [collection / name for name in preferred
-                  if (collection / name).is_file() and "sysupgrade" in name.lower() and name.lower().endswith((".itb", ".bin"))]
+    candidates = {collection / name for name in preferred
+                  if Path(name).name == name and (collection / name).is_file()
+                  and not (collection / name).is_symlink()}
     if not candidates:
-        candidates = sorted(path for path in collection.iterdir() if path.is_file()
-                            and "sysupgrade" in path.name.lower() and path.name.lower().endswith((".itb", ".bin")))
-    return candidates
+        candidates = {path for path in collection.iterdir()
+                      if path.is_file() and not path.is_symlink()
+                      and "sysupgrade" in path.name.lower()
+                      and path.name.lower().endswith((".itb", ".bin", ".img", ".img.gz",
+                                                     ".tar", ".tar.gz", ".trx", ".ubi"))}
+    upgrades = {path for path in candidates if prefer_sysupgrade and "sysupgrade" in path.name.lower()}
+    return sorted(upgrades or candidates)
 
 
 def select_checks():
@@ -295,18 +303,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("collection", nargs="?", type=Path, help="каталог одной сборки из firmware_output")
     parser.add_argument("--image", type=Path, help="конкретный образ внутри коллекции")
+    parser.add_argument("--non-interactive", action="store_true",
+                        help="вернуть ошибку, если коллекция или образ не определены однозначно")
     parser.add_argument("--profile", help="id профиля; по умолчанию берётся из build snapshot")
     parser.add_argument("--strict-profile", action="store_true",
                         help="считать drift текущего профиля ошибкой")
     parser.add_argument("--checks", nargs="+", choices=CHECKS, default=None)
     parser.add_argument("--report-dir", type=Path, help="куда сохранить JSON отчёт и дерево rootfs")
     args = parser.parse_args()
+    if args.non_interactive and args.collection is None:
+        parser.error("--non-interactive требует путь к коллекции или образу")
     try:
         if args.collection is None:
             collection, image, profile, checks = interactive()
             return run(collection, collection / image, profile, checks, args.report_dir, args.strict_profile)
         source = args.collection if args.collection.is_absolute() else ROOT / args.collection
         if source.is_file():
+            if args.image:
+                raise ValueError("Укажите либо позиционный путь к образу, либо каталог с --image")
             image, collection = source.resolve(), source.resolve().parent
         else:
             collection = source.resolve()
@@ -316,11 +330,13 @@ def main():
                 image = args.image if args.image.is_absolute() else collection / args.image
             elif len(candidates) == 1:
                 image = candidates[0]
-            elif candidates:
+            elif candidates and not args.non_interactive:
                 image = collection / choose("Образ для вскрытия:", [item.name for item in candidates], candidates[0].name)
             else:
-                raise ValueError("В коллекции не найден squashfs-sysupgrade образ (.itb/.bin)")
+                raise ValueError("Не удалось однозначно выбрать образ в коллекции; укажите --image")
         return run(collection, image, args.profile, args.checks or CHECKS, args.report_dir, args.strict_profile)
+    except (EOFError, KeyboardInterrupt):
+        return 130
     except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         enabled = color_enabled(sys.stderr)
         print(f"{paint('ERROR', 'red', enabled)} | firmware audit | {error}", file=sys.stderr)

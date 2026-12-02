@@ -629,4 +629,4 @@ $Step = 1
         Read-Host "Press Enter to retry..."
     }
 } # <-- Закрывает While
-# checksum:MD5=2d96719ad81e4a4c1e20b88236d9c907
+# checksum:MD5=a76e22fa29eacef70c2710f752459f74

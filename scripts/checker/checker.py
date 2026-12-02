@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 VERSION = "0.2"
 
+import argparse
 import subprocess
 import concurrent.futures
 import time
@@ -100,12 +101,27 @@ def update_ui(result_text):
 
 def main():
     global total_count
-    
-    if not os.path.exists(INPUT_FILE):
-        print(f"❌ Файл {INPUT_FILE} не найден!")
-        return
-        
-    with open(INPUT_FILE, 'r', encoding='utf-8') as f:
+    parser = argparse.ArgumentParser(description="Проверка доступности доменов")
+    parser.add_argument("--input", default=INPUT_FILE, help="файл со списком доменов")
+    parser.add_argument("--run", action="store_true", help="запустить без подтверждения")
+    args = parser.parse_args()
+    if not os.path.isfile(args.input):
+        print(f"Файл {args.input} не найден!", file=sys.stderr)
+        return 2
+    if not args.run and sys.stdin.isatty():
+        print(f"Файл доменов: {args.input}")
+        print("1. Запустить проверку и обновить файлы результатов")
+        print("0. Выход [по умолчанию]")
+        try:
+            answer = input("Выбор: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return 130
+        if answer in {"", "0"}:
+            return 0
+        if answer != "1":
+            parser.error("Неверный выбор")
+
+    with open(args.input, 'r', encoding='utf-8') as f:
         # Читаем все домены
         raw_domains =[line.strip() for line in f if line.strip()]
         
@@ -115,7 +131,7 @@ def main():
     total_count = len(domains)
     if total_count == 0:
         print("❌ Файл с доменами пуст!")
-        return
+        return 2
 
     # === ИСПРАВЛЕНИЕ 2: Удаляем старые файлы перед началом ===
     for file in [GOOD_FILE, BAD_FILE, UNSTABLE_FILE]:
@@ -199,4 +215,4 @@ def main():
             sys.stdout.flush()
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

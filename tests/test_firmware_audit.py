@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "firmware_audit"))
 from firmware_audit import check_custom_files, check_hooks, check_packages, check_vermagic
 from firmware_audit import extract_rootfs, snapshot_rootfs
 import audit_firmware
+import build_and_audit
 
 
 class FirmwareAuditTests(unittest.TestCase):
@@ -30,6 +31,70 @@ class FirmwareAuditTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="routerfw-audit-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+
+    def test_build_audit_uses_only_new_collection_and_propagates_audit_failure(self):
+        profiles = self.root / "profiles"
+        profiles.mkdir()
+        (profiles / "my-router.conf").touch()
+        output = self.root / "firmware_output/imagebuilder/my-router"
+        (output / "old").mkdir(parents=True)
+        def build(*args, **kwargs):
+            (output / "concurrent-build").mkdir(exist_ok=True)
+            return mock.Mock(returncode=0)
+
+        def publish(*args, **kwargs):
+            collection = output / ("run-" + kwargs["env"]["ROUTERFW_BUILD_RUN_ID"])
+            collection.mkdir()
+            (collection / "routerfw-build-snapshot.json").write_text("{}", encoding="utf-8")
+            (collection / "router-sysupgrade.bin").touch()
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(audit_firmware, "ROOT", self.root), \
+                mock.patch.object(build_and_audit, "require_docker"), \
+                mock.patch.object(build_and_audit.subprocess, "run", side_effect=build) as launcher, \
+                mock.patch.object(audit_firmware, "run", return_value=1) as audit:
+            with self.assertRaisesRegex(ValueError, "did not publish"):
+                build_and_audit.build_and_audit("ib", "my-router", None)
+            audit.assert_not_called()
+            launcher.side_effect = publish
+            self.assertEqual(build_and_audit.build_and_audit("ib", "my-router", None), 1)
+            collection = output / ("run-" + launcher.call_args.kwargs["env"]["ROUTERFW_BUILD_RUN_ID"])
+            audit.assert_called_once_with(collection, collection / "router-sysupgrade.bin", "my-router")
+
+    def test_build_audit_checks_docker_before_launching_builder(self):
+        (self.root / "profiles").mkdir()
+        (self.root / "profiles/my-router.conf").touch()
+        with mock.patch.object(audit_firmware, "ROOT", self.root), \
+                mock.patch.object(build_and_audit.subprocess, "run", side_effect=FileNotFoundError) as launch:
+            with self.assertRaisesRegex(ValueError, "Docker is required"):
+                build_and_audit.build_and_audit("ib", "my-router", None)
+            self.assertEqual(launch.call_count, 1)
+            self.assertEqual(launch.call_args.args[0][:2], ["docker", "info"])
+
+    def test_image_selection_includes_rockchip_disk_images(self):
+        image = self.root / "rockchip-ext4-sysupgrade.img.gz"
+        image.touch()
+        (self.root / "rockchip-sysupgrade.manifest").touch()
+        self.assertEqual(audit_firmware.image_candidates(self.root), [image])
+
+    def test_non_interactive_audit_requires_an_unambiguous_image(self):
+        for name in ("first-squashfs-sysupgrade.bin", "second-squashfs-sysupgrade.bin"):
+            (self.root / name).touch()
+        args = ["audit_firmware.py", str(self.root), "--non-interactive"]
+        with mock.patch.object(sys, "argv", args), mock.patch.object(audit_firmware, "choose") as choose, mock.patch.object(audit_firmware, "run") as run:
+            with mock.patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(audit_firmware.main(), 2)
+            choose.assert_not_called()
+            run.assert_not_called()
+            args.extend(["--image", "first-squashfs-sysupgrade.bin"])
+            run.return_value = 1
+            self.assertEqual(audit_firmware.main(), 1)
+            run.assert_called_once()
+            run.reset_mock()
+            args[1] = str(self.root / "second-squashfs-sysupgrade.bin")
+            with mock.patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(audit_firmware.main(), 2)
+            run.assert_not_called()
 
     def test_rootfs_snapshot_is_stable_and_records_files_and_links(self):
         root = self.root / "rootfs"

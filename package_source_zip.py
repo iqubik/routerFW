@@ -364,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Корень репозитория (по умолчанию — папка скрипта)")
     parser.add_argument("--output", type=Path, help="Имя выходного ZIP (по умолчанию routerFW_source.zip)")
     parser.add_argument("--unique", action="store_true", help="Уникальное имя ZIP с датой и идентификатором")
+    parser.add_argument("--menu", action="store_true", help="выбрать параметры упаковки перед запуском")
     parser.add_argument("--include-custom", action="store_true",
                         help="Явно включить custom_files/custom_packages/custom_patches/src_packages")
     parser.add_argument("--max-file-mib", type=int, default=DEFAULT_MAX_FILE_MIB,
@@ -374,6 +375,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tree-max-entries", type=int, default=DEFAULT_TREE_MAX_ENTRIES,
                         help=f"Максимум путей в полном дереве, по умолчанию {DEFAULT_TREE_MAX_ENTRIES}")
     args = parser.parse_args(argv)
+    if args.menu:
+        try:
+            print("Архив исходников")
+            print("1. Создать ZIP с уникальным именем")
+            print("2. Создать ZIP с обычным именем")
+            print("0. Выход [по умолчанию]")
+            choice = input("Выбор: ").strip()
+            if choice in {"", "0"}:
+                return 0
+            if choice not in {"1", "2"}:
+                parser.error("Неверный выбор")
+            if not args.output:
+                args.unique = choice == "1"
+            args.no_tree = args.no_tree or input("Исключить список путей? [y/N]: ").strip().lower() in {"y", "д"}
+        except (EOFError, KeyboardInterrupt):
+            return 130
     root = args.root.resolve()
     if args.output and args.unique:
         parser.error("--output и --unique нельзя использовать вместе")

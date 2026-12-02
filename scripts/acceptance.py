@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SCENARIOS = ROOT / "tests" / "acceptance" / "representative.json"
 IMAGE_SUFFIXES = {".itb", ".bin", ".img", ".gz", ".fip", ".ubi", ".trx", ".chk", ".tar", ".zst", ".squashfs"}
 IMAGE_NAME = re.compile(r"(sysupgrade|factory|initramfs|recovery|combined|squashfs|ext4|sdcard|nand|emmc)", re.I)
@@ -1161,7 +1162,6 @@ def smoke_run(run_id):
     report_root = acceptance_run_dir(run_id, create=True)
     audit_dir = report_root / "firmware_audit"
     audit_dir.mkdir()
-    sys.path.insert(0, str(ROOT / "scripts"))
     import audit_firmware
 
     scenarios = load_scenarios()["scenarios"]
@@ -1541,6 +1541,23 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
     return failures, images
 
 
+def _r10_upstream_recheck(images):
+    evidence = ROOT / "tests/acceptance/fixtures/r10-upstream-abi-evidence.json"
+    # This reviewed comparison applies only to the exact historical images and trees.
+    pinned = "b992af2a8fb8c0245dbe0739e4c48b7944b108ce97b906f816bcfba43aacf12a"
+    try:
+        if sha256(evidence) != pinned:
+            return None
+        reference = json.loads(evidence.read_text(encoding="utf-8"))["images"]
+        expected = {(item["image"], item["image_sha256"], item["rootfs_tree_file_sha256"])
+                    for item in reference}
+        actual = {(item["image"], item["sha256"], sha256(ROOT / item["rootfs_tree"]))
+                  for item in images}
+        return evidence if len(images) == len(expected) and actual == expected else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def finalize_matrix():
     scenarios = load_scenarios()["scenarios"]
     rows = []
@@ -1566,7 +1583,9 @@ def finalize_matrix():
                 except (KeyError, OSError, ValueError, TypeError):
                     vermagic = []
                 if not errors and vermagic and all(item.get("status") == "unverified" for item in vermagic):
-                    qualifying.append(("UNVERIFIED", run_path, run, None, None, images))
+                    evidence = _r10_upstream_recheck(images)
+                    status = "VERIFIED_RECHECK" if evidence else "UNVERIFIED"
+                    qualifying.append((status, run_path, run, evidence, None, images))
                 else:
                     rejected.append((run.get("generated_at", ""), "; ".join(errors or [
                         "legacy module vermagic evidence is not explicitly unverified"])))
@@ -1576,9 +1595,11 @@ def finalize_matrix():
                     qualifying.append(("PASS", run_path, run, None, None, images))
                 else:
                     rejected.append((run.get("generated_at", ""), "; ".join(errors)))
+        latest = max(qualifying, key=lambda item: (
+            item[2].get("generated_at", ""), item[1].as_posix()), default=None)
         if qualifying:
             selected = sorted(qualifying, key=lambda item: (
-                item[2].get("generated_at", ""), item[1].as_posix()))[-1]
+                item[0] != "UNVERIFIED", item[2].get("generated_at", ""), item[1].as_posix()))[-1]
             status, reason = selected[0], None
         else:
             selected, status = None, "UNVERIFIED"
@@ -1592,7 +1613,9 @@ def finalize_matrix():
                       "builder": snapshot["mode"], "source": source_entry["preflight"]["resolved_source"],
                       "image_sha256": [item["sha256"] for item in selected[5]]}
             if scenario_id == "R10":
-                reason = "45 legacy modules have no vermagic evidence; ABI remains UNVERIFIED"
+                reason = ("official kernel and 45 upstream module payloads matched for each image"
+                          if status == "VERIFIED_RECHECK" else
+                          "legacy ABI evidence is missing or does not bind to these images")
             elif selected[0] == "VERIFIED_RECHECK":
                 reason = "primary run remains FAIL; saved image bytes passed the current strict recheck"
         rows.append({"scenario_id": scenario_id, "expected": {
@@ -1600,6 +1623,8 @@ def finalize_matrix():
                         "builder": scenario["builder"], "source": scenario["source"]},
                      "status": status, "primary_status": selected[2].get("status") if selected else None,
                      "source_run": relative(selected[1]) if selected else None,
+                     "latest_eligible_run": ({"path": relative(latest[1]), "status": latest[0]}
+                                             if latest else None),
                      "recheck": relative(selected[3]) if selected and selected[3] else None,
                      "evidence_source": relative(selected[3] or selected[1]) if selected else None,
                      "actual": actual, "images": selected[5] if selected else [], "reason": reason})
@@ -1615,7 +1640,8 @@ def finalize_matrix():
                 "direct_pass": sum(item["status"] == "PASS" for item in modern),
                 "verified_recheck": sum(item["status"] == "VERIFIED_RECHECK" for item in modern)},
             "full_legacy_matrix": {"status": "PARTIAL/WAIVER_REQUIRED" if statuses["UNVERIFIED"] else "PASS",
-                                   "reason": "R10 legacy module vermagic remains unverified"},
+                                   "reason": next((row["reason"] for row in rows
+                                                   if row["scenario_id"] == "R10"), None)},
             "coverage_exceptions": [
                 "R05 all-on Source Builder coverage does not include Fantastic; R04 covers it separately.",
                 "Two historical permission-denied ITBs are unidentified and remain unverified.",
@@ -1721,7 +1747,6 @@ def run_build_scenario(scenario, report_root, references=None):
             result["reason"] = f"expected exactly one isolated output collection, found {len(collections)}"
             return result
         collection = collections[0]
-        sys.path.insert(0, str(ROOT / "scripts"))
         import validate_build
         original_root = validate_build.ROOT
         validate_build.ROOT = staged
@@ -1743,7 +1768,6 @@ def run_build_scenario(scenario, report_root, references=None):
                 result["reason"] = f"expected image pattern has no match: {pattern}"
                 return result
             expected_files.update({path.resolve(): path for path in matches})
-        sys.path.insert(0, str(ROOT / "scripts"))
         import audit_firmware
         references = references or {}
         snapshot_path = collection / "routerfw-build-snapshot.json"
@@ -2022,6 +2046,40 @@ def write_summary(path, report):
     return resolved
 
 
+def interactive_args():
+    from audit_firmware import choose
+
+    actions = {
+        "Выход": None,
+        "Итоговая матрица по сохранённым отчётам": "matrix-report",
+        "Инвентаризация артефактов": "plan",
+        "Проверка готовности сценария": "preflight",
+        "Аудит имеющихся образов в Docker": "smoke",
+        "Отчёт сохранённого запуска": "report",
+        "Сборка одного сценария": "run",
+    }
+    command = actions[choose("Приёмка прошивок", list(actions))]
+    if command is None:
+        return None
+    argv = [command]
+    if command in {"preflight", "run"}:
+        scenarios = {f"{entry['id']}  {entry['profile']}": entry["id"]
+                     for entry in load_scenarios()["scenarios"]}
+        argv.append(scenarios[choose("Сценарий", list(scenarios))])
+    if command == "preflight" and choose("Режим проверки", ["Офлайн", "С проверкой upstream"]) == "Офлайн":
+        argv.append("--offline")
+    if command == "report":
+        runs = sorted(path.parent.name for path in (ROOT / "artifacts/acceptance").glob("*/run.json"))
+        argv.append(choose("Сохранённый запуск", runs))
+    if command in {"run", "smoke"} and choose("Запустить?", ["Отмена", "Запустить"]) == "Отмена":
+        return None
+    if command == "run":
+        reference = input("Путь к отчёту для зависимого сценария (Enter — пропустить): ").strip()
+        if reference:
+            argv.extend(["--reference-report", reference])
+    return argv
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2043,6 +2101,15 @@ def main(argv=None):
     report_parser.add_argument("run_id")
     matrix_parser = subparsers.add_parser("matrix-report", help="finalize saved representative evidence without building")
     matrix_parser.add_argument("--output", type=Path, default=Path("artifacts/acceptance/final-matrix.json"))
+    if argv is None and len(sys.argv) == 1 and sys.stdin.isatty():
+        try:
+            argv = interactive_args()
+        except (EOFError, KeyboardInterrupt):
+            return 130
+        except (OSError, ValueError) as error:
+            parser.exit(2, f"ERROR | acceptance | {error}\n")
+        if argv is None:
+            return 0
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
@@ -2062,8 +2129,12 @@ def main(argv=None):
                        f"({result['modern_supported_matrix']['direct_pass']} PASS, "
                        f"{result['modern_supported_matrix']['verified_recheck']} VERIFIED_RECHECK)",
                        f"Full legacy matrix: **{result['full_legacy_matrix']['status']}**", ""]
-            summary.extend(f"- {item['scenario_id']}: {item['status']} — "
-                           f"{item['source_run'] or item['reason']}" for item in result["scenarios"])
+            for item in result["scenarios"]:
+                summary.append(f"- {item['scenario_id']}: {item['status']} — "
+                               f"{item['source_run'] or item['reason']}")
+                latest = item["latest_eligible_run"]
+                if latest and latest["path"] != item["source_run"]:
+                    summary.append(f"  - Newer eligible run: {latest['status']} — {latest['path']}")
             summary.extend(["", "## Coverage exceptions", ""])
             summary.extend(f"- {item}" for item in result["coverage_exceptions"])
             summary_path = path.with_suffix(".md")

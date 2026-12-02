@@ -1,0 +1,746 @@
+{
+  "sdk_sha256": "875ac28700b4b7c7f9c700268794bcc1e00f3937823088d4274fe09925b10045",
+  "reference_kernel_sha256": "0af2fd575189468cf13f9adb8801b8fd93874f2ca8cd1b900b8583cfedcc062c",
+  "images": [
+    {
+      "image": "openwrt-19.07.10-ar71xx-tiny-tl-wr841-v9-squashfs-factory.bin",
+      "image_sha256": "376862292b515fbb6262bb3f4dfbba6512b9956dc0dceb1d1eb5b4b36545c8db",
+      "rootfs_tree": "tplink_841n_v9_190710_full-openwrt-19.07.10-ar71xx-tiny-tl-wr841-v9-squashfs-factory-20261114T064735711444Z.rootfs-tree.json",
+      "rootfs_tree_file_sha256": "5871cdd58b06cfc916fe8368d55333b30220b6a56af1836353b271fc44b7c130",
+      "embedded_kernel_sha256": "2ae6e88ee7088c26577685c8f308133438cdc7daf66499fc5a85c53ac4c5b82f",
+      "kernel_length": 4405716,
+      "reference_kernel_length": 4405716,
+      "kernel_diff_offsets": [
+        1040,
+        1041,
+        1042,
+        1043,
+        1044,
+        1045,
+        1046,
+        1047,
+        1048,
+        1049,
+        1050,
+        1051,
+        1052,
+        1053,
+        1054,
+        1055,
+        1056,
+        1057,
+        1058,
+        1059,
+        1060,
+        1061,
+        1062,
+        1063,
+        1064,
+        1065,
+        1066,
+        1067,
+        1068,
+        1069,
+        1070,
+        1071,
+        1072,
+        1073,
+        1074,
+        1075,
+        1076,
+        1077,
+        1078,
+        1079
+      ],
+      "kernel_old_bytes": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "kernel_new_bytes": "626f6172643d544c2d57523834314e2d76392020636f6e736f6c653d74747953302c313135323030",
+      "modules": [
+        {
+          "path": "lib/modules/4.14.275/ath.ko",
+          "sha256": "6f45b5f183140129666fa54fae64c59f1aa78a32f1833e1f6c478d7a505659bd",
+          "matches": [
+            "kmod-ath_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ath9k.ko",
+          "sha256": "fdc6a4df98cd9e01b06ede5d770651e23bdfb12ca20e1b7cc9635ca935cab2aa",
+          "matches": [
+            "kmod-ath9k_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ath9k_common.ko",
+          "sha256": "5a34970e295574e32769261e6753d2699ac4761336d50a87069782d58a24ae36",
+          "matches": [
+            "kmod-ath9k-common_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ath9k_hw.ko",
+          "sha256": "7bd2ca81fd18564cd0ac5740634b4b386aad5f756185333c30275ac94474c909",
+          "matches": [
+            "kmod-ath9k-common_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/cfg80211.ko",
+          "sha256": "cb33349272da84d62a7646288469ec1cbdeba2a418dc9294b9ad5045d916a889",
+          "matches": [
+            "kmod-cfg80211_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/compat.ko",
+          "sha256": "29b3b5725e1fac56d192d508e3d60c7108875b61f3df66bb783ccf07635f28fa",
+          "matches": [
+            "kmod-cfg80211_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/gpio-button-hotplug.ko",
+          "sha256": "1750700fc546196e6bf250874e2d42cb2f28fe48f5069c7c67a708b204a16172",
+          "matches": [
+            "kmod-gpio-button-hotplug_4.14.275-3_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ip_tables.ko",
+          "sha256": "4fffe4b683dcc4116a62a9649c143b5f50aae186efbe982f0e161d41f6110038",
+          "matches": [
+            "kmod-nf-ipt_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ipt_MASQUERADE.ko",
+          "sha256": "05e1f77e342c3a0479c01d8d20fd360e2ab577e77b47faa885c8318cfc617e0d",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ipt_REJECT.ko",
+          "sha256": "f6a7f693d8fec9d8eeec36e8abea5a64d8897236c0f00c88751ad729d60ed02d",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/iptable_filter.ko",
+          "sha256": "a32b38a775fdf1e8e3dfd30e8f6411fc75756b4267f61ffaa96a94a1e523a516",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/iptable_mangle.ko",
+          "sha256": "6bf86551d1ea299b2efeadba932be153261ac0790a31edc3778e3e9db9f03b44",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/iptable_nat.ko",
+          "sha256": "c65bcb4bd84b368636b70e3e84c5c3229b95aa849acd03ed573e37ff5543261a",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/mac80211.ko",
+          "sha256": "ac950fca503783951a70f08a82b4b728ad41b3b56778cf50eb53e924483785df",
+          "matches": [
+            "kmod-mac80211_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack.ko",
+          "sha256": "bb412d7d136fac45f295eb700e870b22cf11a26ae5f072d4cd7a4e1cbd043c9b",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack_ipv4.ko",
+          "sha256": "34dab02e0aabd0c1a95c1975ef654129f4484ecca03ba05bf5987dbfd68e06fb",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack_ipv6.ko",
+          "sha256": "d2f5c4fb8b2eff6b5dc6095335c671c62eb1047d2c78d919e23bf2fb1f5f750e",
+          "matches": [
+            "kmod-nf-conntrack6_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack_rtcache.ko",
+          "sha256": "390ecc6d5a1d98f0ac589c9ad7a4419cb6e17b5216e19dbfd6d604696bafc929",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_defrag_ipv4.ko",
+          "sha256": "3f8619b8dcec3f42c5af7e3f6380e1c2c6b73d87db56d8bbd138b401f8306279",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_defrag_ipv6.ko",
+          "sha256": "435c2ab4fd7fb963989284e2b876f36251cc6dd071668cc27c22c90202a9dc58",
+          "matches": [
+            "kmod-nf-conntrack6_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_flow_table.ko",
+          "sha256": "dd4983c4e93d890186a2869ded34754160a62bcdbf7ca82cf2bc4274b59b4a92",
+          "matches": [
+            "kmod-nf-flow_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_flow_table_hw.ko",
+          "sha256": "5ab7f84190b676bfc323ea1dea2248f380e1e38f57a3686276abffd582e62521",
+          "matches": [
+            "kmod-nf-flow_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_log_common.ko",
+          "sha256": "fdeb6302053b0db16f3e8b48c6696224b60cc689d3e0be5989970c592250110f",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_log_ipv4.ko",
+          "sha256": "3f5daa2834024f62c5ac4650ddb1c74b3dc63a53beb232ec831ef911239c1fe6",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat.ko",
+          "sha256": "1ace98346801cce5fb8fd357540993338af9f49f1e2006ea867fddb3feb194be",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat_ipv4.ko",
+          "sha256": "ee2f404d1d52dd876f301bc619701361d39ea679f3137ad01dec937ff976f7f6",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat_masquerade_ipv4.ko",
+          "sha256": "712f15209853880e3103a5c1ca9007eb311c29e1ed5cf97749f3c827af7a8b92",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat_redirect.ko",
+          "sha256": "56f941d543be82c135ce6acfd0cfc8fafed5795dedd61ace58ab75234b0be0de",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_reject_ipv4.ko",
+          "sha256": "333124926f7e02e42ee22da7c08d3faa8b157c9ccbccfdd9a094e66c6b3dc1a9",
+          "matches": [
+            "kmod-nf-reject_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/x_tables.ko",
+          "sha256": "7c3226ae3485965fe6abc233aef975e489d4d2056b7b2cee832f936a914a9118",
+          "matches": [
+            "kmod-nf-ipt_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_CT.ko",
+          "sha256": "136f214ee60751fb9fa8ca4dc64064000c085b23eb8b2a7737f0d6512d391040",
+          "matches": [
+            "kmod-ipt-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_FLOWOFFLOAD.ko",
+          "sha256": "16e455592d21a74d425684045bb60bd18d3c933812b9f4fecdeb379f6dc47049",
+          "matches": [
+            "kmod-ipt-offload_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_LOG.ko",
+          "sha256": "44c73f699e2d4d7be2a459655082b92e2f2ad2aae809bc0bdd978e84f8719cea",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_REDIRECT.ko",
+          "sha256": "65add746da744b0be50961e259a6542939f1fba205dcc7538646eb57b5a576f6",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_TCPMSS.ko",
+          "sha256": "dda6980360d918fac7232d38a26ae6ca364df55e5de7f476c4cebdf489644cbf",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_comment.ko",
+          "sha256": "f46a3f2adad214dab1bcb4d032dcc860f0f28f27d8ce913ea7abeccbf5d05514",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_conntrack.ko",
+          "sha256": "3a9ee958631f90e2668720f36f793a4390f6ab4e6d74e30c330eb32a2e5a76ec",
+          "matches": [
+            "kmod-ipt-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_limit.ko",
+          "sha256": "ba73773a5017a59d2cb04f30db8ff821975bac9c97a3b71658e1ab52a7e57292",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_mac.ko",
+          "sha256": "2f5ed6e605c4646ee653e17ee81121da2e2694925d840aa68065522bbf2346ea",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_mark.ko",
+          "sha256": "025678e79b2c34ffbc9492d9d2e1d1a18ce45dd6257a78cfd5f5219fa201e7c3",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_multiport.ko",
+          "sha256": "9165c7096bf53d6bede3fd2ec00073b201110dd6f98a6e55f9fe2629cbd29305",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_nat.ko",
+          "sha256": "5bab3979cbd370f1447b62ea48f7573a49a1011cd36c14ac82068a207064d2fd",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_state.ko",
+          "sha256": "95b012369a7ecc40916339cda11765291848bd145c20acd6307d1c8f1d9c7624",
+          "matches": [
+            "kmod-ipt-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_tcpudp.ko",
+          "sha256": "b67fc58b60e3508668f173bc2e6b9442f54902e8e8c23f61460d7ff6bc84ebd5",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_time.ko",
+          "sha256": "67066f32f2d9e0a02e9caa787698847d9781be48cd863e367c1d5ab6e13a35a3",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        }
+      ]
+    },
+    {
+      "image": "openwrt-19.07.10-ar71xx-tiny-tl-wr841-v9-squashfs-sysupgrade.bin",
+      "image_sha256": "2ea27959f9ebac5b838976b365ee01218280bf971a89c7a35bd3862c83691f37",
+      "rootfs_tree": "tplink_841n_v9_190710_full-openwrt-19.07.10-ar71xx-tiny-tl-wr841-v9-squashfs-sysupgrade-20261114T064738799323Z.rootfs-tree.json",
+      "rootfs_tree_file_sha256": "5871cdd58b06cfc916fe8368d55333b30220b6a56af1836353b271fc44b7c130",
+      "embedded_kernel_sha256": "2ae6e88ee7088c26577685c8f308133438cdc7daf66499fc5a85c53ac4c5b82f",
+      "kernel_length": 4405716,
+      "reference_kernel_length": 4405716,
+      "kernel_diff_offsets": [
+        1040,
+        1041,
+        1042,
+        1043,
+        1044,
+        1045,
+        1046,
+        1047,
+        1048,
+        1049,
+        1050,
+        1051,
+        1052,
+        1053,
+        1054,
+        1055,
+        1056,
+        1057,
+        1058,
+        1059,
+        1060,
+        1061,
+        1062,
+        1063,
+        1064,
+        1065,
+        1066,
+        1067,
+        1068,
+        1069,
+        1070,
+        1071,
+        1072,
+        1073,
+        1074,
+        1075,
+        1076,
+        1077,
+        1078,
+        1079
+      ],
+      "kernel_old_bytes": "00000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "kernel_new_bytes": "626f6172643d544c2d57523834314e2d76392020636f6e736f6c653d74747953302c313135323030",
+      "modules": [
+        {
+          "path": "lib/modules/4.14.275/ath.ko",
+          "sha256": "6f45b5f183140129666fa54fae64c59f1aa78a32f1833e1f6c478d7a505659bd",
+          "matches": [
+            "kmod-ath_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ath9k.ko",
+          "sha256": "fdc6a4df98cd9e01b06ede5d770651e23bdfb12ca20e1b7cc9635ca935cab2aa",
+          "matches": [
+            "kmod-ath9k_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ath9k_common.ko",
+          "sha256": "5a34970e295574e32769261e6753d2699ac4761336d50a87069782d58a24ae36",
+          "matches": [
+            "kmod-ath9k-common_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ath9k_hw.ko",
+          "sha256": "7bd2ca81fd18564cd0ac5740634b4b386aad5f756185333c30275ac94474c909",
+          "matches": [
+            "kmod-ath9k-common_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/cfg80211.ko",
+          "sha256": "cb33349272da84d62a7646288469ec1cbdeba2a418dc9294b9ad5045d916a889",
+          "matches": [
+            "kmod-cfg80211_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/compat.ko",
+          "sha256": "29b3b5725e1fac56d192d508e3d60c7108875b61f3df66bb783ccf07635f28fa",
+          "matches": [
+            "kmod-cfg80211_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/gpio-button-hotplug.ko",
+          "sha256": "1750700fc546196e6bf250874e2d42cb2f28fe48f5069c7c67a708b204a16172",
+          "matches": [
+            "kmod-gpio-button-hotplug_4.14.275-3_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ip_tables.ko",
+          "sha256": "4fffe4b683dcc4116a62a9649c143b5f50aae186efbe982f0e161d41f6110038",
+          "matches": [
+            "kmod-nf-ipt_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ipt_MASQUERADE.ko",
+          "sha256": "05e1f77e342c3a0479c01d8d20fd360e2ab577e77b47faa885c8318cfc617e0d",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/ipt_REJECT.ko",
+          "sha256": "f6a7f693d8fec9d8eeec36e8abea5a64d8897236c0f00c88751ad729d60ed02d",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/iptable_filter.ko",
+          "sha256": "a32b38a775fdf1e8e3dfd30e8f6411fc75756b4267f61ffaa96a94a1e523a516",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/iptable_mangle.ko",
+          "sha256": "6bf86551d1ea299b2efeadba932be153261ac0790a31edc3778e3e9db9f03b44",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/iptable_nat.ko",
+          "sha256": "c65bcb4bd84b368636b70e3e84c5c3229b95aa849acd03ed573e37ff5543261a",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/mac80211.ko",
+          "sha256": "ac950fca503783951a70f08a82b4b728ad41b3b56778cf50eb53e924483785df",
+          "matches": [
+            "kmod-mac80211_4.14.275+4.19.237-1-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack.ko",
+          "sha256": "bb412d7d136fac45f295eb700e870b22cf11a26ae5f072d4cd7a4e1cbd043c9b",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack_ipv4.ko",
+          "sha256": "34dab02e0aabd0c1a95c1975ef654129f4484ecca03ba05bf5987dbfd68e06fb",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack_ipv6.ko",
+          "sha256": "d2f5c4fb8b2eff6b5dc6095335c671c62eb1047d2c78d919e23bf2fb1f5f750e",
+          "matches": [
+            "kmod-nf-conntrack6_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_conntrack_rtcache.ko",
+          "sha256": "390ecc6d5a1d98f0ac589c9ad7a4419cb6e17b5216e19dbfd6d604696bafc929",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_defrag_ipv4.ko",
+          "sha256": "3f8619b8dcec3f42c5af7e3f6380e1c2c6b73d87db56d8bbd138b401f8306279",
+          "matches": [
+            "kmod-nf-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_defrag_ipv6.ko",
+          "sha256": "435c2ab4fd7fb963989284e2b876f36251cc6dd071668cc27c22c90202a9dc58",
+          "matches": [
+            "kmod-nf-conntrack6_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_flow_table.ko",
+          "sha256": "dd4983c4e93d890186a2869ded34754160a62bcdbf7ca82cf2bc4274b59b4a92",
+          "matches": [
+            "kmod-nf-flow_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_flow_table_hw.ko",
+          "sha256": "5ab7f84190b676bfc323ea1dea2248f380e1e38f57a3686276abffd582e62521",
+          "matches": [
+            "kmod-nf-flow_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_log_common.ko",
+          "sha256": "fdeb6302053b0db16f3e8b48c6696224b60cc689d3e0be5989970c592250110f",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_log_ipv4.ko",
+          "sha256": "3f5daa2834024f62c5ac4650ddb1c74b3dc63a53beb232ec831ef911239c1fe6",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat.ko",
+          "sha256": "1ace98346801cce5fb8fd357540993338af9f49f1e2006ea867fddb3feb194be",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat_ipv4.ko",
+          "sha256": "ee2f404d1d52dd876f301bc619701361d39ea679f3137ad01dec937ff976f7f6",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat_masquerade_ipv4.ko",
+          "sha256": "712f15209853880e3103a5c1ca9007eb311c29e1ed5cf97749f3c827af7a8b92",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_nat_redirect.ko",
+          "sha256": "56f941d543be82c135ce6acfd0cfc8fafed5795dedd61ace58ab75234b0be0de",
+          "matches": [
+            "kmod-nf-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/nf_reject_ipv4.ko",
+          "sha256": "333124926f7e02e42ee22da7c08d3faa8b157c9ccbccfdd9a094e66c6b3dc1a9",
+          "matches": [
+            "kmod-nf-reject_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/x_tables.ko",
+          "sha256": "7c3226ae3485965fe6abc233aef975e489d4d2056b7b2cee832f936a914a9118",
+          "matches": [
+            "kmod-nf-ipt_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_CT.ko",
+          "sha256": "136f214ee60751fb9fa8ca4dc64064000c085b23eb8b2a7737f0d6512d391040",
+          "matches": [
+            "kmod-ipt-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_FLOWOFFLOAD.ko",
+          "sha256": "16e455592d21a74d425684045bb60bd18d3c933812b9f4fecdeb379f6dc47049",
+          "matches": [
+            "kmod-ipt-offload_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_LOG.ko",
+          "sha256": "44c73f699e2d4d7be2a459655082b92e2f2ad2aae809bc0bdd978e84f8719cea",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_REDIRECT.ko",
+          "sha256": "65add746da744b0be50961e259a6542939f1fba205dcc7538646eb57b5a576f6",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_TCPMSS.ko",
+          "sha256": "dda6980360d918fac7232d38a26ae6ca364df55e5de7f476c4cebdf489644cbf",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_comment.ko",
+          "sha256": "f46a3f2adad214dab1bcb4d032dcc860f0f28f27d8ce913ea7abeccbf5d05514",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_conntrack.ko",
+          "sha256": "3a9ee958631f90e2668720f36f793a4390f6ab4e6d74e30c330eb32a2e5a76ec",
+          "matches": [
+            "kmod-ipt-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_limit.ko",
+          "sha256": "ba73773a5017a59d2cb04f30db8ff821975bac9c97a3b71658e1ab52a7e57292",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_mac.ko",
+          "sha256": "2f5ed6e605c4646ee653e17ee81121da2e2694925d840aa68065522bbf2346ea",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_mark.ko",
+          "sha256": "025678e79b2c34ffbc9492d9d2e1d1a18ce45dd6257a78cfd5f5219fa201e7c3",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_multiport.ko",
+          "sha256": "9165c7096bf53d6bede3fd2ec00073b201110dd6f98a6e55f9fe2629cbd29305",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_nat.ko",
+          "sha256": "5bab3979cbd370f1447b62ea48f7573a49a1011cd36c14ac82068a207064d2fd",
+          "matches": [
+            "kmod-ipt-nat_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_state.ko",
+          "sha256": "95b012369a7ecc40916339cda11765291848bd145c20acd6307d1c8f1d9c7624",
+          "matches": [
+            "kmod-ipt-conntrack_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_tcpudp.ko",
+          "sha256": "b67fc58b60e3508668f173bc2e6b9442f54902e8e8c23f61460d7ff6bc84ebd5",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        },
+        {
+          "path": "lib/modules/4.14.275/xt_time.ko",
+          "sha256": "67066f32f2d9e0a02e9caa787698847d9781be48cd863e367c1d5ab6e13a35a3",
+          "matches": [
+            "kmod-ipt-core_4.14.275-1_mips_24kc.ipk"
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,11 +1,10 @@
 @echo off
-setlocal
-set "REPO_ROOT=%~dp0.."
-for %%I in ("%REPO_ROOT%") do set "REPO_ROOT=%%~fI"
-set "PYTHON=%REPO_ROOT%\tools\runtime\python313\python.exe"
-if not exist "%PYTHON%" (
-    echo ERROR: repository Python runtime not found: tools\runtime\python313\python.exe 1>&2
+rem file: acceptance.bat
+setlocal EnableExtensions DisableDelayedExpansion
+call "%~dp0python_runtime.bat"
+if not defined ROUTERFW_PYTHON_EXE (
+    echo [ERROR] Repository Python runtime is missing or invalid. 1>&2
     exit /b 2
 )
-"%PYTHON%" -B "%REPO_ROOT%\scripts\acceptance.py" %*
+"%ROUTERFW_PYTHON_EXE%" -B "%~dp0acceptance.py" %*
 exit /b %ERRORLEVEL%

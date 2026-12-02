@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 from datetime import datetime
 import os
 from pathlib import Path
@@ -192,11 +193,33 @@ def format_duration(seconds: float) -> str:
 
 
 def main() -> int:
+    global WSL_DISTRO
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wsl-distro", default=WSL_DISTRO)
+    parser.add_argument("--jobs", type=int, default=os.environ.get("ROUTERFW_TEST_JOBS", "4"))
+    parser.add_argument("--menu", action="store_true", help="choose settings before starting")
+    args = parser.parse_args()
+    if args.menu:
+        try:
+            print("TestGate — BAT + WSL")
+            args.wsl_distro = input(f"WSL [{args.wsl_distro}]: ").strip() or args.wsl_distro
+            jobs = input(f"Потоки на набор [{args.jobs}]: ").strip()
+            if jobs:
+                args.jobs = int(jobs)
+            if input("Запустить? [y/N]: ").strip().lower() not in {"y", "д"}:
+                return 0
+        except (EOFError, KeyboardInterrupt):
+            return 130
+        except ValueError:
+            parser.error("--jobs must be a positive integer")
+    if args.jobs < 1:
+        parser.error("--jobs must be a positive integer")
+    WSL_DISTRO = args.wsl_distro
     ansi = enable_ansi()
     artifacts = artifact_dir()
     print(f"Testgate logs: {artifacts}", flush=True)
     gate_started = time.perf_counter()
-    suite_jobs = os.environ.get("ROUTERFW_TEST_JOBS", "4")
+    suite_jobs = str(args.jobs)
 
     results: dict[str, tuple[int, tuple[int, int] | None]] = {}
     elapsed = {"bat": 0.0, "wsl": 0.0}

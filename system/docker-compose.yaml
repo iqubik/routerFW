@@ -6,6 +6,7 @@ services:
       dockerfile: system/dockerfile
     environment:
       - CONF_FILE=${SELECTED_CONF}
+      - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - HOST_OUTPUT_DIR=${HOST_OUTPUT_DIR}
     volumes:
       - imagebuilder-cache:/cache
@@ -25,6 +26,7 @@ services:
       dockerfile: system/dockerfile.legacy
     environment:
       - CONF_FILE=${SELECTED_CONF}
+      - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - HOST_OUTPUT_DIR=${HOST_OUTPUT_DIR}
     volumes:
       - imagebuilder-cache:/cache
@@ -41,4 +43,4 @@ services:
 volumes:
   imagebuilder-cache:
   ipk-cache:
-# checksum:MD5=7d1dc6babfc38612d2b3496ddd44611d
+# checksum:MD5=9a478e326e9d62d26ae825402568cbb0

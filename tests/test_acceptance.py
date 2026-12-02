@@ -20,6 +20,26 @@ import validate_build
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_r10_recheck_binds_both_images_and_rootfs_trees(self):
+        evidence = ROOT / "tests/acceptance/fixtures/r10-upstream-abi-evidence.json"
+        records = json.loads(evidence.read_text(encoding="utf-8"))["images"]
+        images = [{"image": row["image"], "sha256": row["image_sha256"],
+                   "rootfs_tree": row["rootfs_tree"]} for row in records]
+        tree_hashes = {row["rootfs_tree"]: row["rootfs_tree_file_sha256"] for row in records}
+        real_sha256 = acceptance.sha256
+
+        def fake_tree_sha256(path):
+            return tree_hashes[path.name] if path.name in tree_hashes else real_sha256(path)
+
+        with mock.patch.object(acceptance, "sha256", side_effect=fake_tree_sha256):
+            self.assertEqual(acceptance._r10_upstream_recheck(images), evidence)
+            self.assertIsNone(acceptance._r10_upstream_recheck(images[:1]))
+            tree_hashes[images[0]["rootfs_tree"]] = "0" * 64
+            self.assertIsNone(acceptance._r10_upstream_recheck(images))
+            tree_hashes[images[0]["rootfs_tree"]] = records[0]["rootfs_tree_file_sha256"]
+            images[0]["sha256"] = "0" * 64
+            self.assertIsNone(acceptance._r10_upstream_recheck(images))
+
     def test_imagebuilder_phase_timer_emits_acceptance_markers(self):
         source = (ROOT / "system" / "ib_builder.sh").read_text(encoding="utf-8")
         match = re.search(r"(?ms)^# BEGIN IB BUILD PROFILE HELPERS\n(.*?)^# END IB BUILD PROFILE HELPERS$", source)

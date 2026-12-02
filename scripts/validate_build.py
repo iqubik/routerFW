@@ -354,20 +354,29 @@ def outputs():
 
 
 def menu():
+    def pick(prompt, items, default):
+        raw = input(prompt).strip()
+        if not raw:
+            return default
+        index = int(raw)
+        if not 1 <= index <= len(items):
+            raise ValueError("Неверный выбор")
+        return items[index - 1]
+
     choices = outputs()
     if not choices:
         raise ValueError("firmware_output has no build directories")
     for index, path in enumerate(choices, 1):
         print(f"{index:2}. {path.relative_to(ROOT)}")
-    choice = input("Артефакт # (Enter — самый новый): ").strip()
-    output = choices[int(choice) - 1] if choice else choices[0]
+    output = pick("Артефакт # (Enter — самый новый): ", choices, choices[0])
     profiles = sorted((ROOT / "profiles").glob("*.conf"))
     for index, path in enumerate(profiles, 1):
         print(f"{index:2}. {path.stem}")
-    choice = input("Профиль # (Enter — без сравнения текущего профиля): ").strip()
-    profile_id = profiles[int(choice) - 1].stem if choice else None
+    profile = pick("Профиль # (Enter — профиль из снимка): ", profiles, None)
     action = input("Проверка: [1] метаданные (по умолчанию) [2] содержимое rootfs: ").strip()
-    return output, profile_id, action == "2"
+    if action not in {"", "1", "2"}:
+        raise ValueError("Неверный выбор")
+    return output, profile.stem if profile else None, action == "2"
 
 
 def main():
@@ -431,6 +440,8 @@ def main():
                           else "PASS" if ok else "FAIL")
                 print(f"{status} | {name} | {detail}")
         return 0 if all(ok for _, ok, _ in results) else 1
+    except (EOFError, KeyboardInterrupt):
+        return 130
     except (OSError, ValueError, IndexError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2

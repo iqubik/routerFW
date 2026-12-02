@@ -132,6 +132,13 @@ IB_PHASE_ROWS=()
 IB_ACTIVE_PHASE=''
 IB_PHASE_START_MS=''
 TIMESTAMP=$(TZ='UTC-3' date +%d%m%y-%H%M%S)
+if [ -n "${ROUTERFW_BUILD_RUN_ID:-}" ]; then
+    if [[ ! "$ROUTERFW_BUILD_RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+        echo "[ERROR] Invalid ROUTERFW_BUILD_RUN_ID" >&2
+        exit 1
+    fi
+    TIMESTAMP="run-$ROUTERFW_BUILD_RUN_ID"
+fi
 BUILD_CAPTURE="/tmp/routerfw-build-${CONF_FILE%.conf}-$$.json"
 
 # BEGIN IB BUILD PROFILE HELPERS
@@ -577,7 +584,8 @@ ib_phase_finish
 ib_phase_start 'artifact export and snapshot'
 log "Saving artifacts..."
 TARGET_DIR="$OUTPUT_BASE/$TIMESTAMP"
-mkdir -p "$TARGET_DIR"
+mkdir -p "$OUTPUT_BASE"
+mkdir "$TARGET_DIR" || error "Artifact collection already exists or could not be created."
 find bin/targets -type f -not -path "*/packages/*" -exec cp {} "$TARGET_DIR/" \;
 cp -- .config "$TARGET_DIR/config.buildinfo" || error "Could not save effective Image Builder configuration."
 snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" imagebuilder "$TARGET_DIR/config.buildinfo" \
@@ -621,4 +629,4 @@ echo -e "\n============================================================"
 echo -e "=== Build completed in ${ELAPSED}s."
 echo -e "=== Artifacts: firmware_output/$REL_PATH/$TIMESTAMP"
 echo -e "============================================================\n"
-# checksum:MD5=2625cb2703192d5738855ae96fb9631c
+# checksum:MD5=b5d359ac62d9f0e840ed691a90108003

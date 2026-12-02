@@ -441,4 +441,4 @@ SRC_CORES="safe"
 ---
 
 Аудит проекта https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=812590bd58fa3a40a4d650cb1d5d16fc
+# checksum:MD5=a021e1889b749a460a9c27d4efd32c38

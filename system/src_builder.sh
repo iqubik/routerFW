@@ -152,6 +152,13 @@ echo "=================================================="
 BUILD_START_MS=$(($(date +%s%N) / 1000000))
 SOURCE_PHASE_ROWS=()
 TIMESTAMP=$(TZ='UTC-3' date +%d%m%y-%H%M%S)
+if [ -n "${ROUTERFW_BUILD_RUN_ID:-}" ]; then
+    if [[ ! "$ROUTERFW_BUILD_RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
+        echo "[ERROR] Invalid ROUTERFW_BUILD_RUN_ID" >&2
+        exit 1
+    fi
+    TIMESTAMP="run-$ROUTERFW_BUILD_RUN_ID"
+fi
 BUILD_CAPTURE="/tmp/routerfw-build-${PROFILE_ID}-$$.json"
 
 # BEGIN SOURCE BUILD PROFILE HELPERS
@@ -1457,4 +1464,4 @@ source_print_slowest_phases
 SOURCE_PROFILE_SUMMARY_DONE=1
 echo -e "\n=== Build $PROFILE_NAME completed in ${ELAPSED}s. ===\n"
 EOF
-# checksum:MD5=f71554b2c621bad44d17f76a22302e6e
+# checksum:MD5=e76c92526499d43b1f143b4a2af54cdc

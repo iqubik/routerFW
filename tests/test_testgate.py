@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import temp_support
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "testgate.py"
 SPEC = importlib.util.spec_from_file_location("routerfw_testgate", MODULE_PATH)
@@ -45,10 +49,32 @@ class TestgateTests(unittest.TestCase):
         self.assertEqual(top[-1], "0.003 s | BAT | a")
 
     def test_parallel_suite_limit_is_shared_with_bat_and_wsl(self):
-        source = MODULE_PATH.read_text(encoding="utf-8")
-        self.assertIn('suite_jobs = os.environ.get("ROUTERFW_TEST_JOBS", "4")', source)
-        self.assertIn('ROUTERFW_TEST_JOBS="$3"', source)
-        self.assertIn('"ROUTERFW_TEST_JOBS": suite_jobs', source)
+        cases = [
+            ([], {}, [], "4", "Debian"),
+            ([], {"ROUTERFW_TEST_JOBS": "6"}, [], "6", "Debian"),
+            (["--jobs", "2"], {"ROUTERFW_TEST_JOBS": "6"}, [], "2", "Debian"),
+            (["--menu"], {}, ["Ubuntu", "3", "y"], "3", "Ubuntu"),
+        ]
+        for args, env, answers, jobs, distro in cases:
+            with self.subTest(args=args, env=env), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                def fake_suite(command, env):
+                    return Mock(stdout=iter(["=== Total: 1 OK, 0 FAIL ===\n"]), wait=lambda: 0)
+
+                with patch.object(testgate, "ROOT", root), \
+                        patch.object(testgate, "WSL_DISTRO", "Debian"), \
+                        patch.dict(os.environ, env, clear=True), \
+                        patch.object(testgate.sys, "argv", ["testgate.py", *args]), \
+                        patch.object(testgate.sys, "stdout", io.StringIO()), \
+                        patch("builtins.input", side_effect=answers), \
+                        patch.object(testgate, "wsl_repo_path", return_value="/repo with spaces"), \
+                        patch.object(testgate, "start_suite", side_effect=fake_suite) as launch:
+                    self.assertEqual(testgate.main(), 0)
+                wsl, bat = launch.call_args_list
+                self.assertEqual(wsl.args[0][:3], ["wsl.exe", "--distribution", distro])
+                self.assertIn('ROUTERFW_TEST_JOBS="$3"', wsl.args[0][6])
+                self.assertEqual(wsl.args[0][-1], jobs)
+                self.assertEqual(bat.args[1]["ROUTERFW_TEST_JOBS"], jobs)
 
 
 if __name__ == "__main__":

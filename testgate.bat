@@ -9,5 +9,5 @@ if not defined ROUTERFW_PYTHON_EXE (
     echo [FAIL] Repository Python runtime is missing or invalid.
     exit /b 1
 )
-"%ROUTERFW_PYTHON_EXE%" -B "%~dp0testgate.py"
+"%ROUTERFW_PYTHON_EXE%" -B "%~dp0testgate.py" %*
 exit /b %ERRORLEVEL%
