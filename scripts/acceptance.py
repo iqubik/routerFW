@@ -1544,7 +1544,7 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
 def _r10_upstream_recheck(images):
     evidence = ROOT / "tests/acceptance/fixtures/r10-upstream-abi-evidence.json"
     # This reviewed comparison applies only to the exact historical images and trees.
-    pinned = "b992af2a8fb8c0245dbe0739e4c48b7944b108ce97b906f816bcfba43aacf12a"
+    pinned = "f7c88ca98a5f0f3b6e184ee1c40106e7ff0becb21793e1ce8dd17a67516ae05e"
     try:
         if sha256(evidence) != pinned:
             return None

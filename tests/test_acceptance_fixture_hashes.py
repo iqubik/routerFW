@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class AcceptanceFixtureHashTests(unittest.TestCase):
     def test_sha_pinned_text_fixtures_keep_checkout_bytes(self):
         expected = {
+            "tests/acceptance/fixtures/r10-upstream-abi-evidence.json":
+                "f7c88ca98a5f0f3b6e184ee1c40106e7ff0becb21793e1ce8dd17a67516ae05e",
             "tests/acceptance/fixtures/custom_files/acceptance-marker.txt":
                 "889b5d8a3e9d6966cecfdfa7f3be03b28c480f2d427d9dc08d1991fdc4a13689",
             "tests/acceptance/fixtures/custom_files/hooks.sh":
@@ -29,6 +31,14 @@ class AcceptanceFixtureHashTests(unittest.TestCase):
         for relative, digest in expected.items():
             with self.subTest(path=relative):
                 self.assertEqual(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest(), digest)
+        git = ["git", "-c", "core.safecrlf=false", "hash-object"]
+        raw = subprocess.check_output([*git, "--no-filters", "--", *expected], cwd=ROOT).splitlines()
+        staged = subprocess.check_output([*git, "--", *expected], cwd=ROOT).splitlines()
+        self.assertEqual(len(raw), len(expected))
+        self.assertEqual(len(staged), len(expected))
+        for path, before, after in zip(expected, raw, staged):
+            with self.subTest(path=path):
+                self.assertEqual(before, after, f"Git changes the bytes when staging {path}")
 
     def test_fixture_attributes_preserve_text_and_exclude_apk_normalization(self):
         text_path = "tests/acceptance/fixtures/custom_packages/routerfw-acceptance-marker/Makefile"
