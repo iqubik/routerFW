@@ -282,14 +282,14 @@
         "schema": 1,
         "repository": "https://github.com/fantastic-packages/packages.git",
         "ref": "master",
-        "commit": "d7b24273a316c15964c93cc857ce4dee8bfc8d5f",
+        "commit": "c2838ac1f898e92f73392510a8fb83d0e3bebca6",
         "key_url": "https://fantastic-packages.github.io/releases/25.12/20241123170031.pub",
         "key_sha256": "d7f6ae598dbc7523f87860e953398fb27f0125f9bf6876cdeccb305ba6eb6b6f",
         "repositories": [
           {
             "name": "fantastic_luci",
             "url": "https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/luci",
-            "index_sha256": "a8246074c42810d652750248275d3fa949b70bd2b845ea62a592b34ef267ce29"
+            "index_sha256": "030623f5ec66dc94c5b1bd4c1983e258a1837b6770073e8e7b672b9dd0d85005"
           }
         ]
       },
@@ -303,7 +303,7 @@
             "architecture": "aarch64_cortex-a53",
             "filename": "luci-app-tn-netports-2.0.6-r1.apk",
             "url": "https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/luci/luci-app-tn-netports-2.0.6-r1.apk",
-            "sha256": "f9c5317ef0f9d7c9a9a246ca6d6c61790f2cc4c6f7452bb16efa46c1632f4068"
+            "sha256": "c387359340a9f4019c82e1d7e96a3374816702d10db0f82373d64453d08c98ac"
           }
         ]
       },

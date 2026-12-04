@@ -137,6 +137,8 @@ In an automated pipeline, pass the image path and `--non-interactive` to the ins
 
 To build and audit in one step, run `scripts/build_and_audit.py ib <profile>` or `scripts/build_and_audit.py src <profile>` through Python with `-B`. Use the profile filename stem. The audit uses the collection identified by its build run ID. Run one build per profile at a time because the container and caches are shared. If image selection is ambiguous, pass `--image <filename>`.
 
+In WSL, the command uses the available Docker CLI. If native Docker is unavailable, it can use Docker Desktop through `docker.exe` and passes bind-mount paths in Windows format.
+
 Auditing requires a running Docker daemon, which the command checks before building. The menu lets you choose an image after publication. In the CLI, specify `--image` when several candidates are available.
 
 On Windows, run `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat`, or `scripts\acceptance.bat` without arguments to open its menu. Add `--help` for CLI usage. Open the TestGate and source packager menus with `testgate.bat --menu` and `package_source_zip.bat --menu`.
@@ -157,4 +159,4 @@ The audit compares effective overlay files with rootfs, installed packages with 
 **Summary:** You have completed a Source Builder workflow using `make defconfig` and a source compilation. It lets the OpenWrt build system resolve configuration dependencies, but it cannot guarantee compatibility of every third-party package or modification. This is a more complete workflow than simply editing `SRC_EXTRA_CONFIG`.
 
 In the next advanced lesson, we will show you how to embed your own files into SourceBuild and how to work with build files and VerMagic.
-# checksum:MD5=a6b2bb816499ebd8bfbab6396a24c445
+# checksum:MD5=702b8f89dfc8c026f49cdf4df740c6a8

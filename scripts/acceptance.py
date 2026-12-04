@@ -3,26 +3,32 @@
 """Plan and preflight routerFW representative firmware acceptance runs."""
 import argparse
 import ast
+import copy
 from collections import Counter
 from datetime import datetime, timezone
 import fnmatch
 from functools import lru_cache
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import re
 import shutil
+import shlex
+import stat
 import subprocess
+import struct
 import sys
 import threading
-from time import perf_counter
+from time import perf_counter, sleep
 from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from firmware_audit.rootfs_inventory import validate_inventory
 SCENARIOS = ROOT / "tests" / "acceptance" / "representative.json"
 IMAGE_SUFFIXES = {".itb", ".bin", ".img", ".gz", ".fip", ".ubi", ".trx", ".chk", ".tar", ".zst", ".squashfs"}
 IMAGE_NAME = re.compile(r"(sysupgrade|factory|initramfs|recovery|combined|squashfs|ext4|sdcard|nand|emmc)", re.I)
@@ -579,6 +585,8 @@ def compose_runtime():
     }
     if requested not in choices:
         return None, f"unsupported ROUTERFW_RUNTIME={requested!r}"
+    if os.environ.get("WSL_DISTRO_NAME") and requested in {"auto", "docker"}:
+        choices[requested].insert(1, ("docker.exe", ["compose", "version"], ["info", "--format", "{{.ServerVersion}}"]))
     for executable, version_args, info_args in choices[requested]:
         if not shutil.which(executable):
             continue
@@ -590,7 +598,7 @@ def compose_runtime():
             if info_args:
                 info = subprocess.run([executable, *info_args], cwd=ROOT, capture_output=True,
                                       text=True, timeout=10, check=False)
-                if info.returncode:
+                if info.returncode or info.stdout.strip() in {"", "<no value>"}:
                     continue
             return [executable, *version_args[:-1]], None
         except (OSError, subprocess.TimeoutExpired):
@@ -598,9 +606,9 @@ def compose_runtime():
     return None, "no working Docker/Podman Compose runtime and engine is available"
 
 
-def docker_memory_bytes():
+def docker_memory_bytes(executable="docker"):
     try:
-        result = subprocess.run(["docker", "info", "--format", "{{.MemTotal}}"], cwd=ROOT,
+        result = subprocess.run([executable, "info", "--format", "{{.MemTotal}}"], cwd=ROOT,
                                 capture_output=True, text=True, timeout=10, check=False)
         return int(result.stdout.strip()) if result.returncode == 0 else 0
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -755,11 +763,8 @@ def stage_scenario(scenario, run_root):
         allowed = (ROOT / "tests" / "acceptance" / "fixtures").resolve()
         for package in package_lock.get("packages", []):
             if isinstance(package, dict) and isinstance(package.get("url"), str):
-                filename = package["filename"]
-                if Path(filename).name != filename or filename in {".", ".."}:
-                    raise ValueError("external package filename must be a plain filename")
-                destination = stage / "input_packages" / filename
-                download_pinned_file(package["url"], destination, package["sha256"])
+                if not scenario.get("external_feed_lock"):
+                    raise ValueError("remote APK requires a locked external repository")
                 continue
             candidate = ROOT / package["path"]
             source = candidate.resolve()
@@ -777,6 +782,14 @@ def stage_scenario(scenario, run_root):
     for label, source_name in (("custom_files", "overlay_files"), ("custom_patches", "patches"),
                                ("src_packages", "input_packages"), ("custom_packages", "input_packages")):
         shutil.copytree(stage / source_name, stage / label / profile_id, dirs_exist_ok=True)
+    # The interactive launcher performs its normal profile initialization before
+    # dispatching the CLI command. Freeze those exact staged inputs separately so
+    # post-build validation compares against what this matrix supplied, even if
+    # the launcher adds its menu defaults to the disposable worktree.
+    baseline = run_root / "input-baseline"
+    for label in ("custom_files", "custom_patches", "src_packages", "custom_packages"):
+        source = stage / label / profile_id
+        shutil.copytree(source, baseline / label / profile_id, dirs_exist_ok=True)
     imagebuilder_lock = scenario.get("imagebuilder_lock")
     if isinstance(imagebuilder_lock, dict):
         archive_path = imagebuilder_lock.get("path")
@@ -791,7 +804,68 @@ def stage_scenario(scenario, run_root):
     return stage
 
 
-def compose_file(scenario, stage, run_root):
+def restore_staged_inputs(stage, run_root, profile_id):
+    """Restore matrix-owned inputs after the host launcher has initialized them."""
+    baseline = run_root / "input-baseline"
+    for label in ("custom_files", "custom_patches", "src_packages", "custom_packages"):
+        source = baseline / label / profile_id
+        destination = stage / label / profile_id
+        if destination.exists():
+            shutil.rmtree(destination)
+        shutil.copytree(source, destination)
+
+
+def locked_feed_inputs(scenario):
+    """Map each signed index and APK to a fixed location in the build mount."""
+    lock = scenario.get("external_feed_lock")
+    if not lock:
+        return []
+    inputs = []
+    repositories = {}
+    for feed in lock["repositories"]:
+        base = feed["url"].rstrip("/")
+        if base in repositories:
+            raise ValueError("duplicate locked external repository URL")
+        index = f"repo-{len(repositories)}/packages.adb"
+        repositories[base] = index
+        inputs.append((base + "/packages.adb", index, feed["index_sha256"]))
+    for package in scenario["package_lock"]["packages"]:
+        base, _, filename = package["url"].rpartition("/")
+        if (base not in repositories or filename != package["filename"] or
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.apk", filename)):
+            raise ValueError("locked APK must belong to a locked external repository")
+        inputs.append((package["url"], Path(repositories[base]).with_name(filename).as_posix(),
+                       package["sha256"]))
+    if len({path for _, path, _ in inputs}) != len(inputs):
+        raise ValueError("duplicate locked feed input path")
+    return inputs
+
+
+def stage_locked_feed(scenario, stage):
+    inputs = locked_feed_inputs(scenario)
+    if not inputs:
+        return
+    directory = stage / "locked-apk-feed"
+    for url, path, digest in inputs:
+        destination = directory / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        download_pinned_file(url, destination, digest)
+    (directory / "SHA256SUMS").write_text(
+        "".join(f"{digest}  {path}\n" for _, path, digest in inputs), encoding="ascii", newline="\n")
+    (directory / "PACKAGES").write_text(
+        "".join(f"{item['name']}={item['version']}\n" for item in scenario["package_lock"]["packages"]),
+        encoding="ascii", newline="\n")
+
+
+def locked_feed_log_matches(scenario, log_text):
+    expected = {f"{digest}  {path}" for _, path, digest in locked_feed_inputs(scenario)}
+    actual = {line.partition("[LOCKED APK INPUT] ")[2].strip()
+              for line in log_text.splitlines() if "[LOCKED APK INPUT] " in line}
+    return expected == actual
+
+
+def compose_file(scenario, stage, run_root, docker_cli="docker"):
+    from audit_firmware import docker_path
     builder, profile_id = scenario["builder"], scenario["profile"]
     values = profile_values(stage / "profiles" / f"{profile_id}.conf")
     release = values.get("SRC_BRANCH", "") if builder == "sourcebuilder" else values.get("IMAGEBUILDER_URL", "")
@@ -821,7 +895,9 @@ def compose_file(scenario, stage, run_root):
         mounts.insert(2, (stage / "patches", "/patches", "ro"))
         if (stage / "feeds.lock.json").is_file():
             mounts.append((stage / "feeds.lock.json", "/tmp/acceptance-feeds.lock.json", "ro"))
-    lines = ["services:", f"  {service}:", "    build:", f"      context: {_yaml_quote(build_context.resolve())}",
+    elif (stage / "locked-apk-feed").is_dir():
+        mounts.append((stage / "locked-apk-feed", "/routerfw-locked-apk-feed", "ro"))
+    lines = ["services:", f"  {service}:", "    build:", f"      context: {_yaml_quote(docker_path(build_context.resolve(), docker_cli))}",
              f"      dockerfile: {_yaml_quote(dockerfile)}", "    user: \"root\""]
     if builder == "sourcebuilder":
         lines.append("    security_opt:\n      - seccomp:unconfined")
@@ -838,7 +914,7 @@ def compose_file(scenario, stage, run_root):
         lines.append(f"      {key}: {_yaml_quote(value)}")
     lines.append("    volumes:")
     for source, target, mode in mounts:
-        lines.append(f"      - type: bind\n        source: {_yaml_quote(source.resolve())}\n        target: {_yaml_quote(target)}\n        read_only: {'true' if mode == 'ro' else 'false'}")
+        lines.append(f"      - type: bind\n        source: {_yaml_quote(docker_path(source.resolve(), docker_cli))}\n        target: {_yaml_quote(target)}\n        read_only: {'true' if mode == 'ro' else 'false'}")
     suffix = re.sub(r"[^a-z0-9]", "", run_root.name.lower())[:20]
     if builder == "sourcebuilder":
         lines.extend([f"      - type: volume\n        source: acceptance-work-{suffix}\n        target: /home/build/openwrt",
@@ -855,6 +931,28 @@ def compose_file(scenario, stage, run_root):
     path = run_root / "compose.yaml"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path, service
+
+
+def external_feed_preflight_matches(scenario, report):
+    lock = scenario.get("external_feed_lock")
+    if not lock:
+        return True
+    expected = [("key", lock["key_url"], lock["key_sha256"])]
+    expected.extend(("index", row["url"].rstrip("/") + "/packages.adb", row["index_sha256"])
+                    for row in lock["repositories"])
+    expected.extend(("package", row["url"], row["sha256"])
+                    for row in scenario["package_lock"]["packages"])
+    try:
+        checks = [row for row in report["checks"] if row["check"] == "external package feed"]
+        if len(checks) != 1 or checks[0]["status"] != "pass":
+            return False
+        detail = checks[0]["detail"]
+        actual = [(row["kind"], row["url"], row["sha256"]) for row in detail["artifacts"]
+                  if row["matches_pin"] is True]
+        return (detail["source_commit"] == detail["pinned_commit"] == lock["commit"] and
+                len(detail["artifacts"]) == len(expected) and Counter(actual) == Counter(expected))
+    except (KeyError, TypeError):
+        return False
 
 
 def preflight(scenario_id, online=True):
@@ -1131,11 +1229,11 @@ def preflight(scenario_id, online=True):
         if compose is None:
             blockers.append(f"container runtime unavailable: {runtime_error}")
             checks.append({"check": "container runtime", "status": "fail", "detail": runtime_error})
-        elif compose[0] != "docker":
+        elif compose[0] not in {"docker", "docker.exe"}:
             blockers.append("firmware audit currently requires Docker; Podman-only acceptance is unsupported")
             checks.append({"check": "container runtime", "status": "fail", "detail": compose[0]})
         else:
-            memory = docker_memory_bytes()
+            memory = docker_memory_bytes(compose[0])
             required_memory = (16 if scenario.get("builder") == "sourcebuilder" else 8) * 1024**3
             checks.append({"check": "Docker memory", "status": "pass" if memory >= required_memory else "fail",
                            "free_bytes": memory, "required_bytes": required_memory})
@@ -1298,6 +1396,25 @@ def _matrix_rechecks(scenario, run_path, run_report):
     return matches
 
 
+def frontend_command(frontend, scenario):
+    mode = "src" if scenario["builder"] == "sourcebuilder" else "ib"
+    launcher = (["cmd.exe", "/d", "/c", "_Builder.bat"] if frontend == "bat"
+                else ["bash", "./_Builder.sh"])
+    return [*launcher, "--runtime", "docker", mode, "build", scenario["profile"]] if frontend == "bat" else [
+        *launcher, "--runtime=docker", mode, "build", scenario["profile"]]
+
+
+def frontend_launch_command(frontend, command, project):
+    """Pass the acceptance project inside Bash, including WSL interop launches."""
+    if frontend != "sh":
+        return command
+    # Windows-to-WSL environment forwarding varies by launcher. Set this in the
+    # shell that executes _Builder.sh so it cannot silently use a shared default
+    # Compose project when WSLENV is absent or filtered.
+    invocation = " ".join(shlex.quote(part) for part in command)
+    return ["bash", "-c", f"export ROUTERFW_ACCEPTANCE_PROJECT={shlex.quote(project)}; exec {invocation}"]
+
+
 def _matrix_reference_audits(scenario, run_report):
     required = {item["scenario"] for item in scenario.get("postconditions", [])
                 if item.get("type") == "kernel_abi_differs_from"}
@@ -1306,6 +1423,25 @@ def _matrix_reference_audits(scenario, run_report):
     references = {}
     errors = []
     for scenario_id in required:
+        if run_report.get("frontend") in {"sh", "bat"} and scenario_id == "R01":
+            baseline = next((item for item in load_scenarios()["scenarios"] if item["id"] == scenario_id), None)
+            rows = [item for item in run_report.get("scenarios", [])
+                    if isinstance(item, dict) and item.get("scenario_id") == scenario_id
+                    and item.get("status") == "PASS" and item.get("frontend") == run_report["frontend"]]
+            if baseline is not None and len(rows) == 1:
+                try:
+                    run_path = acceptance_run_dir(run_report["run_id"]) / "run.json"
+                    problems, images = _matrix_validate_run(baseline, run_path, run_report, rows[0])
+                    if problems or not images:
+                        raise ValueError("same-run baseline failed verification")
+                    references[scenario_id] = [
+                        json.loads((ROOT / image["audit_report"]).read_text(encoding="utf-8"))
+                        for image in images
+                    ]
+                    continue
+                except (OSError, ValueError, TypeError, KeyError) as error:
+                    errors.append(f"invalid same-run baseline for {scenario_id}: {error}")
+                    continue
         rows = [item for item in evidence if isinstance(item, dict)
                 and item.get("scenario_id") == scenario_id]
         if len(rows) != 1 or not isinstance(rows[0].get("report"), str):
@@ -1319,9 +1455,11 @@ def _matrix_reference_audits(scenario, run_report):
             loaded = load_reference_report(ROOT / relative_path, scenario_id)
             if loaded["image_sha256"] != rows[0].get("image_sha256"):
                 raise ValueError("reference image hashes do not match run evidence")
+            if run_report.get("frontend") in {"sh", "bat"} and loaded.get("frontend") != run_report["frontend"]:
+                raise ValueError("reference frontend does not match the current run")
             references[scenario_id] = loaded["reports"]
-        except (OSError, ValueError, TypeError, KeyError):
-            errors.append(f"verified reference report is invalid for {scenario_id}")
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            errors.append(f"verified reference report is invalid for {scenario_id}: {error}")
     return references, errors
 
 
@@ -1363,7 +1501,82 @@ def _matrix_effective_profile(scenario, entry, run_root):
     return expected, evidence, errors
 
 
-def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
+def _matrix_output_collection_path(run_root, entry, scenario_id, frontend):
+    """Resolve an explicit output link or recover one unambiguous retained SH collection."""
+    output = entry.get("output_collection") if isinstance(entry, dict) else None
+    if isinstance(output, str) and output:
+        return ROOT / output
+    if frontend != "sh":
+        return None
+    output_root = Path(run_root) / "outputs" / scenario_id
+    collections = sorted(path for path in output_root.iterdir()
+                         if path.is_dir() and not path.is_symlink()) if output_root.is_dir() else []
+    return collections[0] if len(collections) == 1 else None
+
+
+def _matrix_reuse_evidence(scenario, owner, collection, entry):
+    scenario_id = scenario["id"]
+    path = owner / "run.json"
+    expected_hashes = saved_image_hashes(entry)
+    original_log = owner / f"{scenario_id}-build.log"
+    if original_log.is_symlink() or sha256(original_log) != entry.get("build_log_sha256"):
+        raise ValueError("original SH build log does not match the reused log")
+    if path.is_symlink():
+        raise ValueError("original SH run report is a symlink")
+    if path.is_file():
+        original = json.loads(path.read_text(encoding="utf-8"))
+        rows = original.get("scenarios") if isinstance(original, dict) else None
+        if (not isinstance(rows, list) or original.get("schema") != 1 or
+                original.get("type") != "acceptance-run" or original.get("frontend") != "sh" or
+                original.get("run_id") != owner.name):
+            raise ValueError("invalid original SH run report")
+        matches = [row for row in rows if isinstance(row, dict) and row.get("scenario_id") == scenario_id]
+        if len(matches) != 1:
+            raise ValueError("original SH run has no unique scenario evidence")
+        row = matches[0]
+        original_collection = _matrix_output_collection_path(owner, row, scenario_id, "sh")
+        if (row.get("frontend") != "sh" or row.get("reuse_from") is not None or
+                row.get("build_command") != frontend_command("sh", scenario) or
+                row.get("build_exit_code") != 0 or row.get("build_log_sha256") != entry.get("build_log_sha256") or
+                original_collection is None or original_collection.is_symlink() or
+                original_collection.resolve() != collection):
+            raise ValueError("original SH scenario command, collection or log does not match")
+        if saved_image_hashes(row) != expected_hashes:
+            raise ValueError("reused SH image names or SHA256 differ from the original run")
+        return None
+
+    # These pre-checkpoint scenarios retained original failing audits with image
+    # identities. Preserve the failures and accept only a separately successful audit.
+    if scenario_id not in {"R01", "R03"}:
+        raise ValueError("original SH run report is missing")
+    staging_collection = (f"tmp/acceptance/{owner.name}/{scenario_id}/stage/firmware_output/"
+                          f"{scenario['builder']}/{scenario['profile']}/{collection.name}")
+    audit_dir = owner / "firmware_audit"
+    if audit_dir.resolve() != audit_dir:
+        raise ValueError("original SH audit directory is redirected")
+    historical = {}
+    for candidate in sorted(audit_dir.glob("*.json")):
+        if candidate.is_symlink() or candidate.name.endswith(".rootfs-tree.json"):
+            continue
+        try:
+            audit = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        artifact = audit.get("image_artifact") if isinstance(audit, dict) else None
+        if (not isinstance(artifact, dict) or artifact.get("collection") != staging_collection or
+                audit.get("status") != "fail" or audit.get("profile_id") != scenario["profile"]):
+            continue
+        name, digest = artifact.get("name"), artifact.get("sha256")
+        if (not isinstance(name, str) or name in historical or name != audit.get("image") or
+                not isinstance(digest, str)):
+            raise ValueError("ambiguous original SH audit image evidence")
+        historical[name] = digest
+    if historical != expected_hashes:
+        raise ValueError("original SH audits do not bind the reused image set and SHA256")
+    return audit_dir
+
+
+def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None, *, verified=None):
     failures = []
     run_root = run_path.parent
     scenario_id = scenario["id"]
@@ -1372,11 +1585,42 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
     preflight = entry.get("preflight")
     preflight = preflight if isinstance(preflight, dict) else {}
     preflight_source = preflight.get("resolved_source")
+    if not external_feed_preflight_matches(scenario, preflight):
+        failures.append("saved preflight does not bind the external feed and package pins")
     preflight_source = preflight_source if isinstance(preflight_source, dict) else {}
     source = scenario["source"]
     if any(preflight_source.get(key) != source.get(key) for key in ("repository", "ref", "commit")) or \
             preflight_source.get("matches_pin") is not True:
         failures.append("preflight source repository/ref/commit does not match scenario pin")
+    frontend = run_report.get("frontend", "compose")
+    log_text = ""
+    native = frontend in {"sh", "bat"}
+    if native or scenario.get("external_feed_lock"):
+        if native and (entry.get("frontend") != frontend or
+                       entry.get("build_command") != frontend_command(frontend, scenario)):
+            failures.append("saved command does not match the expected builder CLI")
+        build_log_rel = entry.get("build_log")
+        build_log_relative = Path(build_log_rel.replace("\\", "/")) if isinstance(build_log_rel, str) else None
+        build_log_candidate = ROOT / build_log_relative if build_log_relative else None
+        build_log = build_log_candidate.resolve() if build_log_candidate else None
+        if (build_log is None or build_log_relative.is_absolute() or ".." in build_log_relative.parts or
+                build_log_candidate.is_symlink() or not build_log.is_relative_to(run_root.resolve()) or
+                not build_log.is_file() or sha256(build_log) != entry.get("build_log_sha256")):
+            failures.append("saved build log is missing or its SHA256 differs")
+        else:
+            log_text = build_log.read_text(encoding="utf-8", errors="replace")
+    if native and log_text:
+        origin = entry.get("reuse_from") or run_root.name
+        run_hash = hashlib.sha256(origin.encode()).hexdigest()[:12] if isinstance(origin, str) else ""
+        project = f"routerfw-accept-{run_hash}-{scenario_id.lower()}"
+        source_pin = (scenario["source"]["commit"] if scenario["builder"] == "sourcebuilder" else
+                      (scenario.get("imagebuilder_lock") or {}).get("sha256"))
+        if ("[INIT]" not in log_text or project not in log_text or
+                "exited with code 0" not in log_text or not isinstance(source_pin, str) or
+                (scenario["builder"] == "sourcebuilder" and source_pin.lower() not in log_text.lower())):
+            failures.append("saved log does not prove the successful isolated builder and pinned source")
+    if scenario.get("external_feed_lock") and not locked_feed_log_matches(scenario, log_text):
+        failures.append("saved build log does not prove use of the locked external APK inputs")
     preflight_checks = preflight.get("checks")
     profile_check = next((item for item in (preflight_checks if isinstance(preflight_checks, list) else [])
                           if isinstance(item, dict) and item.get("check") == "profile contract" and
@@ -1386,15 +1630,36 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
     if (not isinstance(profile_detail, dict) or profile_detail.get("sha256") != profile_pin or
             profile_detail.get("pinned_sha256") != profile_pin):
         failures.append("preflight profile hash does not match scenario pin")
-    collection_rel = entry.get("output_collection")
-    collection_relative = Path(collection_rel.replace("\\", "/")) if isinstance(collection_rel, str) else None
-    collection_candidate = ROOT / collection_relative if collection_relative else None
-    collection = collection_candidate.resolve() if collection_candidate else None
-    expected_output_root = (run_root / "outputs" / scenario_id).resolve()
-    if (collection is None or collection_relative.is_absolute() or ".." in collection_relative.parts or
-            collection_candidate.is_symlink() or not collection.is_relative_to(expected_output_root) or
-            not collection.is_dir()):
-        failures.append("retained output collection is missing or outside this scenario run")
+    output_owner = run_root
+    reuse_from = entry.get("reuse_from")
+    if reuse_from is not None:
+        if (run_report.get("frontend") != "sh" or entry.get("frontend") != "sh" or
+                not isinstance(reuse_from, str) or
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", reuse_from)):
+            failures.append("reused output is not bound to a safe prior SH run")
+            return failures, []
+    try:
+        if reuse_from is not None:
+            output_owner = acceptance_run_dir(reuse_from)
+        if entry.get("output_collection") is not None:
+            output = entry["output_collection"]
+            if not isinstance(output, str) or not output:
+                raise ValueError("invalid collection path")
+            output_relative = Path(output.replace("\\", "/"))
+            if output_relative.anchor or ".." in output_relative.parts:
+                raise ValueError("collection path must be relative to the repository")
+        collection_candidate = _matrix_output_collection_path(run_root, entry, scenario_id, frontend)
+        expected_output_root = output_owner.resolve() / "outputs" / scenario_id
+        collection = collection_candidate.resolve() if collection_candidate else None
+        if (collection is None or collection_candidate.is_symlink() or
+                not expected_output_root.is_relative_to(ROOT.resolve()) or
+                not collection.is_relative_to(expected_output_root) or
+                not collection.is_dir()):
+            raise ValueError("retained output collection is missing or outside this scenario run")
+        historical_recheck = (_matrix_reuse_evidence(scenario, output_owner, collection, entry)
+                              if reuse_from is not None else None)
+    except (OSError, ValueError, RuntimeError) as error:
+        failures.append(f"invalid retained output collection: {error}")
         return failures, []
     try:
         snapshot_path = collection / "routerfw-build-snapshot.json"
@@ -1402,17 +1667,28 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
         if snapshot_path.is_symlink() or config_path.is_symlink():
             raise ValueError("snapshot/config symlink is not accepted as evidence")
         snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-        if (not isinstance(snapshot, dict) or snapshot.get("schema") != 1 or
-                snapshot.get("profile_id") != scenario["profile"] or
+        if not isinstance(snapshot, dict) or snapshot.get("schema") != 1:
+            raise ValueError("build snapshot must be a schema 1 JSON object")
+        if (snapshot.get("profile_id") != scenario["profile"] or
                 snapshot.get("target_profile") != scenario["target"]["profile"] or
                 snapshot.get("mode") != scenario["builder"] or
                 not re.fullmatch(r"[0-9a-f]{64}", str(snapshot.get("profile_sha256", "")))):
             failures.append("build snapshot profile, target profile, or builder mode mismatch")
+        if (frontend in {"sh", "bat"} and scenario["builder"] == "imagebuilder" and
+                not prior_build_source_is_bound(scenario, log_text, snapshot)):
+            failures.append("saved log/snapshot does not bind the pinned Image Builder archive")
         effective_profile_hash, profile_evidence, profile_errors = _matrix_effective_profile(
             scenario, entry, run_root)
         failures.extend(profile_errors)
         if snapshot.get("profile_sha256") != effective_profile_hash:
             failures.append("build snapshot SHA256 does not match the effective staged profile")
+        actual_source = preflight_source
+        if scenario["builder"] == "sourcebuilder":
+            actual_source = snapshot.get("source")
+            if not isinstance(actual_source, dict) or any(
+                    actual_source.get(key) != source.get(key) or actual_source.get(key) != preflight_source.get(key)
+                    for key in ("repository", "ref", "commit")):
+                failures.append("build snapshot source repository/ref/commit does not match scenario pin and preflight")
         config = config_path.read_text(encoding="utf-8", errors="replace")
         target_prefix = f"CONFIG_TARGET_{scenario['target']['target']}"
         subtarget_line = f"{target_prefix}_{scenario['target']['subtarget']}=y"
@@ -1425,8 +1701,9 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
                 (not multi_profile and device_line not in lines) or
                 (package_abi is not None and package_abi != scenario["target"]["abi"])):
             failures.append("config.buildinfo target/subtarget/device/ABI does not match scenario")
-    except (OSError, ValueError, TypeError):
-        failures.append("build snapshot or config.buildinfo is missing or invalid")
+    except (OSError, ValueError, TypeError) as error:
+        failures.append(f"build snapshot or config.buildinfo is missing or invalid: {error}")
+        return failures, []
     validation_path = run_root / f"{scenario_id}-validation.json"
     try:
         if validation_path.is_symlink():
@@ -1483,11 +1760,13 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
             audit = json.loads(audit_path.read_text(encoding="utf-8"))
             artifact = audit.get("image_artifact", {})
             expected_audit_status = "partial" if scenario_id == "R10" else "pass"
-            expected_staging_prefix = (f"tmp/acceptance/{run_root.name}/{scenario_id}/stage/firmware_output/"
-                                       f"{scenario['builder']}/{scenario['profile']}/")
+            expected_collection = (f"tmp/acceptance/{run_root.name}/{scenario_id}/stage/firmware_output/"
+                                   f"{scenario['builder']}/{scenario['profile']}/{collection.name}")
+            if reuse_from is not None:
+                expected_collection = relative(collection)
             if (audit.get("profile_id") != scenario["profile"] or audit.get("status") != expected_audit_status or
                     artifact.get("sha256") != digest or artifact.get("name") != name or
-                    not str(artifact.get("collection", "")).replace("\\", "/").startswith(expected_staging_prefix)):
+                    str(artifact.get("collection", "")).replace("\\", "/") != expected_collection):
                 failures.append(f"audit identity/profile/status/SHA256 mismatch: {name}")
                 continue
             tree_rel = image.get("rootfs_tree")
@@ -1500,10 +1779,12 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
                 failures.append(f"rootfs tree report missing or outside source run: {name}")
                 continue
             tree = json.loads(tree_path.read_text(encoding="utf-8"))
-            if tree.get("rootfs_tree_sha256") != audit.get("rootfs_tree_sha256"):
-                failures.append(f"audit and rootfs tree digest disagree: {name}")
-                continue
-            snapshot = json.loads((collection / "routerfw-build-snapshot.json").read_text(encoding="utf-8"))
+            validate_inventory(tree, audit.get("rootfs_tree_sha256"))
+            if scenario_id == "R10":
+                vermagic = [item for item in audit.get("results", []) if isinstance(item, dict) and
+                            item.get("check") == "module vermagic"]
+                if len(vermagic) != 1 or vermagic[0].get("status") != "unverified":
+                    raise ValueError("legacy module vermagic must be explicitly unverified")
             failures.extend(_matrix_postcondition_errors(scenario, recheck_image or image, audit, tree,
                                                          snapshot, run_root, run_report,
                                                          recheck=recheck_image is not None))
@@ -1531,17 +1812,23 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None):
                            "effective_profile_evidence": profile_evidence,
                            "audit_report": relative(audit_path),
                            "rootfs_tree": relative(tree_path), "status": image.get("status")})
-        except (OSError, ValueError, TypeError, AttributeError):
-            failures.append(f"audit/rootfs evidence is invalid: {name}")
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            failures.append(f"audit/rootfs evidence is invalid: {name}: {error}")
     if matched_patterns != set(scenario["expected_images"]):
         failures.append("saved images do not cover every expected image pattern")
     if recheck and (recheck.get("historical_run_status") not in (None, "FAIL") or
                     recheck.get("build_exit_code") != 0):
         failures.append("recheck does not preserve a failed primary run and successful build exit")
+    if verified is not None and not failures:
+        verified.update(collection=collection, historical_recheck=historical_recheck, actual={
+            "profile_id": snapshot["profile_id"], "target_profile": snapshot["target_profile"],
+            "builder": snapshot["mode"], "source": actual_source,
+            "image_sha256": [item["sha256"] for item in images],
+        })
     return failures, images
 
 
-def _r10_upstream_recheck(images):
+def _r10_upstream_recheck(images, collection=None):
     evidence = ROOT / "tests/acceptance/fixtures/r10-upstream-abi-evidence.json"
     # This reviewed comparison applies only to the exact historical images and trees.
     pinned = "f7c88ca98a5f0f3b6e184ee1c40106e7ff0becb21793e1ce8dd17a67516ae05e"
@@ -1553,46 +1840,89 @@ def _r10_upstream_recheck(images):
                     for item in reference}
         actual = {(item["image"], item["sha256"], sha256(ROOT / item["rootfs_tree"]))
                   for item in images}
-        return evidence if len(images) == len(expected) and actual == expected else None
-    except (OSError, ValueError, KeyError, TypeError):
+        if len(images) == len(expected) and actual == expected:
+            return evidence
+        if collection is None or len(images) != len(reference):
+            return None
+        # A fresh image may contain different userspace bytes. Require the exact
+        # verified embedded kernel and complete set of upstream module payloads.
+        by_name = {item["image"]: item for item in reference}
+        if {item["image"] for item in images} != set(by_name):
+            return None
+        for item in images:
+            baseline = by_name[item["image"]]
+            image = collection / item["image"]
+            if sha256(image) != item["sha256"]:
+                return None
+            with image.open("rb") as stream:
+                header = stream.read(512)
+                if len(header) != 512:
+                    return None
+                offset, size = struct.unpack_from(">II", header, 128)
+                if offset != 512 or not 0 < size <= image.stat().st_size - offset:
+                    return None
+                compressed = stream.read(size)
+            decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
+            length = baseline["kernel_length"]
+            kernel = decoder.decompress(compressed, max_length=length + 1)
+            if (not decoder.eof or decoder.unused_data or len(kernel) != length or
+                    hashlib.sha256(kernel).hexdigest() != baseline["embedded_kernel_sha256"]):
+                return None
+            tree = json.loads((ROOT / item["rootfs_tree"]).read_text(encoding="utf-8"))
+            entries = tree["entries"]
+            validate_inventory(tree, tree.get("rootfs_tree_sha256"))
+            modules = sorted((row["path"], row.get("sha256")) for row in entries
+                             if row["path"].startswith("lib/modules/") and
+                             re.search(r"\.ko(?:\.(?:gz|zst|xz))?$", row["path"]))
+            known = sorted((row["path"], row["sha256"]) for row in baseline["modules"])
+            if modules != known:
+                return None
+        return evidence
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, lzma.LZMAError):
         return None
 
 
-def finalize_matrix():
+def finalize_matrix(frontend="compose"):
     scenarios = load_scenarios()["scenarios"]
     rows = []
     for scenario in scenarios:
         scenario_id = scenario["id"]
         qualifying, rejected = [], []
         for run_path, run, entry in _matrix_run_candidates(scenario):
-            rechecks = _matrix_rechecks(scenario, run_path, run) if scenario_id in {"R01", "R05"} else []
-            if scenario_id in {"R01", "R05"}:
+            if run.get("frontend", "compose") != frontend:
+                continue
+            if frontend in {"sh", "bat"}:
+                if (entry.get("frontend") != frontend or
+                        entry.get("build_command") != frontend_command(frontend, scenario)):
+                    rejected.append((run.get("generated_at", ""), "missing builder CLI execution evidence"))
+                    continue
+            if frontend == "compose" and scenario_id in {"R01", "R05"}:
+                rechecks = _matrix_rechecks(scenario, run_path, run)
                 for recheck_path, recheck in rechecks:
-                    errors, images = _matrix_validate_run(scenario, run_path, run, entry, recheck)
+                    verified = {}
+                    errors, images = _matrix_validate_run(scenario, run_path, run, entry, recheck,
+                                                         verified=verified)
                     if not errors:
-                        qualifying.append(("VERIFIED_RECHECK", run_path, run, recheck_path, recheck, images))
+                        qualifying.append(("VERIFIED_RECHECK", run_path, run, recheck_path, recheck, images, verified))
                     else:
                         rejected.append((run.get("generated_at", ""), "; ".join(errors)))
-            elif scenario_id == "R10" and run.get("status") == "UNVERIFIED" and entry.get("status") == "UNVERIFIED":
-                errors, images = _matrix_validate_run(scenario, run_path, run, entry)
-                try:
-                    vermagic = [item for image in entry.get("images", []) if isinstance(image, dict)
-                                for item in json.loads((ROOT / image["audit_report"]).read_text(encoding="utf-8"))
-                                .get("results", []) if isinstance(item, dict) and
-                                item.get("check") == "module vermagic"]
-                except (KeyError, OSError, ValueError, TypeError):
-                    vermagic = []
-                if not errors and vermagic and all(item.get("status") == "unverified" for item in vermagic):
-                    evidence = _r10_upstream_recheck(images)
-                    status = "VERIFIED_RECHECK" if evidence else "UNVERIFIED"
-                    qualifying.append((status, run_path, run, evidence, None, images))
-                else:
-                    rejected.append((run.get("generated_at", ""), "; ".join(errors or [
-                        "legacy module vermagic evidence is not explicitly unverified"])))
-            elif run.get("status") == "PASS" and entry.get("status") == "PASS":
-                errors, images = _matrix_validate_run(scenario, run_path, run, entry)
+            elif (scenario_id == "R10" and entry.get("status") == "UNVERIFIED"
+                  and (frontend != "compose" or run.get("status") == "UNVERIFIED")):
+                verified = {}
+                errors, images = _matrix_validate_run(scenario, run_path, run, entry, verified=verified)
                 if not errors:
-                    qualifying.append(("PASS", run_path, run, None, None, images))
+                    evidence = _r10_upstream_recheck(images, verified["collection"])
+                    status = "VERIFIED_RECHECK" if evidence else "UNVERIFIED"
+                    qualifying.append((status, run_path, run, evidence, None, images, verified))
+                else:
+                    rejected.append((run.get("generated_at", ""), "; ".join(errors)))
+            elif (frontend != "compose" or run.get("status") == "PASS") and entry.get("status") == "PASS":
+                verified = {}
+                errors, images = _matrix_validate_run(scenario, run_path, run, entry, verified=verified)
+                if not errors:
+                    historical = verified["historical_recheck"]
+                    status = "VERIFIED_RECHECK" if historical else "PASS"
+                    qualifying.append((status, run_path, run, historical, None, images, verified))
                 else:
                     rejected.append((run.get("generated_at", ""), "; ".join(errors)))
         latest = max(qualifying, key=lambda item: (
@@ -1606,22 +1936,20 @@ def finalize_matrix():
             reason = max(rejected, default=("", "no saved report is fully bound to scenario and image bytes"))[1]
         actual = None
         if selected:
-            source_entry = next(item for item in selected[2]["scenarios"] if item.get("scenario_id") == scenario_id)
-            output = ROOT / source_entry["output_collection"]
-            snapshot = json.loads((output / "routerfw-build-snapshot.json").read_text(encoding="utf-8"))
-            actual = {"profile_id": snapshot["profile_id"], "target_profile": snapshot["target_profile"],
-                      "builder": snapshot["mode"], "source": source_entry["preflight"]["resolved_source"],
-                      "image_sha256": [item["sha256"] for item in selected[5]]}
+            actual = selected[6]["actual"]
             if scenario_id == "R10":
                 reason = ("official kernel and 45 upstream module payloads matched for each image"
                           if status == "VERIFIED_RECHECK" else
                           "legacy ABI evidence is missing or does not bind to these images")
+            elif selected[6]["historical_recheck"]:
+                reason = "original failing audits bind the image hashes to a successful strict recheck"
             elif selected[0] == "VERIFIED_RECHECK":
                 reason = "primary run remains FAIL; saved image bytes passed the current strict recheck"
         rows.append({"scenario_id": scenario_id, "expected": {
                         "profile": scenario["profile"], "target": scenario["target"],
                         "builder": scenario["builder"], "source": scenario["source"]},
-                     "status": status, "primary_status": selected[2].get("status") if selected else None,
+                     "status": status, "primary_status": (
+                         "FAIL" if selected[6]["historical_recheck"] else selected[2].get("status")) if selected else None,
                      "source_run": relative(selected[1]) if selected else None,
                      "latest_eligible_run": ({"path": relative(latest[1]), "status": latest[0]}
                                              if latest else None),
@@ -1631,7 +1959,7 @@ def finalize_matrix():
     statuses = Counter(item["status"] for item in rows)
     modern = [item for item in rows if item["scenario_id"] != "R10"]
     modern_ok = all(item["status"] in {"PASS", "VERIFIED_RECHECK"} for item in modern)
-    return {"schema": 1, "type": "acceptance-matrix-finalization",
+    return {"schema": 1, "type": "acceptance-matrix-finalization", "frontend": frontend,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "acceptance_verdict": "PARTIAL/WAIVER_REQUIRED" if not modern_ok or statuses["UNVERIFIED"] else
                                   "PASS_WITH_VERIFIED_RECHECKS",
@@ -1656,20 +1984,173 @@ def cleanup_acceptance_scratch(scratch):
     path = Path(scratch).resolve()
     if path == base or not path.is_relative_to(base):
         raise ValueError("acceptance scratch path is outside tmp/acceptance")
-    shutil.rmtree(path, ignore_errors=True)
+    try:
+        _remove_readonly_tree(path)
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
     try:
         path.parent.rmdir()
     except OSError:
         pass
+    return not path.exists()
 
 
-def run_build_scenario(scenario, report_root, references=None):
+def prior_build_source_is_bound(scenario, log_text, snapshot=None):
+    """Require log evidence that binds a saved build to its locked upstream input."""
+    source = scenario.get("source", {})
+    if scenario.get("builder") == "sourcebuilder":
+        commit = source.get("commit")
+        return isinstance(commit, str) and commit.lower() in log_text.lower()
+    lock = scenario.get("imagebuilder_lock") or {}
+    url = lock.get("url")
+    pinned_sha256 = lock.get("sha256")
+    log_confirms_bytes = "Image Builder archive SHA256 matches the pinned value." in log_text
+    imagebuilder = snapshot.get("imagebuilder") if isinstance(snapshot, dict) else None
+    snapshot_binds_input = (isinstance(imagebuilder, dict) and
+                            imagebuilder.get("url") == url and
+                            imagebuilder.get("archive_sha256") == pinned_sha256)
+    return (isinstance(url, str) and isinstance(pinned_sha256, str) and
+            log_confirms_bytes and snapshot_binds_input)
+
+
+def prior_preflight_is_bound(scenario, preflight_report):
+    """Accept saved preflight only when it proves this pinned scenario was READY."""
+    if (not isinstance(preflight_report, dict) or preflight_report.get("schema") != 1 or
+            preflight_report.get("scenario_id") != scenario.get("id") or
+            preflight_report.get("status") != "READY" or preflight_report.get("blockers") or
+            not external_feed_preflight_matches(scenario, preflight_report) or
+            preflight_report.get("failures")):
+        return False
+    checks = preflight_report.get("checks")
+    if not isinstance(checks, list) or not checks or any(
+            not isinstance(check, dict) or check.get("status") != "pass" for check in checks):
+        return False
+    profile = next((check for check in checks if check.get("check") == "profile contract"), None)
+    profile_hash = scenario.get("profile_sha256") or (scenario.get("profile_fixture") or {}).get("sha256")
+    if (not isinstance(profile, dict) or not isinstance(profile.get("detail"), dict) or
+            profile["detail"].get("sha256") != profile_hash or
+            profile["detail"].get("pinned_sha256") != profile_hash):
+        return False
+    source = preflight_report.get("resolved_source")
+    expected_source = scenario.get("source", {})
+    return (isinstance(source, dict) and source.get("repository") == expected_source.get("repository") and
+            source.get("ref") == expected_source.get("ref") and
+            source.get("commit") == expected_source.get("commit") and source.get("matches_pin") is True)
+
+
+def _collection_tree_signature(root):
+    """Return a byte-level tree signature, including links, without following them."""
+    root = Path(root)
+    signature = {}
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            signature[relative] = ("symlink", os.readlink(path))
+        elif path.is_dir():
+            signature[relative] = ("directory",)
+        elif path.is_file():
+            signature[relative] = ("file", sha256(path))
+        else:
+            signature[relative] = ("unsupported",)
+    return signature
+
+
+def _remove_readonly_tree(root):
+    """Remove a task-owned scratch tree even when copied source files are read-only."""
+    root = Path(root)
+    for path in [root, *root.rglob("*")]:
+        if not path.is_symlink():
+            try:
+                path.chmod(path.stat().st_mode | stat.S_IWUSR)
+            except OSError:
+                pass
+
+    def retry_remove(function, path, error):
+        if not Path(path).exists():
+            return
+        for attempt in range(5):
+            try:
+                os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+                function(path)
+                return
+            except OSError:
+                if attempt == 4:
+                    raise error[1]
+                sleep(0.1 * (attempt + 1))
+
+    shutil.rmtree(root, onerror=retry_remove)
+
+
+def retain_output_collection(source, target):
+    """Move a verified collection, accepting only an exact copy after cross-device fallback."""
+    source, target = Path(source), Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(source), str(target))
+    except OSError:
+        # shutil.move may copy successfully and then fail unlinking a read-only
+        # source file (common for Docker-produced files on Windows/WSL mounts).
+        if not source.is_dir() or not target.is_dir() or _collection_tree_signature(source) != \
+                _collection_tree_signature(target):
+            raise
+        try:
+            _remove_readonly_tree(source)
+        except OSError:
+            # The retained artifact is already proven byte-identical. Let the
+            # scratch cleanup retry independently instead of downgrading a
+            # successful build/audit because Windows still holds a source file.
+            pass
+    return target
+
+
+def select_scenario_images(scenario, collection):
+    images = {}
+    for pattern in scenario["expected_images"]:
+        matches = sorted(path for path in collection.rglob(pattern)
+                         if path.is_file() and not path.is_symlink() and
+                         fnmatch.fnmatchcase(path.name, pattern))
+        if not matches:
+            raise ValueError(f"expected image pattern has no match: {pattern}")
+        images.update({path.resolve(): path for path in matches})
+    return list(images.values())
+
+
+def saved_image_hashes(entry):
+    rows = entry.get("images")
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("original SH scenario has no saved image evidence")
+    saved = {}
+    for row in rows:
+        name, digest = (row.get("image"), row.get("sha256")) if isinstance(row, dict) else (None, None)
+        if (not isinstance(name, str) or not name or Path(name).name != name or name in saved or
+                not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+            raise ValueError("original SH image evidence has an invalid or duplicate filename or SHA256")
+        saved[name] = digest
+    return saved
+
+
+def verify_reused_images(images, entry):
+    saved = saved_image_hashes(entry)
+    if len(images) != len(saved) or {image.name for image in images} != saved.keys():
+        raise ValueError("retained SH image set differs from original run")
+    for image in images:
+        if sha256(image) != saved[image.name]:
+            raise ValueError(f"retained SH image SHA256 differs from original run: {image.name}")
+    return saved
+
+
+def run_build_scenario(scenario, report_root, references=None, *, frontend="compose", reuse_from=None):
+    from audit_firmware import docker_path
+
     scenario_id = scenario["id"]
+    if frontend == "bat" and os.name != "nt":
+        return {"scenario_id": scenario_id, "status": "BLOCKED", "phase": "runtime",
+                "reason": "BAT acceptance requires native Windows"}
     compose, runtime_error = compose_runtime()
     if compose is None:
         return {"scenario_id": scenario_id, "status": "BLOCKED", "phase": "runtime",
                 "reason": runtime_error}
-    if compose[0] != "docker":
+    if compose[0] not in {"docker", "docker.exe"}:
         return {"scenario_id": scenario_id, "status": "BLOCKED", "phase": "runtime",
                 "reason": "firmware audit currently requires the Docker CLI; no build was started"}
     scratch_parent = ROOT / "tmp" / "acceptance" / report_root.name
@@ -1681,37 +2162,98 @@ def run_build_scenario(scenario, report_root, references=None):
     audit_dir.mkdir(exist_ok=True)
     try:
         staged = stage_scenario(scenario, scratch)
+        if not reuse_from:
+            stage_locked_feed(scenario, staged)
         staged_profile = staged / "profiles" / f"{scenario['profile']}.conf"
         effective_profile = report_root / f"{scenario_id}-effective-profile.conf"
         shutil.copyfile(staged_profile, effective_profile)
         effective_profile_hash = sha256(effective_profile)
-        compose_path, service = compose_file(scenario, staged, scratch)
+        docker_cli = compose[0]
+        compose_path, service = compose_file(scenario, staged, scratch, docker_cli)
+        if frontend in {"sh", "bat"}:
+            launcher = f"_Builder.{frontend}"
+            shutil.copyfile(ROOT / launcher, staged / launcher)
+            shutil.copytree(ROOT / "system", staged / "system", dirs_exist_ok=True)
+            name = "docker-compose-src.yaml" if scenario["builder"] == "sourcebuilder" else "docker-compose.yaml"
+            target = staged / "system" / name
+            shutil.copyfile(compose_path, target)
+            compose_path = target
+        reuse_collection = None
+        reused_images = None
+        original_hashes = {}
+        if reuse_from:
+            if frontend != "sh":
+                raise ValueError("only a prior _Builder.sh artifact can be reused")
+            source_run, _, _, prior_entries = load_sh_resume_state(reuse_from)
+            source_log = source_run / f"{scenario_id}-build.log"
+            prior_entry = prior_entries.get(scenario_id)
+            if (sh_resume_origin(scenario, source_run, prior_entry) != reuse_from or
+                    prior_entry.get("reuse_from") is not None):
+                raise ValueError(f"prior {scenario_id} report does not bind the SH log and preflight")
+            source_outputs = source_run / "outputs" / scenario_id
+            previous_collections = sorted(path for path in source_outputs.iterdir()
+                                          if path.is_dir() and not path.is_symlink()) if source_outputs.is_dir() else []
+            expected_project = (f"routerfw-accept-{hashlib.sha256(reuse_from.encode()).hexdigest()[:12]}-"
+                                f"{scenario_id.lower()}")
+            previous_log = source_log.read_text(encoding="utf-8", errors="replace") if source_log.is_file() else ""
+            if (len(previous_collections) != 1 or "[INIT]" not in previous_log or
+                    expected_project not in previous_log or "exited with code 0" not in previous_log):
+                raise ValueError(f"prior {scenario_id} log/artifact does not prove one successful isolated SH build")
+            reuse_collection = previous_collections[0]
+            snapshot = read_sh_resume_snapshot(reuse_collection)
+            if not prior_build_source_is_bound(scenario, previous_log, snapshot):
+                raise ValueError(f"prior {scenario_id} log/snapshot does not bind the pinned build source")
+            if scenario.get("external_feed_lock") and not locked_feed_log_matches(scenario, previous_log):
+                raise ValueError(f"prior {scenario_id} log does not prove use of the locked external APK inputs")
+            if (snapshot.get("profile_id") != scenario["profile"] or
+                    snapshot.get("target_profile") != scenario["target"]["profile"] or
+                    snapshot.get("mode") != scenario["builder"] or
+                    snapshot.get("profile_sha256") != effective_profile_hash):
+                raise ValueError(f"prior {scenario_id} artifact is not bound to the effective scenario profile")
+            reused_images = select_scenario_images(scenario, reuse_collection)
+            original_hashes = verify_reused_images(reused_images, prior_entry)
+            shutil.copyfile(source_log, log_path)
     except (OSError, ValueError, KeyError, TypeError) as error:
         cleanup_acceptance_scratch(scratch)
         return {"scenario_id": scenario_id, "status": "FAIL", "phase": "staging", "reason": str(error)}
     run_hash = hashlib.sha256(report_root.name.encode("utf-8")).hexdigest()[:12]
     project = f"routerfw-accept-{run_hash}-{scenario_id.lower()}"
-    base = [*compose, "--project-directory", str(ROOT), "-f", str(compose_path), "-p", project]
+    cwd = staged if frontend in {"sh", "bat"} else ROOT
+    base = [*compose, "--project-directory", docker_path(cwd, docker_cli),
+            "-f", docker_path(compose_path, docker_cli), "-p", project]
     command = [*base, "run", "--build", "--rm", service]
+    env = None
+    launch_command = command
+    if frontend in {"sh", "bat"}:
+        command = frontend_command(frontend, scenario)
+        launch_command = frontend_launch_command(frontend, command, project)
+        env = {**os.environ, "ROUTERFW_ACCEPTANCE_PROJECT": project, "ROUTERFW_NO_CLS": "1"}
+        for key in ("ROUTERFW_TEST_MODE", "ROUTERFW_TEST_BUILD_STATUS",
+                    "ROUTERFW_TEST_COMPOSE_BASE", "ROUTERFW_TEST_COMPOSE_LOG"):
+            env.pop(key, None)
     started = perf_counter()
     exit_code, timed_out = 2, False
     try:
-        with log_path.open("w", encoding="utf-8", errors="replace") as log:
-            process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       text=True, encoding="utf-8", errors="replace", bufsize=1)
-            def relay_output():
-                for line in process.stdout:
-                    log.write(line)
-                    print(f"[{scenario_id}] {line}", end="", flush=True)
-            reader = threading.Thread(target=relay_output, daemon=True)
-            reader.start()
-            try:
-                exit_code = process.wait(timeout=12 * 60 * 60)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                process.kill()
-                exit_code = process.wait()
-            reader.join()
+        if reuse_from:
+            exit_code = 0
+        else:
+            with log_path.open("w", buffering=1, encoding="utf-8", errors="replace") as log:
+                process = subprocess.Popen(launch_command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           text=True, encoding="utf-8", errors="replace", bufsize=1)
+                def relay_output():
+                    for line in process.stdout:
+                        log.write(line)
+                        print(f"[{scenario_id}] {line}", end="", flush=True)
+                reader = threading.Thread(target=relay_output, daemon=True)
+                reader.start()
+                try:
+                    exit_code = process.wait(timeout=12 * 60 * 60)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    process.kill()
+                    exit_code = process.wait()
+                reader.join()
     except OSError as error:
         cleanup_acceptance_scratch(scratch)
         return {"scenario_id": scenario_id, "status": "FAIL", "phase": "build",
@@ -1719,18 +2261,26 @@ def run_build_scenario(scenario, report_root, references=None):
                 "duration_ms": round((perf_counter() - started) * 1000)}
     duration_ms = round((perf_counter() - started) * 1000)
     package_inputs = []
+    locked_paths = {url: path for url, path, _ in locked_feed_inputs(scenario)}
     for package in scenario.get("package_lock", {}).get("packages", []):
         filename = package.get("filename") or Path(package["path"]).name
         staged_package = staged / "input_packages" / filename
+        if package.get("url") in locked_paths:
+            staged_package = staged / "locked-apk-feed" / locked_paths[package["url"]]
         package_inputs.append({key: package[key] for key in
                                ("name", "version", "architecture", "filename", "sha256") if key in package})
-        package_inputs[-1]["staged_sha256"] = sha256(staged_package) if staged_package.is_file() else None
+        package_inputs[-1]["staged_sha256"] = (sha256(staged_package) if staged_package.is_file() else
+                                              package["sha256"] if reuse_from and package.get("url") in locked_paths
+                                              else None)
     result = {"scenario_id": scenario_id, "phase": "post-build" if exit_code == 0 else "build",
               "build_exit_code": exit_code, "duration_ms": duration_ms, "build_log": relative(log_path),
+              "frontend": frontend, "build_command": command, "launch_command": launch_command,
+              "reuse_from": reuse_from,
+              "build_log_sha256": sha256(log_path) if log_path.is_file() else None,
               "effective_profile": relative(effective_profile),
               "effective_profile_sha256": effective_profile_hash,
               "package_inputs": package_inputs, "images": [], "status": "FAIL"}
-    collection = None
+    collection = reuse_collection
     try:
         if timed_out:
             result["reason"] = "build exceeded 12-hour acceptance timeout"
@@ -1738,15 +2288,23 @@ def run_build_scenario(scenario, report_root, references=None):
         if exit_code:
             result["reason"] = f"builder exited with {exit_code}"
             return result
-        output_base = (staged / "firmware_output" / "sourcebuilder" / scenario["profile"]
-                       if scenario["builder"] == "sourcebuilder"
-                       else staged / "firmware_output" / "imagebuilder" / scenario["profile"])
-        collections = sorted((path for path in output_base.iterdir() if path.is_dir() and not path.is_symlink()),
-                             key=lambda path: path.stat().st_mtime_ns, reverse=True) if output_base.is_dir() else []
-        if len(collections) != 1:
-            result["reason"] = f"expected exactly one isolated output collection, found {len(collections)}"
-            return result
-        collection = collections[0]
+        if scenario.get("external_feed_lock") and not locked_feed_log_matches(
+                scenario, log_path.read_text(encoding="utf-8", errors="replace")):
+            raise ValueError("builder did not prove use of the locked external APK inputs")
+        restore_staged_inputs(staged, scratch, scenario["profile"])
+        if not reuse_from:
+            output_base = (staged / "firmware_output" / "sourcebuilder" / scenario["profile"]
+                           if scenario["builder"] == "sourcebuilder"
+                           else staged / "firmware_output" / "imagebuilder" / scenario["profile"])
+            collections = sorted((path for path in output_base.iterdir()
+                                  if path.is_dir() and not path.is_symlink()),
+                                 key=lambda path: path.stat().st_mtime_ns, reverse=True) if output_base.is_dir() else []
+            if len(collections) != 1:
+                result["reason"] = f"expected exactly one isolated output collection, found {len(collections)}"
+                return result
+            collection = collections[0]
+        if reuse_from:
+            result["output_collection"] = relative(collection)
         import validate_build
         original_root = validate_build.ROOT
         validate_build.ROOT = staged
@@ -1760,23 +2318,16 @@ def run_build_scenario(scenario, report_root, references=None):
             "status": "PASS" if all(ok for _, ok, _ in validation) else "FAIL"})
         failures = [name for name, ok, _ in validation if not ok]
         result["validation_failures"] = failures
-        expected_files = {}
-        for pattern in scenario["expected_images"]:
-            matches = sorted(path for path in collection.rglob("*") if path.is_file() and not path.is_symlink()
-                             and fnmatch.fnmatchcase(path.name, pattern))
-            if not matches:
-                result["reason"] = f"expected image pattern has no match: {pattern}"
-                return result
-            expected_files.update({path.resolve(): path for path in matches})
+        expected_files = reused_images if reused_images is not None else select_scenario_images(scenario, collection)
         import audit_firmware
         references = references or {}
         snapshot_path = collection / "routerfw-build-snapshot.json"
         snapshot_data = json.loads(snapshot_path.read_text(encoding="utf-8"))
-        for image in expected_files.values():
+        for image in expected_files:
             audit_started = perf_counter()
             code = audit_firmware.run(collection, image, scenario["profile"], report_dir=audit_dir,
                                       strict_profile=True, repo_root=staged,
-                                      package_manifest=image_manifest_for(scenario, image))
+                                      package_manifest=image_manifest_for(scenario, image), docker_cli=docker_cli)
             matches = sorted(audit_dir.glob("*.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
             report_path = next((path for path in matches if not path.name.endswith(".rootfs-tree.json") and
                                 path.name.startswith(scenario["profile"] + "-" + image.stem + "-")), None)
@@ -1791,7 +2342,10 @@ def run_build_scenario(scenario, report_root, references=None):
             unverified = any(item["status"] == "UNVERIFIED" for item in postconditions)
             image_status = ("FAIL" if item_status == "FAIL" or failed else
                             "UNVERIFIED" if item_status == "UNVERIFIED" or unverified else "PASS")
-            result["images"].append({"image": image.name, "sha256": sha256(image),
+            digest = sha256(image)
+            if reuse_from and digest != original_hashes[image.name]:
+                raise ValueError(f"retained SH image changed during audit: {image.name}")
+            result["images"].append({"image": image.name, "sha256": digest,
                                      "status": image_status, "audit_status": item_status,
                                      "audit_report": relative(report_path) if report_path else None,
                                      "rootfs_tree": relative(tree_path) if tree_report else None,
@@ -1803,27 +2357,29 @@ def run_build_scenario(scenario, report_root, references=None):
             result["reason"] = ("build validation failed: " + ", ".join(failures)
                                  if failures else
                                  "one or more firmware image audits or scenario postconditions did not PASS")
-        if result["status"] == "PASS":
-            retained = report_root / "outputs" / scenario_id
-            retained.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(collection), str(retained / collection.name))
-            result["output_collection"] = relative(retained / collection.name)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        result["status"] = "FAIL"
+        result["phase"] = "post-build"
         result["reason"] = str(error)
     finally:
         try:
-            subprocess.run([*base, "down", "--volumes", "--remove-orphans"], cwd=ROOT,
-                           capture_output=True, text=True, timeout=120, check=False)
+            if not reuse_from:
+                subprocess.run([*base, "down", "--volumes", "--remove-orphans"], cwd=cwd,
+                               capture_output=True, text=True, timeout=120, check=False)
         except (OSError, subprocess.TimeoutExpired):
             result.setdefault("cleanup_warning", "Compose cleanup did not complete; inspect the unique project volumes")
-        if collection is not None and collection.is_dir():
+        if not reuse_from and collection is not None and collection.is_dir():
             retained = report_root / "outputs" / scenario_id
-            retained.mkdir(parents=True, exist_ok=True)
             target = retained / collection.name
-            if not target.exists():
-                shutil.move(str(collection), str(target))
-                result.setdefault("output_collection", relative(target))
-        cleanup_acceptance_scratch(scratch)
+            try:
+                retain_output_collection(collection, target)
+                result["output_collection"] = relative(target)
+            except OSError as error:
+                result["status"] = "FAIL"
+                result["phase"] = "post-build"
+                result["reason"] = f"could not retain acceptance artifacts: {error}"
+        if not cleanup_acceptance_scratch(scratch):
+            result.setdefault("cleanup_warning", "acceptance scratch remains under tmp/acceptance")
         if log_path.is_file():
             log_text = log_path.read_text(encoding="utf-8", errors="replace")
             result["phase_times_ms"] = [{"phase": match.group(2), "duration_ms": int(match.group(1))}
@@ -1854,6 +2410,82 @@ def acceptance_run_dir(run_id, create=False):
     return path
 
 
+def load_sh_resume_state(run_id):
+    """Load a complete or interrupted SH run and reject malformed evidence safely."""
+    root = acceptance_run_dir(run_id)
+    try:
+        progress = json.loads((root / "progress.json").read_text(encoding="utf-8"))
+        report = json.loads((root / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"cannot load saved SH run {run_id!r}: {error}") from error
+    if not isinstance(progress, dict):
+        raise ValueError("saved SH progress must be a JSON object")
+    if not isinstance(report, dict):
+        raise ValueError("saved SH run report must be a JSON object")
+    if (progress.get("frontend") != "sh" or progress.get("run_id") != run_id or
+            not isinstance(progress.get("preflight"), dict) or
+            not isinstance(progress.get("completed"), dict)):
+        raise ValueError("saved SH progress is not bound to the requested run")
+    if (report.get("schema") != 1 or report.get("type") != "acceptance-run" or
+            report.get("frontend") != "sh" or report.get("run_id") != run_id or
+            report.get("status") not in ("IN_PROGRESS", "PASS", "FAIL", "BLOCKED", "UNVERIFIED")):
+        raise ValueError("saved SH run report is not bound to the requested run")
+    rows = report.get("scenarios")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("saved SH run scenarios must be a JSON array of objects")
+    entries = {}
+    for row in rows:
+        scenario_id = row.get("scenario_id")
+        if not isinstance(scenario_id, str) or scenario_id in entries:
+            raise ValueError("saved SH run has a missing or duplicate scenario ID")
+        entries[scenario_id] = row
+    return root, progress, report, entries
+
+
+def sh_resume_entry_completed(entry):
+    """Only reuse a scenario whose SH build and acceptance audit both passed."""
+    return (isinstance(entry, dict) and entry.get("frontend") == "sh" and
+            entry.get("status") == "PASS" and entry.get("build_exit_code") == 0)
+
+
+def read_sh_resume_snapshot(collection):
+    path = collection / "routerfw-build-snapshot.json"
+    if path.is_symlink():
+        raise ValueError("saved SH build snapshot must be a regular file")
+    snapshot = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(snapshot, dict) or snapshot.get("schema") != 1:
+        raise ValueError("saved SH build snapshot must be a schema 1 JSON object")
+    return snapshot
+
+
+def sh_resume_origin(scenario, run_root, entry):
+    """Keep the original build owner when a checkpoint is resumed again."""
+    if not sh_resume_entry_completed(entry) or not prior_preflight_is_bound(scenario, entry.get("preflight")):
+        return None
+    scenario_id = scenario["id"]
+    log = run_root / f"{scenario_id}-build.log"
+    if log.is_symlink() or not log.is_file() or sha256(log) != entry.get("build_log_sha256"):
+        return None
+    if scenario.get("external_feed_lock") and not locked_feed_log_matches(
+            scenario, log.read_text(encoding="utf-8", errors="replace")):
+        return None
+    origin = entry.get("reuse_from")
+    if origin is not None and (not isinstance(origin, str) or origin == run_root.name):
+        raise ValueError("invalid original SH run in saved checkpoint")
+    owner = acceptance_run_dir(origin) if origin is not None else run_root
+    output_root = owner / "outputs" / scenario_id
+    if output_root.resolve() != owner.resolve() / "outputs" / scenario_id:
+        raise ValueError("saved SH outputs must remain inside their original scenario directory")
+    collections = [path for path in output_root.iterdir()
+                   if path.is_dir() and not path.is_symlink()] if output_root.is_dir() else []
+    if len(collections) != 1:
+        return None
+    saved_collection = entry.get("output_collection")
+    if saved_collection is not None and saved_collection != relative(collections[0]):
+        return None
+    return owner.name
+
+
 def load_reference_report(path, scenario_id):
     path = Path(path)
     resolved = path.resolve()
@@ -1874,6 +2506,14 @@ def load_reference_report(path, scenario_id):
     if (source_run is None or source_run != run_root / "run.json"
             or not source_run.is_file() or source_run.is_symlink()):
         raise ValueError("reference recheck does not point to its saved acceptance run")
+    source_report = json.loads(source_run.read_text(encoding="utf-8"))
+    source_rows = [item for item in source_report.get("scenarios", [])
+                   if isinstance(item, dict) and item.get("scenario_id") == scenario_id
+                   and item.get("status") == "PASS"] if isinstance(source_report, dict) else []
+    if (not isinstance(source_report, dict) or source_report.get("schema") != 1
+            or source_report.get("type") != "acceptance-run" or source_report.get("status") != "PASS"
+            or source_report.get("run_id") != run_root.name or len(source_rows) != 1):
+        raise ValueError("reference recheck is not backed by one successful saved scenario run")
     scenario = next((item for item in load_scenarios()["scenarios"] if item["id"] == scenario_id), None)
     if not scenario:
         raise ValueError(f"unknown reference scenario {scenario_id}")
@@ -1913,19 +2553,61 @@ def load_reference_report(path, scenario_id):
             raise ValueError("reference audit does not contain verified kernel ABI evidence")
         audits.append(audit)
         digests.append(digest)
-    return {"reports": audits, "path": relative(resolved), "image_sha256": digests}
+    return {"reports": audits, "path": relative(resolved), "image_sha256": digests,
+            "frontend": source_report.get("frontend")}
 
 
-def run_acceptance(scenario_id, run_id, reference_report=None):
+def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="compose", resume_from=None):
     started = perf_counter()
     scenarios = load_scenarios()["scenarios"]
     selected = scenarios if scenario_id == "representative" else [
         item for item in scenarios if item["id"] == scenario_id]
     if not selected:
         raise ValueError(f"unknown scenario {scenario_id!r}")
+    if resume_from and (frontend != "sh" or resume_from == run_id):
+        raise ValueError("--resume-from is only supported for a different SH run")
+    reusable_scenarios = {}
+    prior_entries = {}
+    if resume_from:
+        prior_root, _, _, prior_entries = load_sh_resume_state(resume_from)
+        for scenario in selected:
+            scenario_key = scenario["id"]
+            origin = sh_resume_origin(scenario, prior_root, prior_entries.get(scenario_key))
+            if origin is not None:
+                reusable_scenarios[scenario_key] = origin
     root = acceptance_run_dir(run_id, create=True)
-    preflights = {scenario["id"]: preflight(scenario["id"], online=True) for scenario in selected}
+    preflights = {}
+    for scenario in selected:
+        scenario_key = scenario["id"]
+        saved = prior_entries.get(scenario_key, {}).get("preflight") if scenario_key in reusable_scenarios else None
+        if prior_preflight_is_bound(scenario, saved):
+            # A resume re-audits the immutable build inputs already accepted at
+            # build time; mutable remote feeds are not silently re-resolved.
+            preflights[scenario_key] = copy.deepcopy(saved)
+        else:
+            preflights[scenario_key] = preflight(scenario_key, online=True)
     results = []
+    def save_sh_progress(active=None, state="IN_PROGRESS"):
+        if frontend == "sh":
+            write_json(root / "progress.json", {
+                "run_id": run_id, "frontend": frontend, "active_scenario": active,
+                "state": state,
+                "preflight": {key: item["status"] for key, item in preflights.items()},
+                "completed": {item["scenario_id"]: item["status"] for item in results},
+            })
+
+    def save_sh_checkpoint(active=None):
+        if frontend != "sh":
+            return
+        checkpoint = {
+            "schema": 1, "type": "acceptance-run", "run_id": run_id, "frontend": frontend,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "scenarios": copy.deepcopy(results), "reference_evidence": copy.deepcopy(reference_evidence),
+            "duration_ms": round((perf_counter() - started) * 1000), "status": "IN_PROGRESS",
+        }
+        write_json(root / "run.json", checkpoint)
+        write_summary(root / "summary.md", checkpoint)
+        save_sh_progress(active, "IN_PROGRESS")
     # A representative run is all-or-nothing at preflight: never start R01 while
     # later scenarios are known to be missing their immutable inputs.
     blocked_series = scenario_id == "representative" and any(item["status"] != "READY" for item in preflights.values())
@@ -1944,7 +2626,13 @@ def run_acceptance(scenario_id, run_id, reference_report=None):
     if scenario_id != "representative":
         required = set(selected[0].get("requires_scenarios", []))
         blocked_series = not required.issubset(references)
+    if frontend == "sh":
+        # Persist an empty checkpoint before the first build. If the host or
+        # process stops mid-build, resume can still identify this SH run and
+        # will rebuild the active scenario because it has no completed entry.
+        save_sh_checkpoint(selected[0]["id"] if selected else None)
     for scenario in selected:
+        save_sh_progress(scenario["id"])
         check = preflights[scenario["id"]]
         if check["status"] == "READY" and not blocked_series:
             missing_reference = [item["scenario"] for item in scenario.get("postconditions", [])
@@ -1953,18 +2641,25 @@ def run_acceptance(scenario_id, run_id, reference_report=None):
             if missing_reference:
                 result = {"scenario_id": scenario["id"], "status": "BLOCKED", "phase": "dependency",
                           "reason": "requires successful reference scenario(s): " + ", ".join(missing_reference)}
-                blocked_series = True
+                if frontend == "compose":
+                    blocked_series = True
                 results.append(result)
+                save_sh_checkpoint()
                 continue
-            result = run_build_scenario(scenario, root, references)
+            if frontend in {"sh", "bat"}:
+                result = run_build_scenario(scenario, root, references, frontend=frontend,
+                                           reuse_from=reusable_scenarios.get(scenario["id"]))
+            else:
+                result = run_build_scenario(scenario, root, references)
             result["preflight"] = check
             results.append(result)
+            save_sh_checkpoint()
             if result["status"] == "PASS":
                 references[scenario["id"]] = [
                     json.loads((ROOT / image["audit_report"]).read_text(encoding="utf-8"))
                     for image in result.get("images", []) if image.get("audit_report")
                 ]
-            else:
+            elif frontend == "compose":
                 blocked_series = True
         else:
             status = check["status"] if check["status"] != "READY" else "BLOCKED"
@@ -1982,8 +2677,9 @@ def run_acceptance(scenario_id, run_id, reference_report=None):
                 reason = "a preceding acceptance scenario did not PASS; remaining builds were stopped"
             results.append({"scenario_id": scenario["id"], "status": status, "phase": "preflight",
                             "preflight": check, "reason": reason})
+            save_sh_checkpoint()
     statuses = [item["status"] for item in results]
-    report = {"schema": 1, "type": "acceptance-run", "run_id": run_id,
+    report = {"schema": 1, "type": "acceptance-run", "run_id": run_id, "frontend": frontend,
               "generated_at": datetime.now(timezone.utc).isoformat(), "scenarios": results,
               "reference_evidence": reference_evidence,
               "duration_ms": round((perf_counter() - started) * 1000),
@@ -1992,6 +2688,7 @@ def run_acceptance(scenario_id, run_id, reference_report=None):
                        "UNVERIFIED" if "UNVERIFIED" in statuses else "PASS"}
     write_json(root / "run.json", report)
     write_summary(root / "summary.md", report)
+    save_sh_progress(state="COMPLETE")
     return report
 
 
@@ -2093,14 +2790,19 @@ def main(argv=None):
     smoke_parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("smoke-%Y%m%dT%H%M%SZ"))
     run_parser = subparsers.add_parser("run", help="run one preflight-approved acceptance scenario")
     run_parser.add_argument("scenario", help="scenario ID or representative")
+    run_parser.add_argument("--frontend", choices=("compose", "sh", "bat"), default="compose",
+                            help="launch builds through Compose or the selected builder CLI")
     run_parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("run-%Y%m%dT%H%M%SZ"))
     run_parser.add_argument("--output", type=Path)
     run_parser.add_argument("--reference-report", type=Path,
                             help="verified postcondition recheck for a required earlier scenario")
+    run_parser.add_argument("--resume-from",
+                            help="reuse verified SH build outputs from an interrupted representative run")
     report_parser = subparsers.add_parser("report", help="summarize a stored acceptance run")
     report_parser.add_argument("run_id")
     matrix_parser = subparsers.add_parser("matrix-report", help="finalize saved representative evidence without building")
-    matrix_parser.add_argument("--output", type=Path, default=Path("artifacts/acceptance/final-matrix.json"))
+    matrix_parser.add_argument("--frontend", choices=("compose", "sh", "bat"), default="compose")
+    matrix_parser.add_argument("--output", type=Path)
     if argv is None and len(sys.argv) == 1 and sys.stdin.isatty():
         try:
             argv = interactive_args()
@@ -2121,8 +2823,10 @@ def main(argv=None):
                               "audit_reports": result["audit_report_count"]}, indent=2))
             return 0
         if args.command == "matrix-report":
-            result = finalize_matrix()
-            path = write_json(args.output, result)
+            result = finalize_matrix(args.frontend)
+            default_report = ("final-matrix.json" if args.frontend == "compose"
+                              else f"final-matrix-{args.frontend}.json")
+            path = write_json(args.output or ROOT / "artifacts" / "acceptance" / default_report, result)
             summary = ["# Representative acceptance matrix", "",
                        f"Verdict: **{result['acceptance_verdict']}**", "",
                        f"Modern matrix: **{result['modern_supported_matrix']['status']}** "
@@ -2159,7 +2863,8 @@ def main(argv=None):
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result.get("status") == "PASS" else 1
         if args.command == "run":
-            result = run_acceptance(args.scenario, args.run_id, args.reference_report)
+            result = run_acceptance(args.scenario, args.run_id, args.reference_report,
+                                    frontend=args.frontend, resume_from=args.resume_from)
             print(json.dumps(result, indent=2, sort_keys=True))
             return 0 if result["status"] == "PASS" else 1
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

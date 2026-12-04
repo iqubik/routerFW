@@ -193,10 +193,16 @@ def interactive():
     return collection, image, profile, checks
 
 
-def ensure_docker_image():
+def docker_path(path, docker_cli):
+    if docker_cli == "docker.exe" and sys.platform == "linux":
+        return subprocess.check_output(["wslpath", "-w", str(path)], text=True).rstrip("\r\n")
+    return str(path)
+
+
+def ensure_docker_image(docker_cli="docker"):
     print(paint("[DOCKER]", "blue") + " Проверяю/обновляю локальный образ инструментов аудита...")
-    command = ["docker", "build", "--quiet", "--tag", IMAGE_TAG,
-               "--file", str(AUDIT_DIR / "Dockerfile"), str(AUDIT_DIR)]
+    command = [docker_cli, "build", "--quiet", "--tag", IMAGE_TAG,
+               "--file", docker_path(AUDIT_DIR / "Dockerfile", docker_cli), docker_path(AUDIT_DIR, docker_cli)]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace")
     if result.returncode:
         raise subprocess.CalledProcessError(result.returncode, command, result.stdout, result.stderr)
@@ -204,7 +210,7 @@ def ensure_docker_image():
 
 
 def run(collection, image, profile_id=None, checks=CHECKS, report_dir=None, strict_profile=False,
-        repo_root=None, package_manifest=None):
+        repo_root=None, package_manifest=None, *, docker_cli="docker"):
     collection, image = Path(collection).resolve(), Path(image).resolve()
     if image.parent != collection or not image.is_file():
         raise ValueError("Выбранный образ должен быть обычным файлом внутри коллекции")
@@ -223,7 +229,7 @@ def run(collection, image, profile_id=None, checks=CHECKS, report_dir=None, stri
     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{profile_id}-{image.stem}-{stamp}")
     container_name = f"routerfw-audit-{os.getpid()}-{stamp}"
     report_name, tree_name = f"{stem}.json", f"{stem}.rootfs-tree.json"
-    ensure_docker_image()
+    ensure_docker_image(docker_cli)
     mounts = [
         (ROOT / "scripts" / "validate_build.py", "/repo/scripts/validate_build.py"),
         (audit_root / "profiles", "/repo/profiles"),
@@ -242,16 +248,16 @@ def run(collection, image, profile_id=None, checks=CHECKS, report_dir=None, stri
     for source, _ in mounts:
         if not source.resolve().is_relative_to(ROOT.resolve()):
             raise ValueError(f"Audit input escapes repository: {source}")
-    command = ["docker", "run", "--rm", "--name", container_name, "--read-only", "--network", "none",
+    command = [docker_cli, "run", "--rm", "--name", container_name, "--read-only", "--network", "none",
                "--memory=4g", "--memory-swap=4g", "--cpus=2", "--pids-limit=128",
                "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
                "--cap-add", "DAC_OVERRIDE", "--cap-add", "MKNOD", "--tmpfs",
                "/work:rw,nosuid,nodev,size=2g,mode=1777",
                "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m,mode=1777",
                *[value for source, target in mounts
-                 for value in ("--mount", f"type=bind,source={source.resolve()},target={target},readonly")],
-               "--mount", f"type=bind,source={collection},target=/input,readonly",
-               "--mount", f"type=bind,source={report_dir.resolve()},target=/reports",
+                 for value in ("--mount", f"type=bind,source={docker_path(source.resolve(), docker_cli)},target={target},readonly")],
+               "--mount", f"type=bind,source={docker_path(collection, docker_cli)},target=/input,readonly",
+               "--mount", f"type=bind,source={docker_path(report_dir.resolve(), docker_cli)},target=/reports",
                IMAGE_TAG, "--image", f"/input/{image.name}", "--artifact-dir", "/input",
                "--repo", "/repo", "--profile-id", profile_id,
                "--checks", *checks, "--report", f"/reports/{report_name}",
@@ -271,7 +277,7 @@ def run(collection, image, profile_id=None, checks=CHECKS, report_dir=None, stri
     try:
         result = subprocess.run(command, text=True, errors="replace", timeout=900)
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "--force", container_name],
+        subprocess.run([docker_cli, "rm", "--force", container_name],
                        capture_output=True, text=True, errors="replace")
         raise
     report_path = report_dir.resolve() / report_name

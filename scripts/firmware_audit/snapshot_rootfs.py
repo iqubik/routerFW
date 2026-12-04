@@ -2,7 +2,6 @@
 # file: scripts/firmware_audit/snapshot_rootfs.py
 """Create a deterministic file, mode, size, digest and symlink inventory of rootfs."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,10 @@ import sys
 sys.dont_write_bytecode = True
 
 from common import sha256
+if __package__:
+    from .rootfs_inventory import inventory_sha256
+else:
+    from rootfs_inventory import inventory_sha256
 
 
 def snapshot(root, destination):
@@ -32,8 +35,7 @@ def snapshot(root, destination):
         entries.append(item)
     if not entries:
         raise ValueError("Cannot create a rootfs snapshot from an empty directory")
-    tree = hashlib.sha256("".join(json.dumps(item, sort_keys=True, separators=(",", ":")) + "\n"
-                                            for item in entries).encode()).hexdigest()
+    tree = inventory_sha256(entries)
     result = {"schema": 1, "rootfs_tree_sha256": tree, "entry_count": len(entries), "entries": entries}
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")

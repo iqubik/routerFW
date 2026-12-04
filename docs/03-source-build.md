@@ -137,6 +137,8 @@ set ROUTERFW_SRC_PROFILE=1
 
 Для сборки с последующим аудитом запустите `scripts/build_and_audit.py ib <profile>` или `scripts/build_and_audit.py src <profile>` через Python с `-B`. Укажите имя `.conf` без расширения. Аудит берёт коллекцию с идентификатором своего запуска. У профиля общие контейнер и кэши, поэтому запускайте по одной сборке на профиль. Если автоматический выбор образа неоднозначен, передайте `--image <filename>`.
 
+В WSL команда использует доступный Docker CLI. Если нативный Docker недоступен, она может использовать Docker Desktop через `docker.exe` и передаёт пути монтирования в формате Windows.
+
 Для аудита нужен запущенный Docker. Команда проверяет его до сборки. В меню образ можно выбрать после публикации коллекции, а в CLI при нескольких кандидатах нужно указать `--image`.
 
 В Windows запустите `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat` или `scripts\acceptance.bat` без аргументов для меню. Добавьте `--help` для справки CLI. Для TestGate и упаковщика меню открывается через `testgate.bat --menu` и `package_source_zip.bat --menu`.
@@ -156,4 +158,4 @@ set ROUTERFW_SRC_PROFILE=1
 
 **Итог:** Вы освоили процесс Source Builder с полноценным `make defconfig` и компиляцией из исходников. Он позволяет проверить разрешение зависимостей самим OpenWrt build system, но не гарантирует совместимость всех сторонних пакетов и изменений. Это более полный процесс, чем простое редактирование `SRC_EXTRA_CONFIG`.
 В следующем продвинутом уроке мы покажем как встраивать свои файлы в SourceBuild и как работать с файлами и VerMagic сборки.
-# checksum:MD5=370d15b45b396139f6d5d0a5766fb6a7
+# checksum:MD5=4b4bc454e26c54e7da591ae1dd3806f5

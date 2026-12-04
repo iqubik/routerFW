@@ -2322,6 +2322,11 @@ START "%WINDOW_TITLE%" cmd /v:on /c call "%~f0" --child-build-window
 exit /b 0
 
 :BUILD_ROUTINE_INLINE
+if defined ROUTERFW_ACCEPTANCE_PROJECT (
+    powershell -NoProfile -Command "if ($env:ROUTERFW_ACCEPTANCE_PROJECT -cnotmatch '^routerfw-accept-[0-9a-f]{12}-r[0-9]{2}$') { exit 2 }"
+    if errorlevel 1 exit /b 2
+    set "PROJ_NAME=!ROUTERFW_ACCEPTANCE_PROJECT!"
+)
 set "SELECTED_CONF=%CONF_FILE%"
 set "HOST_FILES_DIR=./custom_files/%PROFILE_ID%"
 set "HOST_PKGS_DIR=%HOST_PKGS_DIR%"
@@ -2329,7 +2334,11 @@ set "HOST_PATCHES_DIR=%HOST_PATCHES_DIR%"
 set "HOST_OUTPUT_DIR=%REL_OUT_PATH%"
 set "COMPOSE_BASE_FILE=%COMPOSE_ARG%"
 call :RUN_COMPOSE -p %PROJ_NAME% down --remove-orphans >nul 2>&1
-call :RUN_COMPOSE -p %PROJ_NAME% up --build --force-recreate --remove-orphans %SERVICE_NAME%
+if defined ROUTERFW_ACCEPTANCE_PROJECT (
+    call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
+) else (
+    call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans !SERVICE_NAME!
+)
 set "BUILD_STATUS=%errorlevel%"
 exit /b %BUILD_STATUS%
 
@@ -2500,4 +2509,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=537434b82f818bd4006d4f23f7908b7c
+:: checksum:MD5=bb55275baa05704775047192c09e5217

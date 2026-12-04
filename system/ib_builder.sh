@@ -192,7 +192,23 @@ if [[ "$IMAGEBUILDER_URL" =~ ^https?:// ]]; then
         log "SDK not found. Preparing fresh download..."
         [ -f "$TEMP_CACHE_FILE" ] && { log "Removing stale .tmp file..."; rm -f "$TEMP_CACHE_FILE"; }
         log "Downloading $ARCHIVE_NAME..."
-        wget --progress=dot:giga --tries=5 --timeout=20 --retry-connrefused -O "$TEMP_CACHE_FILE" "$IMAGEBUILDER_URL"
+        if ! wget --progress=dot:giga --tries=5 --timeout=20 --retry-connrefused \
+            -O "$TEMP_CACHE_FILE" "$IMAGEBUILDER_URL"; then
+            rm -f -- "$TEMP_CACHE_FILE"
+            case "$CLEAN_URL" in
+                https://downloads.openwrt.org/releases/*|http://downloads.openwrt.org/releases/*)
+                    ARCHIVE_URL="${CLEAN_URL#http://downloads.openwrt.org}"
+                    ARCHIVE_URL="${ARCHIVE_URL#https://downloads.openwrt.org}"
+                    ARCHIVE_URL="https://archive.openwrt.org${ARCHIVE_URL}"
+                    log "Official SDK endpoint failed; retrying the same release path on archive.openwrt.org."
+                    wget --progress=dot:giga --tries=3 --timeout=30 --retry-connrefused \
+                        -O "$TEMP_CACHE_FILE" "$ARCHIVE_URL" || error "SDK download failed from primary and official archive sources."
+                    ;;
+                *)
+                    error "SDK download failed from the configured source."
+                    ;;
+            esac
+        fi
         mv "$TEMP_CACHE_FILE" "$CACHE_FILE"
     else
         log "Using cached $ARCHIVE_NAME"
@@ -445,6 +461,43 @@ if [ -n "$CUSTOM_KEYS" ]; then
     done
 fi
 
+LOCKED_APK_ROOT=/routerfw-locked-apk-feed
+LOCKED_APK_EVIDENCE=()
+LOCKED_APK_SPECS=()
+LOCKED_APK_INDEXES=()
+if [ -d "$LOCKED_APK_ROOT" ]; then
+    if [ "$VERIFY_APK_SIGNATURES" != "1" ] || [ ! -f repositories ] || [ ! -x staging_dir/host/bin/apk ]; then
+        error "Locked external inputs require signed APK Image Builder."
+    fi
+    while IFS= read -r entry; do
+        if [[ ! "$entry" =~ ^([0-9a-f]{64})[[:space:]][[:space:]](repo-[0-9]+/(packages\.adb|[A-Za-z0-9][A-Za-z0-9._+-]*\.apk))$ ]]; then
+            error "Invalid locked APK input manifest."
+        fi
+        digest="${BASH_REMATCH[1]}"
+        relative_input="${BASH_REMATCH[2]}"
+        input="$LOCKED_APK_ROOT/$relative_input"
+        actual=$(sha256sum -- "$input") || error "Missing locked APK input: $relative_input"
+        [ "${actual%% *}" = "$digest" ] || error "Locked APK input SHA256 mismatch: $relative_input"
+        LOCKED_APK_EVIDENCE+=("$entry")
+        if [[ "$input" == */packages.adb ]]; then
+            staging_dir/host/bin/apk --keys-dir "$(realpath keys)" verify "$input" ||
+                error "Locked external APK index failed signature verification."
+            printf '%s\n' "$input" >> repositories
+            LOCKED_APK_INDEXES+=("$input")
+        fi
+    done < "$LOCKED_APK_ROOT/SHA256SUMS"
+    mapfile -t LOCKED_APK_SPECS < "$LOCKED_APK_ROOT/PACKAGES"
+    if [ "${#LOCKED_APK_SPECS[@]}" -eq 0 ] || [ "${#LOCKED_APK_INDEXES[@]}" -eq 0 ]; then
+        error "No locked external APKs or indexes were supplied."
+    fi
+    for spec in "${LOCKED_APK_SPECS[@]}"; do
+        [[ "$spec" =~ ^[A-Za-z0-9][A-Za-z0-9+_.-]*=[A-Za-z0-9][A-Za-z0-9+_.~:-]*$ ]] ||
+            error "Invalid locked APK name/version."
+    done
+    # The signed index above is the only external feed in this build.
+    CUSTOM_REPOS=
+fi
+
 if [ -n "$CUSTOM_REPOS" ]; then
     log "Adding custom repositories..."
     if [ -f "repositories.conf" ]; then
@@ -564,20 +617,102 @@ MAKE_ARGS=(
 [ -n "$DISABLED_SERVICES" ] && MAKE_ARGS+=("DISABLED_SERVICES=$DISABLED_SERVICES")
 
 SUCCESS=0
-set -o pipefail # Гарантирует, что ошибка от make не "проглотится" командой sed
+MAKE_LOG=$(mktemp /tmp/routerfw-make-image.XXXXXX) || error "Cannot create temporary make log."
+set -o pipefail # Keep make's status while tee preserves live output and the failure log.
 for i in {1..2}; do
     log "Attempt $i of 2..."
-    if make image "${MAKE_ARGS[@]}" 2>&1 | sed -u "s|WARNING: opening .*/packages\.adb: No such file or directory|$(printf '%b' "$GREEN")[INFO]$(printf '%b' "$NC") Generating local packages.adb index...|"; then
+    : > "$MAKE_LOG"
+    set +e
+    make image "${MAKE_ARGS[@]}" 2>&1 | tee "$MAKE_LOG" | sed -u "s|WARNING: opening .*/packages\.adb: No such file or directory|$(printf '%b' "$GREEN")[INFO]$(printf '%b' "$NC") Generating local packages.adb index...|"
+    MAKE_STATUS=${PIPESTATUS[0]}
+    set -e
+    if [ "$MAKE_STATUS" -eq 0 ]; then
         SUCCESS=1
         break
     else 
+        warn "make image exited with status $MAKE_STATUS."
         warn "Build failed! Retrying in 5s..."
+        # Some official release package indexes remain available on the
+        # OpenWrt archive when downloads.openwrt.org is temporarily unhealthy.
+        # Retry only this known package-index transport failure, and only for
+        # official OpenWrt repositories; custom repositories stay untouched.
+        if [ "$i" -eq 1 ] && [ -f repositories.conf ] \
+            && grep -Eq '(Failed to download the package list from |opkg_download: Failed to download )https?://downloads\.openwrt\.org/' "$MAKE_LOG" \
+            && grep -Eq '^[[:space:]]*src/gz[[:space:]]+[^[:space:]]+[[:space:]]+https?://downloads\.openwrt\.org/' repositories.conf; then
+            awk '
+                FNR == NR {
+                    if (match($0, /https?:\/\/downloads\.openwrt\.org\/[^[:space:],]+/)) {
+                        url = substr($0, RSTART, RLENGTH)
+                        sub(/[.,;]+$/, "", url)
+                        failed[url] = 1
+                    }
+                    next
+                }
+                $1 == "src/gz" &&
+                $3 ~ /^https?:\/\/downloads\.openwrt\.org\/releases\/[0-9]+\.[0-9]+\.[0-9]+\/(targets|packages)\// {
+                    url = $3
+                    sub(/\/$/, "", url)
+                    if (failed[url "/Packages.gz"] || failed[url "/Packages"]) {
+                        match($0, /^[[:space:]]*src\/gz[[:space:]]+[^[:space:]]+[[:space:]]+/)
+                        prefix = substr($0, 1, RLENGTH)
+                        rest = substr($0, RLENGTH + 1)
+                        sub(/^https?:\/\/downloads\.openwrt\.org\//, "https://archive.openwrt.org/", rest)
+                        $0 = prefix rest
+                    }
+                }
+                { print }
+            ' "$MAKE_LOG" repositories.conf > repositories.conf.routerfw-retry
+            if ! cmp -s repositories.conf repositories.conf.routerfw-retry; then
+                mv -- repositories.conf.routerfw-retry repositories.conf
+                log "Retrying failed official OpenWrt package feeds through archive.openwrt.org."
+            else
+                rm -f -- repositories.conf.routerfw-retry
+            fi
+        fi
         sleep 5
     fi
 done
 set +o pipefail
+rm -f -- "$MAKE_LOG"
 
-[ $SUCCESS -eq 0 ] && error "Build failed after 2 attempts."
+if [ "$SUCCESS" -eq 0 ]; then
+    printf '%b[FATAL] Build failed after 2 attempts.%b\n' "$RED" "$NC" >&2
+    exit 1
+fi
+if [ "${#LOCKED_APK_EVIDENCE[@]}" -gt 0 ]; then
+    mapfile -t locked_databases < <(find build_dir -type f -path '*/lib/apk/db/installed' ! -path '*/root.orig-*/*')
+    [ "${#locked_databases[@]}" -eq 1 ] || error "Expected one Image Builder APK rootfs database."
+    python3 -c '
+import base64, re, subprocess, sys
+from pathlib import Path
+
+root, database, *indexes = sys.argv[1:]
+specs = set((Path(root) / "PACKAGES").read_text(encoding="ascii").splitlines())
+expected = {}
+for index in indexes:
+    listing = subprocess.check_output(["staging_dir/host/bin/apk", "adbdump", index], text=True)
+    for name, version, digest in re.findall(
+            r"(?m)^  - name: (\S+)\n    version: (\S+)\n    hashes: ([0-9a-f]{64})$", listing):
+        spec = f"{name}={version}"
+        if spec in specs:
+            if spec in expected:
+                sys.exit(f"Ambiguous package in signed indexes: {spec}")
+            # APK stores the first 20 digest bytes in its text installed database.
+            expected[spec] = "Q1" + base64.b64encode(bytes.fromhex(digest)[:20]).decode("ascii")
+installed = {}
+for record in Path(database).read_text(encoding="utf-8").split("\n\n"):
+    fields = dict(line.split(":", 1) for line in record.splitlines() if len(line) > 2 and line[1] == ":")
+    spec = "{}={}".format(fields.get("P"), fields.get("V"))
+    if spec in specs:
+        if spec in installed:
+            sys.exit(f"Ambiguous package in installed database: {spec}")
+        installed[spec] = fields.get("C")
+if set(expected) != specs or installed != expected:
+    sys.exit("Installed APK identities differ from the signed locked index.")
+' "$LOCKED_APK_ROOT" "${locked_databases[0]}" "${LOCKED_APK_INDEXES[@]}" ||
+        error "Locked APK installation identity does not match."
+    printf '[LOCKED APK INPUT] %s\n' "${LOCKED_APK_EVIDENCE[@]}"
+fi
 ib_phase_finish
 
 # --- 7. СОХРАНЕНИЕ РЕЗУЛЬТАТОВ ---
@@ -629,4 +764,4 @@ echo -e "\n============================================================"
 echo -e "=== Build completed in ${ELAPSED}s."
 echo -e "=== Artifacts: firmware_output/$REL_PATH/$TIMESTAMP"
 echo -e "============================================================\n"
-# checksum:MD5=b5d359ac62d9f0e840ed691a90108003
+# checksum:MD5=39f7970f33dd563059e5501ed5df43e3

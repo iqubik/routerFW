@@ -235,7 +235,8 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               ├─ [8] Добавление кастомных репозиториев (CUSTOM_REPOS → repositories.conf)
   │               ├─ [9] Подготовка оверлея (/tmp/clean_overlay, удаление hooks.sh/README.md)
   │               │        + общая политика прав system/overlay_permissions.sh (см. урок 9)
-  │               ├─[10] make image  (2 попытки, повтор при ошибке)
+  │               ├─[10] make image  (2 попытки; при ошибке загрузки официальных индексов
+  │               │        первый повтор переключает только OpenWrt feeds на archive.openwrt.org)
   │               └─[11] Копирование артефактов → firmware_output/imagebuilder/<профиль>/<метка времени>/
   │
   └─ Runtime-aware исправление прав вывода до UID хост-пользователя
@@ -411,4 +412,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. Полная карта процессов (Mermaid)
 
 См. [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md): **§1** Старт · **§2** Главное меню (все команды) · **§3** Сборка + пост-действия · **§4** Cleanup Wizard · **§5** Поток Menuconfig + легенда. EN-диаграммы: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md).
-# checksum:MD5=003819d89b808f9ca33c5d57c7c4ed2b
+# checksum:MD5=24b8c11e8d32b2fdc37b4b5042a72e1f

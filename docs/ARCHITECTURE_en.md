@@ -236,7 +236,8 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               ├─ [7] Download signing keys (CUSTOM_KEYS)
   │               ├─ [8] Add custom repos (CUSTOM_REPOS → repositories.conf)
   │               ├─ [9] Prepare overlay (/tmp/clean_overlay, strip hooks.sh/README.md)
-  │               ├─[10] make image  (2 attempts, retry on failure)
+  │               ├─[10] make image  (2 attempts; on official package-index download failure,
+  │               │        the first retry redirects only OpenWrt feeds to archive.openwrt.org)
   │               └─[11] Copy artifacts → firmware_output/imagebuilder/<profile>/<timestamp>/
   │
   └─ Runtime-aware output permission fix to host user UID
@@ -412,4 +413,4 @@ Packer and unpacker are covered by CI on Linux and Windows: deterministic regene
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=68bc7f5cf2697dc29f4939bcc49f1dc4
+# checksum:MD5=43e782ee97aa4967356761419ea4c08c

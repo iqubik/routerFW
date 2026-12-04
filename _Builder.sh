@@ -243,6 +243,7 @@ write_compose_env_file() {
         printf 'HOST_PKGS_DIR=%s\n' "${HOST_PKGS_DIR:-}"
         printf 'HOST_PATCHES_DIR=%s\n' "${HOST_PATCHES_DIR:-}"
         printf 'HOST_FILES_DIR=%s\n' "${HOST_FILES_DIR:-}"
+        printf 'ROUTERFW_BUILD_RUN_ID=%s\n' "${ROUTERFW_BUILD_RUN_ID:-}"
         printf 'ROUTERFW_BIND_RW_SUFFIX=%s\n' "${ROUTERFW_BIND_RW_SUFFIX:-}"
         printf 'ROUTERFW_BIND_RO_SUFFIX=%s\n' "${ROUTERFW_BIND_RO_SUFFIX:-}"
         printf 'ROUTERFW_BIND_PROFILES_SUFFIX=%s\n' "${ROUTERFW_BIND_PROFILES_SUFFIX:-}"
@@ -836,6 +837,11 @@ build_routine() {
     fi
 
     # === FIX 2: Безопасное создание папок ===
+    if [ -n "${ROUTERFW_ACCEPTANCE_PROJECT:-}" ]; then
+        [[ "$ROUTERFW_ACCEPTANCE_PROJECT" =~ ^routerfw-accept-[0-9a-f]{12}-r[0-9]{2}$ ]] || return 2
+        proj_name="$ROUTERFW_ACCEPTANCE_PROJECT"
+        echo -e "${C_GRY}[ACCEPTANCE] Compose project: ${proj_name}${C_RST}"
+    fi
     check_dir "$HOST_OUTPUT_DIR"
 
     echo -e "${C_LBL}[BUILD]${C_RST} ${L_BUILD_TARGET} ${C_VAL}$p_id${C_RST}"
@@ -2452,4 +2458,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=0e1bb5a384fa035527346e99df6e7fe5
+# checksum:MD5=22eaa54c82b3e3448f233bb4ba915881

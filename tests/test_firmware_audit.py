@@ -16,6 +16,7 @@ from unittest import mock
 import zlib
 
 import temp_support
+from bash_runner import bash_environment, bash_executable
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "firmware_audit"))
@@ -50,7 +51,7 @@ class FirmwareAuditTests(unittest.TestCase):
             return mock.Mock(returncode=0)
 
         with mock.patch.object(audit_firmware, "ROOT", self.root), \
-                mock.patch.object(build_and_audit, "require_docker"), \
+                mock.patch.object(build_and_audit, "require_docker", return_value="docker"), \
                 mock.patch.object(build_and_audit.subprocess, "run", side_effect=build) as launcher, \
                 mock.patch.object(audit_firmware, "run", return_value=1) as audit:
             with self.assertRaisesRegex(ValueError, "did not publish"):
@@ -59,12 +60,14 @@ class FirmwareAuditTests(unittest.TestCase):
             launcher.side_effect = publish
             self.assertEqual(build_and_audit.build_and_audit("ib", "my-router", None), 1)
             collection = output / ("run-" + launcher.call_args.kwargs["env"]["ROUTERFW_BUILD_RUN_ID"])
-            audit.assert_called_once_with(collection, collection / "router-sysupgrade.bin", "my-router")
+            audit.assert_called_once_with(collection, collection / "router-sysupgrade.bin", "my-router",
+                                          docker_cli="docker")
 
     def test_build_audit_checks_docker_before_launching_builder(self):
         (self.root / "profiles").mkdir()
         (self.root / "profiles/my-router.conf").touch()
-        with mock.patch.object(audit_firmware, "ROOT", self.root), \
+        with mock.patch.dict(build_and_audit.os.environ, {"WSL_DISTRO_NAME": ""}), \
+                mock.patch.object(audit_firmware, "ROOT", self.root), \
                 mock.patch.object(build_and_audit.subprocess, "run", side_effect=FileNotFoundError) as launch:
             with self.assertRaisesRegex(ValueError, "Docker is required"):
                 build_and_audit.build_and_audit("ib", "my-router", None)
@@ -76,6 +79,35 @@ class FirmwareAuditTests(unittest.TestCase):
         image.touch()
         (self.root / "rockchip-sysupgrade.manifest").touch()
         self.assertEqual(audit_firmware.image_candidates(self.root), [image])
+
+    def test_build_audit_falls_back_to_windows_docker_in_wsl(self):
+        with mock.patch.dict(build_and_audit.os.environ, {"WSL_DISTRO_NAME": "Debian"}), \
+                mock.patch.object(build_and_audit.subprocess, "run",
+                                  side_effect=[mock.Mock(stdout="", stderr="no daemon"),
+                                               mock.Mock(stdout="29.10.1")]) as launch:
+            self.assertEqual(build_and_audit.require_docker(), "docker.exe")
+            self.assertEqual([call.args[0][0] for call in launch.call_args_list], ["docker", "docker.exe"])
+
+    def test_windows_docker_mounts_use_windows_paths_in_wsl(self):
+        source = Path("/mnt/c/build inputs")
+        with mock.patch.object(audit_firmware.sys, "platform", "linux"), \
+                mock.patch.object(audit_firmware.subprocess, "check_output",
+                                  return_value="C:\\build inputs\r\n") as translate:
+            self.assertEqual(audit_firmware.docker_path(source, "docker.exe"), "C:\\build inputs")
+            translate.assert_called_once_with(["wslpath", "-w", str(source)], text=True)
+            self.assertEqual(audit_firmware.docker_path(source, "docker"), str(source))
+
+    def test_windows_compose_bridge_passes_audit_run_id(self):
+        source = (ROOT / "_Builder.sh").read_text(encoding="utf-8")
+        function = source.split("\nwrite_compose_env_file() {\n", 1)[1].split("\n}\n", 1)[0]
+        run_id = "1" * 32
+        command = "write_compose_env_file() {\n" + function + "\n}\n"
+        command += 'ROUTERFW_BUILD_RUN_ID="$1" write_compose_env_file compose.env && cat compose.env'
+        result = build_and_audit.subprocess.run(
+            [bash_executable(), "-c", command, "test", run_id],
+            cwd=self.root, env=bash_environment(), capture_output=True, text=True, check=True,
+        )
+        self.assertIn(f"ROUTERFW_BUILD_RUN_ID={run_id}", result.stdout.splitlines())
 
     def test_non_interactive_audit_requires_an_unambiguous_image(self):
         for name in ("first-squashfs-sysupgrade.bin", "second-squashfs-sysupgrade.bin"):

@@ -16,13 +16,19 @@ import audit_firmware
 
 
 def require_docker():
-    try:
-        subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                       text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError) as error:
-        detail = getattr(error, "stderr", None) or str(error)
-        raise ValueError(f"Docker is required for firmware audit: {detail.strip()}") from error
+    candidates = ("docker", "docker.exe") if os.environ.get("WSL_DISTRO_NAME") else ("docker",)
+    failures = []
+    for candidate in candidates:
+        try:
+            result = subprocess.run([candidate, "info", "--format", "{{.ServerVersion}}"],
+                                    check=True, capture_output=True, text=True, timeout=15)
+            if result.stdout.strip() not in {"", "<no value>"}:
+                return candidate
+            failures.append(f"{candidate}: {result.stderr.strip() or 'server version unavailable'}")
+        except (OSError, subprocess.SubprocessError) as error:
+            detail = getattr(error, "stderr", None) or str(error)
+            failures.append(f"{candidate}: {detail.strip()}")
+    raise ValueError("Docker is required for firmware audit: " + "\n".join(failures))
 
 
 def build_and_audit(mode, profile, image, *, interactive=False):
@@ -31,7 +37,7 @@ def build_and_audit(mode, profile, image, *, interactive=False):
         raise ValueError("Provide the profile filename stem")
     if not (root / "profiles" / f"{profile}.conf").is_file():
         raise ValueError(f"Unknown profile: {profile}")
-    require_docker()
+    docker_cli = require_docker()
     output = root / "firmware_output" / {"ib": "imagebuilder", "src": "sourcebuilder"}[mode] / profile
     run_id = uuid4().hex
     collection = output / f"run-{run_id}"
@@ -55,7 +61,7 @@ def build_and_audit(mode, profile, image, *, interactive=False):
         else:
             names = ", ".join(path.name for path in candidates) or "none"
             raise ValueError(f"Specify --image for collection {collection}. Candidates: {names}")
-    return audit_firmware.run(collection, selected, profile)
+    return audit_firmware.run(collection, selected, profile, docker_cli=docker_cli)
 
 
 def main():
