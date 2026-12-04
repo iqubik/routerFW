@@ -1411,8 +1411,11 @@ def frontend_launch_command(frontend, command, project):
     # Windows-to-WSL environment forwarding varies by launcher. Set this in the
     # shell that executes _Builder.sh so it cannot silently use a shared default
     # Compose project when WSLENV is absent or filtered.
-    invocation = " ".join(shlex.quote(part) for part in command)
-    return ["bash", "-c", f"export ROUTERFW_ACCEPTANCE_PROJECT={shlex.quote(project)}; exec {invocation}"]
+    # Keep the caller's Bash selection. The nested invocation uses the Bash
+    # that actually started, so neither a WSL alias nor PATH can switch shells.
+    arguments = " ".join(shlex.quote(part) for part in command[1:])
+    return [command[0], "-c",
+            f'export ROUTERFW_ACCEPTANCE_PROJECT={shlex.quote(project)}; exec "$BASH" {arguments}']
 
 
 def _matrix_reference_audits(scenario, run_report):

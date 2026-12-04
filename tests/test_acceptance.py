@@ -24,13 +24,16 @@ from firmware_audit.rootfs_inventory import inventory_sha256
 class AcceptanceTests(unittest.TestCase):
     def test_sh_acceptance_project_is_set_inside_the_launched_shell(self):
         project = "routerfw-accept-123456789abc-r04"
+        bash = bash_executable()
         command = acceptance.frontend_launch_command(
-            "sh", ["bash", "-c", "printenv ROUTERFW_ACCEPTANCE_PROJECT"], project)
-        env = dict(os.environ)
+            "sh", [bash, "-c", 'printf "%s\\n" "$ROUTERFW_ACCEPTANCE_PROJECT" "$1"', "_", "quote ' and space"],
+            project)
+        self.assertEqual(command[0], bash)
+        env = bash_environment()
         env.pop("ROUTERFW_ACCEPTANCE_PROJECT", None)
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), project)
+        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertEqual(result.stdout.splitlines(), [project, "quote ' and space"])
 
     def test_compose_runtime_rejects_empty_docker_server_version_in_wsl(self):
         success = subprocess.CompletedProcess([], 0, stdout="29.10.1\n", stderr="")

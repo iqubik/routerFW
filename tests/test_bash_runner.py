@@ -15,8 +15,10 @@ import bash_runner
 
 
 class BashSelection(unittest.TestCase):
-    def tearDown(self):
+    def setUp(self):
+        # A previous test module may have already selected the host Bash.
         bash_runner.bash_executable.cache_clear()
+        self.addCleanup(bash_runner.bash_executable.cache_clear)
 
     def test_posix_prefers_native_shell(self):
         if os.name != "nt":
