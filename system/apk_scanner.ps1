@@ -7,10 +7,12 @@ param (
     [Parameter(Mandatory = $false)]
     [string]$TargetArch = "",
     [Parameter(Mandatory = $false)]
-    [string]$Lang = ""
+    [string]$Lang = "",
+    [switch]$CheckOnly
 )
 
 $ScriptVersion = "1.0"
+if ($CheckOnly -and $TargetArch -eq "unknown") { $TargetArch = "" }
 
 function Test-ContainerRuntime {
     param([Parameter(Mandatory=$true)][string]$Command)
@@ -25,6 +27,14 @@ function Test-ContainerRuntime {
 
 function Resolve-ContainerRuntime {
     $requested = if ($env:ROUTERFW_CONTAINER_RUNTIME) { $env:ROUTERFW_CONTAINER_RUNTIME } else { "auto" }
+
+    if ($CheckOnly) {
+        # The builder has already selected the runtime. Never probe a different backend.
+        if ($requested -eq "auto") { return $null }
+        $runtime = Get-Command -Name $requested -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($runtime) { return $runtime.Path }
+        return $null
+    }
 
     switch -Regex ($requested.ToLowerInvariant()) {
         "^(|auto)$" { $candidates = @("docker", "podman", "docker.exe", "podman.exe"); break }
@@ -90,12 +100,20 @@ Write-Host "$apkDir" -ForegroundColor Gray
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # --- ПРОВЕРКА ---
-if (-not (Test-Path $apkDir)) {
+if (-not (Test-Path -LiteralPath $apkDir -PathType Container)) {
     Write-Host "[!] $(Get-HelperText Scan_MissingPath @($apkDir))" -ForegroundColor Yellow
     exit 0
 }
 
-$apkFiles = Get-ChildItem -Path $apkDir -File | Where-Object { $_.Extension -eq ".apk" }
+try {
+    $apkFiles = @(Get-ChildItem -LiteralPath $apkDir -File -ErrorAction Stop | Where-Object { $_.Extension -eq ".apk" })
+} catch {
+    if ($CheckOnly) {
+        Write-Host "[ERR] $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
+    throw
+}
 if ($apkFiles.Count -eq 0) {
     Write-Host "[+] $T_NO_FILES" -ForegroundColor Green
     exit 0
@@ -124,7 +142,13 @@ foreach ($apk in $apkFiles) {
     # --- 1. Runtime adbdump ---
     try {
         $mountArg = if ($IsPodmanRuntime) { "$($apk.DirectoryName):/data:ro,z" } else { "$($apk.DirectoryName):/data:ro" }
-        $adbdumpOutput = & $ContainerRuntime run --rm -v $mountArg alpine:latest apk adbdump "/data/$apkName"
+        if ($CheckOnly) {
+            # No -i or -t: container has no terminal input. Keep runtime stderr visible.
+            $adbdumpOutput = & $ContainerRuntime run --rm --network none -v $mountArg alpine:latest apk adbdump "/data/$apkName"
+            if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
+        } else {
+            $adbdumpOutput = & $ContainerRuntime run --rm -v $mountArg alpine:latest apk adbdump "/data/$apkName"
+        }
         $adbdumpString = $adbdumpOutput -join "`n"
 
         if (-not $adbdumpString) { throw (Get-HelperText Scan_NoMetadataOutput) }
@@ -140,12 +164,16 @@ foreach ($apk in $apkFiles) {
             if ($line -match "^  arch:\s*(.*)$")    { $pkgArch    = $matches[1].Trim(); continue }
         }
 
+        if ($CheckOnly -and (-not $pkgName -or -not $pkgVersion -or -not $pkgArch)) {
+            throw (Get-HelperText Scan_IncompleteMetadata)
+        }
         if (-not $pkgName -or -not $pkgVersion) {
             throw (Get-HelperText Scan_Empty)
         }
 
     } catch {
         Write-Host "    [ERR] $T_PARSE_FAIL : $apkName" -ForegroundColor Red
+        if ($CheckOnly) { Write-Host "    $($_.Exception.Message)" -ForegroundColor Red }
         $warnings++
         Write-Host ""
         $scanned++
@@ -170,15 +198,21 @@ foreach ($apk in $apkFiles) {
     if ($expectedName -ne $pkgName) { $nameMismatch = $true }
     if ($expectedVer -and $expectedVer -ne $pkgVersion) { $nameMismatch = $true }
 
+    $correctName = "${pkgName}-${pkgVersion}.apk"
+    if ($CheckOnly) {
+        $nameMismatch = $correctName -cne $apkName
+    }
+
     if ($nameMismatch) {
         Write-Host "    --- $T_NAME_WARN ---" -ForegroundColor Yellow
         Write-Host "$T_NAME_FILE $apkName"
         Write-Host "$T_NAME_INT ${pkgName}-${pkgVersion}"
 
-        $correctName = "${pkgName}-${pkgVersion}.apk"
-        $correctPath = Join-Path $apk.DirectoryName $correctName
-
-        if ($correctName -ne $apkName) {
+        if ($CheckOnly) {
+            Write-Host "    $(Get-HelperText Scan_NeedsManual)" -ForegroundColor Yellow
+            $warnings++
+        } elseif ($correctName -ne $apkName) {
+            $correctPath = Join-Path $apk.DirectoryName $correctName
             $choice = Read-Host (Get-HelperText Scan_RenamePrompt @($apkName, $correctName))
             if ($null -eq $choice -or ($choice -ne "" -and $choice -ne "y")) {
                 Write-Host "    $T_SKIPPED" -ForegroundColor Gray
@@ -205,13 +239,16 @@ foreach ($apk in $apkFiles) {
     if ($pkgArch -eq "all" -or $pkgArch -eq "noarch") {
         Write-Host "    [OK] $T_ARCH_UNIV ($pkgArch)" -ForegroundColor Green
     } elseif ($TargetArch -ne "") {
-        if ($pkgArch -eq $TargetArch) {
+        if (($CheckOnly -and $pkgArch -ceq $TargetArch) -or (-not $CheckOnly -and $pkgArch -eq $TargetArch)) {
             Write-Host "    [OK] $T_ARCH_MATCH ($pkgArch)" -ForegroundColor Green
         } else {
             Write-Host "    [WARN] $T_ARCH_WARN" -ForegroundColor Yellow
             Write-Host "    [WARN] $(Get-HelperText Scan_ArchComparison @($T_ARCH_DETAIL, $pkgArch, $TargetArch))" -ForegroundColor Yellow
             $warnings++
         }
+    } elseif ($CheckOnly) {
+        Write-Host "    [WARN] $(Get-HelperText Scan_MissingTargetArch) ($pkgArch)" -ForegroundColor Yellow
+        $warnings++
     } else {
         Write-Host "    [INFO] $pkgArch ($(Get-HelperText Scan_Unchecked))" -ForegroundColor Gray
     }
@@ -225,7 +262,7 @@ Write-Host ($T_DONE -f $scanned, $renamed, $warnings) -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # Пауза
-if (-not [Console]::IsInputRedirected) {
+if (-not $CheckOnly -and -not [Console]::IsInputRedirected) {
 
     $null = Read-Host "`n $(Get-HelperText Scan_Enter)"
 }
@@ -234,4 +271,4 @@ if ($warnings -gt 0) {
     exit 1
 }
 exit 0
-# checksum:MD5=38d8ae79d03e9c9b2795e3dc49747bc8
+# checksum:MD5=dce201608c096a41c750b933394fbb45

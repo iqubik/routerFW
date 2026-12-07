@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{حالت IMAGE؟}
     A_MODE --> |خیر| A_BLOCKED[ساخت دسته‌ای Source غیرفعال است\nبازگشت به منو]
-    A_MODE --> |بله| A_RUN[پوشهٔ گزارش: firmware_output/.build_logs/<ts>\nBash: موازی، با محدودیت ROUTERFW_JOBS\nویندوز: ترتیبی]
+    A_MODE --> |بله| A_RUN[پوشهٔ گزارش: firmware_output/.build_logs/<ts>\nBash: موازی، با محدودیت ROUTERFW_JOBS\nویندوز: خط فرمان ترتیبی؛ منوی A تا شش ساخت]
     A_RUN --> A_WAIT[نشانگر انتظار تا پایان همه\nنتیجه و زمان هر پروفایل]
     A_WAIT --> MENU
 
@@ -127,7 +127,7 @@ flowchart TD
 | فرمان | کوتاه | آرگومان | اقدام |
 |--------|--------|-----------|--------|
 | `build` | `b` | \<id\>، شماره یا نام پروفایل | ساخت یک پروفایل |
-| `build-all` | `a`، `all` | — | فقط Image Builder؛ Bash موازی، ویندوز ترتیبی، رد در Source Builder |
+| `build-all` | `a`، `all` | — | فقط Image Builder؛ Bash موازی، خط فرمان ویندوز ترتیبی، منوی A تا شش ساخت، رد در Source Builder |
 | `edit` | `e` | [id] | ویرایش پروفایل؛ بدون شناسه، انتخاب تعاملی |
 | `menuconfig` | `k` | \<id\> | Menuconfig فقط در SOURCE |
 | `import` | `i` | \<id\> | ورود IPK/APK فقط در SOURCE؛ APK از v4.50 |
@@ -331,4 +331,4 @@ flowchart TD
 | X | `custom_patches/<id>` خالی نیست. |
 | OI | `firmware_output/imagebuilder/<id>` فایل دارد. |
 | OS | `firmware_output/sourcebuilder/<id>` فایل دارد. |
-# checksum:MD5=c6bffee1e2127493f80a9d350588b516
+# checksum:MD5=bf12f112c74601513bb88e966aa81ce1

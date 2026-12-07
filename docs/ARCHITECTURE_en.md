@@ -26,7 +26,7 @@ Both entry points are **feature-parity** wrappers: same menus, same logic, diffe
 | Command (aliases) | Arguments | Description |
 |-------------------|-----------|-------------|
 | `build`, `b` | `<id>` | Build selected profile (id = number or name). |
-| `build-all`, `a`, `all` | — | Image Builder only; Bash runs in parallel (`ROUTERFW_JOBS`, default 6), Windows runs sequentially. Rejected in Source Builder. |
+| `build-all`, `a`, `all` | — | Image Builder only; Bash runs in parallel (`ROUTERFW_JOBS`, default 6), the Windows CLI runs sequentially, and menu **A** queues up to six builds. Rejected in Source Builder. |
 | `edit`, `e` | `[id]` | Edit profile in $EDITOR; without id → interactive choice. |
 | `menuconfig`, `k` | `<id>` | Run menuconfig (Source Builder only). |
 | `import`, `i` | `<id>` | Import .ipk/.apk into profile tree (Source Builder only, APK support since v4.50). |
@@ -38,6 +38,8 @@ Both entry points are **feature-parity** wrappers: same menus, same logic, diffe
 | `check-clear` | `[<id>]` | Clear checksum:MD5 from all files or one profile. |
 | `help`, `-h`, `--help` | — | Print CLI usage. |
 | *(positional)* | `<id>` | Single number = build profile with that index. |
+
+Shell ImageBuilder bulk builds run each profile without input. The read-only APK preflight does not rename packages and reports a failure for that profile only. Set `ROUTERFW_IB_TIMEOUT_SECONDS` to change the per-profile 2700-second default. Each completed job tears down only its own Compose containers and network, keeping volumes. Use the `daemon_id` in the `[ROUTERFW_RUNTIME]` log record to identify the Docker engine.
 
 **Container runtime selection:** `--runtime=auto|docker|podman`, short form `-r auto|docker|podman`, or the `ROUTERFW_RUNTIME` environment variable. In `auto` mode, an interactive launch asks the user when both Docker and Podman are available; non-interactive commands choose an available runtime without opening a menu. In WSL, the Bash version can fall back to `docker.exe` / `podman.exe` when native Linux CLIs are missing.
 
@@ -102,7 +104,7 @@ Main Menu
   ├─ [M]          Switch build mode: IMAGE ↔ SOURCE
   ├─ [E]          Editor: open profile folder and profile in $EDITOR
   ├─ [A]          Build all profiles in IMAGE mode only
-  │               Bash: parallel (`ROUTERFW_JOBS`, default 6); Windows: sequential
+  │               Bash: parallel (`ROUTERFW_JOBS`, default 6); Windows: CLI sequential, menu A queues up to six
   │               SOURCE build-all is rejected by both host builders
   ├─ [K]          Menuconfig (Source Builder only)
   ├─ [C]          Cleanup Wizard (cache, volumes, full reset)
@@ -420,4 +422,4 @@ Packer and unpacker are covered by CI on Linux and Windows: deterministic regene
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=f4b24912c7f38bc586848cccaa18c078
+# checksum:MD5=54cc283ad4c47081bbd12ff35553828e

@@ -186,38 +186,54 @@ trap ib_profile_exit EXIT
 snapshot_runtime capture "/profiles/$CONF_FILE" "${CONF_FILE%.conf}" "$BUILD_CAPTURE" \
     "custom_files=/overlay_files" "custom_packages=/input_packages"
 
+# BEGIN IB LOCAL CACHE HELPERS
+ib_local_archive_sha256() {
+    local digest
+    digest=$(sha256sum < "$1") || return 1
+    digest=${digest%% *}
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$digest"
+}
+
+ib_local_cache_verify() {
+    local cached="$1" expected="$2" actual
+    [[ -f "$cached" && ! -L "$cached" ]] || return 1
+    actual=$(ib_local_archive_sha256 "$cached") || return 1
+    [[ "$actual" == "$expected" ]]
+}
+
+ib_local_cache_fill() (
+    local source="$1" dest="$2" expected="$3" staged
+    staged=$(mktemp "${dest%/*}/.routerfw-local.XXXXXXXX") || return 1
+    trap 'rm -f -- "$staged"' EXIT
+    trap 'exit 1' INT TERM
+    cp -- "$source" "$staged" || return 1
+    ib_local_cache_verify "$staged" "$expected" || return 1
+    # Publish only verified bytes, and never write through an old cache link.
+    mv -fT -- "$staged" "$dest"
+)
+# END IB LOCAL CACHE HELPERS
+
 # --- 2. СКАЧИВАНИЕ SDK (БЕЗ ОЖИДАНИЯ, С ПЕРЕЗАПУСКОМ) ---
 ib_phase_start 'SDK acquisition and verification'
+LOCAL_PATH=''
 if [[ "$IMAGEBUILDER_URL" =~ ^https?:// ]]; then
-    # Сетевой URL: очищаем от ? (например ?download=), качаем в кэш
-    CLEAN_URL=$(echo "$IMAGEBUILDER_URL" | sed 's/[?&].*//')
-    ARCHIVE_NAME=$(basename "$CLEAN_URL")
-    CACHE_FILE="/cache/$ARCHIVE_NAME"
-    TEMP_CACHE_FILE="/cache/$ARCHIVE_NAME.tmp"
-    if [ ! -f "$CACHE_FILE" ]; then
-        log "$(hui Ib_Fetch)"
-        [ -f "$TEMP_CACHE_FILE" ] && { log "$(hui Ib_Stale)"; rm -f "$TEMP_CACHE_FILE"; }
-        log "$(hui Ib_Download "$ARCHIVE_NAME")"
-        if ! wget --progress=dot:giga --tries=5 --timeout=20 --retry-connrefused \
-            -O "$TEMP_CACHE_FILE" "$IMAGEBUILDER_URL"; then
-            rm -f -- "$TEMP_CACHE_FILE"
-            case "$CLEAN_URL" in
-                https://downloads.openwrt.org/releases/*|http://downloads.openwrt.org/releases/*)
-                    ARCHIVE_URL="${CLEAN_URL#http://downloads.openwrt.org}"
-                    ARCHIVE_URL="${ARCHIVE_URL#https://downloads.openwrt.org}"
-                    ARCHIVE_URL="https://archive.openwrt.org${ARCHIVE_URL}"
-                    log "$(hui Ib_ArchiveRetry)"
-                    wget --progress=dot:giga --tries=3 --timeout=30 --retry-connrefused \
-                        -O "$TEMP_CACHE_FILE" "$ARCHIVE_URL" || error "$(hui Ib_OfficialSourcesDown)"
-                    ;;
-                *)
-                    error "$(hui Ib_DownloadFailed)"
-                    ;;
-            esac
-        fi
-        mv "$TEMP_CACHE_FILE" "$CACHE_FILE"
-    else
-        log "$(hui Ib_Cached "$ARCHIVE_NAME")"
+    CLEAN_URL="${IMAGEBUILDER_URL%%[?#]*}"
+    ARCHIVE_NAME="${CLEAN_URL##*/}"
+    IB_SHARED_CACHE="/output/.ib-archive-cache/v1"
+    # Explicit build-run evidence is isolated from other profiles' warm caches.
+    [[ -z "${ROUTERFW_BUILD_RUN_ID:-}" ]] || IB_SHARED_CACHE=''
+    if ! CACHE_FILE=$(
+        RF_IB_DL_FALLBACK="$(hui Ib_DlFallback)" \
+        RF_IB_DL_SLOW="$(hui Ib_DlSlow)" \
+        RF_IB_DL_TIMEOUT="$(hui Ib_DlTimeout)" \
+        RF_IB_DL_MANIFEST="$(hui Ib_DlManifest)" \
+        RF_IB_DL_SETTINGS="$(hui Ib_DlSettings)" \
+        python3 -B /ib_download.py "$IMAGEBUILDER_URL" /cache "$IB_SHARED_CACHE" \
+            "${IMAGEBUILDER_SHA256:-}" "${IMAGEBUILDER_MIRROR_URL:-}" \
+            "${IMAGEBUILDER_DOWNLOAD_MAX_SECONDS:-}" "${IMAGEBUILDER_MIN_KIB_S:-}"
+    ); then
+        error "$(hui Ib_DownloadFailed)"
     fi
 else
     # Локальный путь: firmware_output/... в контейнере = /output/...
@@ -225,14 +241,17 @@ else
     LOCAL_PATH="/output/${LOCAL_PATH_NORM#firmware_output/}"
     ARCHIVE_NAME=$(basename "$LOCAL_PATH")
     [ -f "$LOCAL_PATH" ] || error "$(hui Ib_LocalMissing "$LOCAL_PATH")"
-    LOCAL_SHA256=$(sha256sum "$LOCAL_PATH" | awk '{print $1}')
-    [ -n "$LOCAL_SHA256" ] || error "$(hui Ib_LocalHashFailed "$LOCAL_PATH")"
+    LOCAL_SHA256=$(ib_local_archive_sha256 "$LOCAL_PATH") || error "$(hui Ib_LocalHashFailed "$LOCAL_PATH")"
     CACHE_FILE="/cache/local-${LOCAL_SHA256}-${ARCHIVE_NAME}"
-    if [ -f "$CACHE_FILE" ]; then
+    if ib_local_cache_verify "$CACHE_FILE" "$LOCAL_SHA256"; then
         log "$(hui Ib_CachedLocal "$ARCHIVE_NAME" "$LOCAL_SHA256")"
     else
+        if [[ -e "$CACHE_FILE" || -L "$CACHE_FILE" ]]; then
+            log "$(hui Ib_LocalCacheCorrupt "$CACHE_FILE")"
+        fi
         log "$(hui Ib_SaveLocal "$LOCAL_PATH" "$LOCAL_SHA256")"
-        cp "$LOCAL_PATH" "$CACHE_FILE"
+        ib_local_cache_fill "$LOCAL_PATH" "$CACHE_FILE" "$LOCAL_SHA256" ||
+            error "$(hui Ib_LocalCacheWriteFailed "$LOCAL_PATH")"
     fi
 fi
 
@@ -254,10 +273,17 @@ find . -mindepth 1 -maxdepth 1 ! -name 'dl' -exec rm -rf {} +
 log "$(hui Ib_Extract)"
 # Проверяем расширение по имени файла, а не по ссылке
 if [[ "$ARCHIVE_NAME" == *".zst" ]]; then
-    # Убираем подавление ошибок! Если архив битый - надо падать.
-    tar -I zstd -xf "$CACHE_FILE" --strip-components=1 || error "$(hui Ib_Zst)"
+    # Keep decompressor diagnostics visible. Matching a source hash proves
+    # equality to the source file, not the integrity of its archive stream.
+    if ! tar -I zstd -xf "$CACHE_FILE" --strip-components=1; then
+        [ -z "$LOCAL_PATH" ] || error "$(hui Ib_LocalArchiveInvalid "$LOCAL_PATH")"
+        error "$(hui Ib_Zst)"
+    fi
 else
-    tar -xJf "$CACHE_FILE" --strip-components=1 || error "$(hui Ib_Xz)"
+    if ! tar -xJf "$CACHE_FILE" --strip-components=1; then
+        [ -z "$LOCAL_PATH" ] || error "$(hui Ib_LocalArchiveInvalid "$LOCAL_PATH")"
+        error "$(hui Ib_Xz)"
+    fi
 fi
 
 # Проверка, что распаковка прошла успешно (поддержка opkg и apk)
@@ -772,4 +798,4 @@ echo -e "\n============================================================"
 printf '=== %s\n' "$(hui Ib_Completed "$ELAPSED")"
 printf '=== %s\n' "$(hui Ib_Artifacts "firmware_output/$REL_PATH/$TIMESTAMP")"
 echo -e "============================================================\n"
-# checksum:MD5=4a32716c2b86efab4e27e5cd4ab5bb8c
+# checksum:MD5=70cc1ea207b67cf8ec62a81a21eec369

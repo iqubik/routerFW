@@ -4,7 +4,7 @@
 
 Standalone optional tool (Python >=3.10); the routerFW builders do not require Python.
 No Git index changes, no reads of excluded file contents and no private keys.
-The optional directory inventory lists excluded paths by name (privacy warning).
+The optional directory inventory lists non-private excluded paths by name.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ EXCLUDED_DIRS = frozenset({
 CUSTOM_DIRS = frozenset({
     "custom_files", "custom_packages", "custom_patches", "src_packages",
 })
+CHECKER_SOURCES = frozenset({"checker.bat", "checker.py", "findsni.sh", "readme.md"})
 SECRET_DIRS = frozenset({
     "keys", ".ssh", ".gnupg", ".aws", ".azure", ".kube",
 })
@@ -88,13 +89,22 @@ def _is_secret_path(relative: Path) -> bool:
     return any(PRIVATE_NAME_RE.search(part) for part in parts)
 
 
+def _is_checker_child(relative: Path) -> bool:
+    return (len(relative.parts) > 2
+            and relative.parts[0].casefold() == "scripts"
+            and relative.parts[1].casefold() == "checker")
+
+
+def _is_checker_asset(relative: Path) -> bool:
+    return (_is_checker_child(relative)
+            and (len(relative.parts) != 3 or relative.name.casefold() not in CHECKER_SOURCES))
+
+
 def _skip_dir(name: str, relative: Path, include_custom: bool) -> bool:
     lower = name.casefold()
     if lower in EXCLUDED_DIRS or lower in SECRET_DIRS or GENERATED_DIR_RE.match(lower):
         return True
-    if relative.as_posix().casefold() == "tools/runtime/python313":
-        return True
-    if relative.as_posix().casefold() == "scripts/checker":
+    if relative.as_posix().casefold() == "tools/runtime/python313" or _is_checker_child(relative):
         return True
     if not include_custom and len(relative.parts) == 1 and lower in CUSTOM_DIRS:
         return True
@@ -107,7 +117,7 @@ def _skip_file(relative: Path, file_size: int, max_bytes: int) -> str | None:
         return "git_metadata"
     if name in TRASH_FILES or (len(relative.parts) == 1 and name in EXCLUDED_ROOT_FILES) or GENERATED_FILE_RE.match(name):
         return "generated"
-    if relative.suffix.casefold() in ARTIFACT_SUFFIXES:
+    if _is_checker_asset(relative) or relative.suffix.casefold() in ARTIFACT_SUFFIXES:
         return "artifact"
     if _is_secret_path(relative):
         return "secret"
@@ -169,16 +179,22 @@ def _iter_full_tree(root: Path, included: set[str], temporary: Path,
     """Stream project paths, including excluded payload names, but never .git.
 
     Symlinks are listed by name without following them. Git metadata is pruned
-    before recursion and does not count towards the entry limit. Other excluded
-    paths are inventoried without reading their file contents.
+    before recursion and does not count towards the entry limit. Recognized
+    private paths are omitted; other excluded paths are inventoried by name.
     """
     if max_entries < 1:
         raise SourcePackagingError(text("zip_min_tree_limit"))
     yield "# routerFW source-tree inventory (path names only; UTF-8; relative to repository root)\n"
     yield "# DIR=directory; FILE+=bytes included; FILE-=metadata only; LINK=symlink not followed\n"
-    yield "# Excluded/private paths are listed except .git metadata; their contents are NOT included.\n"
+    yield "# Excluded paths may be listed without contents; .git, recognized private paths and local checker data are omitted.\n"
     yield "# WARNING: path names can also reveal confidential information. Review before sharing.\n"
     yield "# Generated during export; this index and the output ZIP are not source files.\n"
+    custom_parents = {
+        "/".join(parts[:index])
+        for name in included
+        if (parts := name.split("/"))[0].casefold() in CUSTOM_DIRS
+        for index in range(1, len(parts))
+    }
     count = 0
     stack = [root]
     while stack:
@@ -200,12 +216,18 @@ def _iter_full_tree(root: Path, included: set[str], temporary: Path,
             if path == temporary:
                 # The archive currently being built is not part of the input snapshot.
                 continue
+            relative = path.relative_to(root)
+            rel = relative.as_posix()
+            if (entry.name.casefold() in SECRET_DIRS or _is_secret_path(relative)
+                    or _is_checker_asset(relative)
+                    or (relative.parts[0].casefold() in CUSTOM_DIRS
+                        and rel not in included and rel not in custom_parents)):
+                continue
             count += 1
             if count > max_entries:
                 raise SourcePackagingError(
                     text("zip_tree_limit_error", limit=max_entries)
                 )
-            rel = path.relative_to(root).as_posix()
             try:
                 if entry.is_symlink():
                     kind = "LINK"
@@ -306,7 +328,7 @@ def create_source_zip(root: Path, archive: Path, *, include_custom: bool = False
 def _ask_overwrite(archive: Path) -> bool:
     while True:
         try:
-            answer = input("[WARN] " + text("zip_overwrite", path=archive)).strip().casefold()
+            answer = input("[WARN] " + text("zip_overwrite", path=archive) + " ").strip().casefold()
         except EOFError as exc:
             raise SourcePackagingError(text("zip_no_input")) from exc
         if answer in ("", "y", "yes", "д", "да"):
@@ -389,14 +411,14 @@ def _run(argv: list[str] | None) -> int:
             print(text("zip_menu_unique"))
             print(text("zip_menu_regular"))
             print(text("zip_menu_exit"))
-            choice = input(text("zip_menu_choice")).strip().translate(str.maketrans("۰۱۲", "012"))
+            choice = input(text("zip_menu_choice") + " ").strip().translate(str.maketrans("۰۱۲", "012"))
             if choice in {"", "0"}:
                 return 0
             if choice not in {"1", "2"}:
                 parser.error(text("zip_menu_invalid"))
             if not args.output:
                 args.unique = choice == "1"
-            args.no_tree = args.no_tree or input(text("zip_menu_tree")).strip().lower() in {"y", "д"}
+            args.no_tree = args.no_tree or input(text("zip_menu_tree") + " ").strip().lower() in {"y", "д"}
         except (EOFError, KeyboardInterrupt):
             return 130
     root = args.root.resolve()

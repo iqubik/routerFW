@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{Режим IMAGE?}
     A_MODE --> |нет| A_BLOCKED[Source build-all отключён\nвозврат в меню]
-    A_MODE --> |да| A_RUN[Каталог логов: firmware_output/.build_logs/<ts>\nBash: параллельно, лимит ROUTERFW_JOBS\nWindows: последовательно]
+    A_MODE --> |да| A_RUN[Каталог логов: firmware_output/.build_logs/<ts>\nBash: параллельно, лимит ROUTERFW_JOBS\nWindows: CLI последовательно, меню A — очередь до шести]
     A_RUN --> A_WAIT[Спиннер, ожидание всех\nрезультат и время по профилю]
     A_WAIT --> MENU
 
@@ -125,7 +125,7 @@ flowchart TD
 | Команда | Краткий ключ | Аргументы | Действие |
 |--------|--------------|-----------|----------|
 | `build` | `b` | \<id\> — номер или имя профиля | Сборка одного профиля |
-| `build-all` | `a`, `all` | — | Только Image Builder; Bash — параллельно, Windows — последовательно; Source Builder отклоняет команду |
+| `build-all` | `a`, `all` | — | Только Image Builder; Bash — параллельно, CLI Windows — последовательно, меню A — очередь до шести; Source Builder отклоняет команду |
 | `edit` | `e` | [id] | Редактор профиля (без id — интерактивный выбор по списку) |
 | `menuconfig` | `k` | \<id\> | Menuconfig (только SOURCE) |
 | `import` | `i` | \<id\> | Импорт IPK/APK (только SOURCE, поддержка APK с v4.50) |
@@ -331,4 +331,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=e13be3edc29d609ab610e30a0b0b3add
+# checksum:MD5=4bc03284ed6d76dbafb6741bd228ae54

@@ -22,7 +22,12 @@ from system.lang.operator import (
 ROOT = Path(__file__).resolve().parent
 WSL_DISTRO = os.environ.get("ROUTERFW_TESTGATE_WSL_DISTRO", "Debian")
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-SUMMARY_RE = re.compile(r"(?:Итого|Total):?\s*(\d+)\s+OK,\s*(\d+)\s+FAIL", re.IGNORECASE)
+SUMMARY_TAG = "[ROUTERFW_TEST_SUMMARY"
+SUMMARY_RE = re.compile(r"\[ROUTERFW_TEST_SUMMARY v1\] pass=([0-9]{1,10}) fail=([0-9]{1,10})")
+LEGACY_SUMMARY_RE = re.compile(
+    r"={2,3}\s*(?:Итого|Total):?\s*([0-9]{1,10})\s+OK,\s*([0-9]{1,10})\s+FAIL\s*===",
+    re.IGNORECASE,
+)
 TIMING_RE = re.compile(r"^\[TIME\] (\d+) ms \| (.+)$")
 COLORS = {
     "bat": "\x1b[36m",
@@ -35,11 +40,24 @@ COLORS = {
 
 
 def parse_summary(lines: list[str]) -> tuple[int, int] | None:
-    for line in reversed(lines):
-        match = SUMMARY_RE.search(ANSI_RE.sub("", line))
-        if match:
-            return int(match.group(1)), int(match.group(2))
+    cleaned = [ANSI_RE.sub("", line).strip() for line in lines]
+    records = [line for line in cleaned if line.startswith(SUMMARY_TAG)]
+    if records:
+        # Never let a legacy line mask a broken or ambiguous machine record.
+        match = SUMMARY_RE.fullmatch(records[0]) if len(records) == 1 else None
+        return (int(match[1]), int(match[2])) if match else None
+    for line in reversed(cleaned):
+        if match := LEGACY_SUMMARY_RE.fullmatch(line):
+            return int(match[1]), int(match[2])
     return None
+
+
+def suite_passed(code: int, counts: tuple[int, int] | None) -> bool:
+    return code == 0 and counts is not None and counts[0] > 0 and counts[1] == 0
+
+
+def result_label(passed: bool) -> str:
+    return text("gate_pass") if passed else text("gate_fail")
 
 
 def line_color(line: str) -> str | None:
@@ -164,9 +182,9 @@ def save_summary(
     lines = [
         f"# Testgate — {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "",
-        f"WSL distribution: `{WSL_DISTRO}`",
+        text("gate_report_distro", distro=WSL_DISTRO),
         "",
-        "| Набор | Exit code | OK | FAIL | Время |",
+        text("gate_report_columns"),
         "|---|---:|---:|---:|---:|",
     ]
     all_ok = True
@@ -174,15 +192,15 @@ def save_summary(
         code, summary = results[name]
         counts = summary if summary is not None else ("—", "—")
         lines.append(f"| `{name}` | {code} | {counts[0]} | {counts[1]} | {format_duration(elapsed[name])} |")
-        all_ok &= code == 0 and summary is not None and summary[1] == 0
+        all_ok &= suite_passed(code, summary)
     if distro_error:
-        lines.extend(["", "WSL startup error:", "", f"```text\n{distro_error}\n```"])
+        lines.extend(["", text("gate_report_wsl_error"), "", f"```text\n{distro_error}\n```"])
     if slowest:
-        lines.extend(["", "### Самые долгие проверки", "", *(f"- {line}" for line in slowest)])
+        lines.extend(["", "### " + text("gate_slowest"), "", *(f"- {line}" for line in slowest)])
     lines.extend([
         "",
-        f"Total elapsed: **{format_duration(total_elapsed)}**",
-        f"Result: **{'PASS' if all_ok else 'FAIL'}**",
+        text("gate_report_elapsed", duration=format_duration(total_elapsed)),
+        text("gate_report_result", result=result_label(all_ok)),
         "",
     ])
     (directory / "summary.md").write_text("\n".join(lines), encoding="utf-8")
@@ -213,11 +231,11 @@ def _run(argv: list[str] | None) -> int:
     if args.menu:
         try:
             print(text("gate_menu_title"))
-            args.wsl_distro = input(text("gate_menu_distro", distro=args.wsl_distro)).strip() or args.wsl_distro
-            jobs = input(text("gate_menu_jobs", jobs=args.jobs)).strip()
+            args.wsl_distro = input(text("gate_menu_distro", distro=args.wsl_distro) + " ").strip() or args.wsl_distro
+            jobs = input(text("gate_menu_jobs", jobs=args.jobs) + " ").strip()
             if jobs:
                 args.jobs = int(jobs)
-            if input(text("gate_menu_confirm")).strip().lower() not in {"y", "д"}:
+            if input(text("gate_menu_confirm") + " ").strip().lower() not in {"y", "д"}:
                 return 0
         except (EOFError, KeyboardInterrupt):
             return 130
@@ -309,7 +327,9 @@ def _run(argv: list[str] | None) -> int:
             if line is None:
                 active.discard(name)
                 continue
-            clean = emit(name, line, ansi=ansi)
+            clean = ANSI_RE.sub("", line.rstrip("\r\n"))
+            if not clean.lstrip().startswith(SUMMARY_TAG):
+                emit(name, line, ansi=ansi)
             if match := TIMING_RE.fullmatch(clean):
                 timings.append((int(match[1]), name, match[2].rstrip()))
             log_handles[name].write(line)
@@ -359,8 +379,9 @@ def _run(argv: list[str] | None) -> int:
     final_lines = []
     for name in ("bat", "wsl"):
         code, summary = results.get(name, (1, None))
-        display = f"{summary[0]} OK / {summary[1]} FAIL" if summary else text("gate_no_summary")
-        color = COLORS["ok"] if code == 0 and summary and summary[1] == 0 else COLORS["fail"]
+        display = (text("gate_counts", passed=summary[0], failed=summary[1])
+                   if summary is not None else text("gate_no_summary"))
+        color = COLORS["ok"] if suite_passed(code, summary) else COLORS["fail"]
         final_lines.append((
             color if ansi else "",
             f"[{name.upper()}] " + text("gate_suite_result", code=code, counts=display,
@@ -369,7 +390,7 @@ def _run(argv: list[str] | None) -> int:
         ))
     final_lines.append((
         COLORS["ok"] if all_ok and ansi else (COLORS["fail"] if ansi else ""),
-        text("gate_result", result="PASS" if all_ok else "FAIL",
+        text("gate_result", result=result_label(all_ok),
              duration=format_duration(total_elapsed), path=artifacts),
         COLORS["reset"] if ansi else "",
     ))

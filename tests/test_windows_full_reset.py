@@ -1,9 +1,11 @@
 """Tests for Windows full reset; all filesystem mutations are in fixtures."""
+import json
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -108,14 +110,15 @@ class ResetBatch(FullResetFixture):
     def confirm_prompt():
         return read_catalog(LANG / "en.env")["L_CONFIRM_YES"] + ": "
 
-    def run_batch(self, choice, target, answer, all_profiles=False, cli=False, select_profile=False):
+    def run_batch(self, choice, target, answer, all_profiles=False, cli=False, select_profile=False,
+                  runtime_status=0):
         def section(first, after):
             return f":{first}\n" + BAT.split(f"\n:{first}\n", 1)[1].split(f"\n:{after}\n", 1)[0]
 
         pieces = (
             section("SELECT_PROFILE_FOR_CLEAN", "CONFIRM_CLEAN"),
-            section("CONFIRM_CLEAN", "HELPER_DEL_VOLUME"),
-            section("EXEC_SRC_ALL", "WIZARD"),
+            section("CONFIRM_CLEAN", "CLEAN_RUNTIME_PROJECT"),
+            section("EXEC_SRC_SOFT", "WIZARD"),
             section("IS_SAFE_PROFILE_TOKEN", "CLI_BUILD"),
             section("CLI_CLEAN", "MENUCONFIG_SELECTION"),
         )
@@ -136,7 +139,8 @@ class ResetBatch(FullResetFixture):
             "@echo off\nsetlocal EnableDelayedExpansion\nchcp 65001 >nul\n"
             f"goto {entry}\n" + "\n".join(pieces) +
             "\n:CLEAN_MENU\nexit /b 0\n:RUN_COMPOSE\nexit /b 0\n"
-            ":HELPER_DEL_VOLUME\nexit /b 0\n:HELPER_RELEASE_LOCKS\nexit /b 0\n"
+            ":CLEAN_RUNTIME_PROJECT\n>> projects.txt echo !BUILD_MODE!:!CLEAN_PROFILE!\n"
+            f"exit /b {runtime_status}\n"
         )
         catalog = read_catalog(LANG / "en.env")
         for key in set(re.findall(r"!(L_[A-Z0-9_]+)!", content)):
@@ -167,6 +171,8 @@ class ResetBatch(FullResetFixture):
         result = self.run_batch("IMG_ALL", "ALL", (), all_profiles=True, cli=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(b"Build output to remove: firmware_output/imagebuilder/*", result.stdout)
+        self.assertEqual((self.root / "projects.txt").read_text().splitlines(),
+                         ["IMAGE:fixture", "IMAGE:fixture.conf.inner"])
         self.assertFalse((self.outputs / "imagebuilder/fixture").exists())
         self.assertTrue((self.outputs / "sourcebuilder/fixture/sample.bin").is_file())
 
@@ -186,6 +192,13 @@ class ResetBatch(FullResetFixture):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.root / "X").exists())
         self.assertTrue((self.outputs / "sourcebuilder/fixture/sample.bin").is_file())
+
+    def test_runtime_failure_is_nonzero_and_preserves_output(self):
+        result = self.run_batch("SRC_ALL", "1", (), cli=True, runtime_status=42)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"Cleanup stopped.", result.stderr)
+        self.assertTrue((self.outputs / "sourcebuilder/fixture/sample.bin").is_file())
+        self.assertTrue((self.outputs / "sourcebuilder/other/sample.bin").is_file())
 
     def test_cli_selected_profile_resolves_index_and_only_removes_that_output(self):
         result = self.run_batch("SRC_ALL", "1", (), cli=True)
@@ -218,6 +231,113 @@ class ResetWiring(unittest.TestCase):
         gate, actions = BAT.split("\n:EXEC_SRC_ALL\n", 1)
         self.assertLess(gate.index('if /i not "!confirm!"=="YES"'), gate.index("call :FULL_RESET_OUTPUT -CheckOnly"))
         actions = actions.split("\n:WIZARD\n", 1)[0]
-        self.assertEqual(actions.count("call :FULL_RESET_OUTPUT\nif errorlevel 1 goto CLEAN_OUTPUT_ERROR"), 2)
+        self.assertEqual(actions.count("call :FULL_RESET_OUTPUT\nif errorlevel 1 goto CLEAN_OUTPUT_ERROR"), 1)
+        self.assertIn(":CLEAN_FULL_RESET\ncall :CLEAN_RUNTIME_TARGETS\n"
+                      "if errorlevel 1 goto CLEAN_RUNTIME_ERROR\ncall :FULL_RESET_OUTPUT", actions)
         self.assertNotRegex(actions, r"(?m)^ +echo [^\n]* \(Full\)\.\.\.")
         self.assertIn('call :ADD_FILE "system/cleanup_output.ps1"', (ROOT / "_packer.bat").read_text())
+
+    def test_cleanup_resolves_exact_compose_labels_and_checks_engine_errors(self):
+        block = BAT.split("\n:CLEAN_RUNTIME_PROJECT\n", 1)[1].split("\n:EXEC_SRC_SOFT\n", 1)[0]
+        self.assertIn("com.docker.compose.project", block)
+        self.assertIn("io.podman.compose.project", block)
+        self.assertIn("'label='+$key+'='+$project", block)
+        self.assertNotIn("name=^", block)
+        self.assertIn("CLEAN_VOLUME_OWNERSHIP_UNKNOWN", block)
+        self.assertIn("CLEAN_RUNTIME_COMMAND_FAILED", block)
+
+
+@unittest.skipUnless(PS, "PowerShell required")
+class ResetRuntime(FullResetFixture):
+    def run_runtime(self, failure="", engine="docker", ownership="exact", project="srcbuild_fixture", tag="src-workdir"):
+        section = BAT.split("\n:CLEAN_RUNTIME_PROJECT\n", 1)[1].split("\n:EXEC_SRC_SOFT\n", 1)[0]
+        command_parts = re.findall(r'(?m)^    "([^"\n]+)"(?: \^)?$', section)
+        self.assertEqual(len(command_parts), 9)
+        script = self.root / "cleanup-test.ps1"
+        script.write_text(" ".join(command_parts), encoding="utf-8")
+        log = self.root / "calls.jsonl"
+        fake = self.root / "fake-runtime.py"
+        fake.write_text(
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "with open(os.environ['FAKE_LOG'], 'a', encoding='utf-8') as fp:\n"
+            "    print(json.dumps(args), file=fp)\n"
+            "kind = ' '.join(args[:2])\n"
+            "if kind == os.environ.get('FAKE_FAILURE'): sys.exit(42)\n"
+            "prefix = os.environ['CLEAN_COMPOSE_PROJECT']\n"
+            "tag = os.environ['CLEAN_VOLUME_TAGS']\n"
+            "if kind == 'volume ls' and os.environ['FAKE_OWNERSHIP'] != 'absent':\n"
+            "    if '--filter' not in args: print(prefix+'_'+tag); print(prefix+'2_'+tag)\n"
+            "    elif args[-1] == 'label=com.docker.compose.project='+prefix and os.environ['FAKE_OWNERSHIP'] == 'exact': print(prefix+'_'+tag)\n"
+            "if os.environ['FAKE_OWNERSHIP'] != 'absent' and args[:3] == ['ps','-aq','--filter'] and args[-1] in ('label=com.docker.compose.project='+prefix, 'label=io.podman.compose.project='+prefix): print('aaaabbbbcccc')\n",
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            runner = self.root / f"{engine}.bat"
+            runner.write_bytes((f'@echo off\r\n"{sys.executable}" "%~dp0fake-runtime.py" %*\r\n'
+                                'exit /b %errorlevel%\r\n').encode())
+        else:
+            runner = self.root / engine
+            runner.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+            runner.chmod(0o700)
+        env = os.environ | {
+            "CONTAINER_EXE": str(runner), "CLEAN_COMPOSE_PROJECT": project,
+            "CLEAN_VOLUME_TAGS": tag, "FAKE_LOG": str(log),
+            "FAKE_FAILURE": failure, "FAKE_OWNERSHIP": ownership, "CLEAN_PROFILE": "fixture",
+            "L_LOCK_REL": "Releasing containers for", "L_VOL_SEARCH_PROF": "Searching volume for profile:",
+            "L_VOL_DEL": "Removed volume", "L_R_NOTHING": "Nothing to clean.",
+        }
+        result = subprocess.run([PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                env=env, cwd=self.root, capture_output=True, timeout=25)
+        self.assertTrue(log.is_file(), (result.stdout, result.stderr))
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return result, calls
+
+    def test_exact_project_and_volume_mutations_only(self):
+        result, calls = self.run_runtime()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["ps", "-aq", "--filter", "label=com.docker.compose.project=srcbuild_fixture"], calls)
+        self.assertEqual([x for x in calls if x[0] == "rm" or x[:2] == ["volume", "rm"]],
+                         [["rm", "-f", "aaaabbbbcccc"], ["volume", "rm", "srcbuild_fixture_src-workdir"]])
+
+    def test_success_reports_only_resources_actually_removed(self):
+        result, _ = self.run_runtime(project="build_fixture", tag="imagebuilder-cache")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Releasing containers for fixture", result.stdout)
+        self.assertIn(b"aaaabbbbcccc", result.stdout)
+        self.assertIn(b"Removed volume build_fixture_imagebuilder-cache", result.stdout)
+        self.assertNotIn(b"build_fixture2_imagebuilder-cache", result.stdout)
+
+    def test_empty_profile_reports_nothing_to_clean(self):
+        result, calls = self.run_runtime(ownership="absent")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"fixture: Nothing to clean.", result.stdout)
+        self.assertNotIn(b"Removed volume", result.stdout)
+        self.assertFalse(any(x[0] == "rm" or x[:2] == ["volume", "rm"] for x in calls))
+
+    def test_podman_checks_both_abis_and_deduplicates_container_ids(self):
+        result, calls = self.run_runtime(engine="podman")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["ps", "-aq", "--filter", "label=io.podman.compose.project=srcbuild_fixture"], calls)
+        self.assertEqual(calls.count(["rm", "-f", "aaaabbbbcccc"]), 1)
+
+    def test_runtime_discovery_failure_stops_before_removal(self):
+        result, calls = self.run_runtime(failure="volume ls")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"CLEAN_RUNTIME_COMMAND_FAILED", result.stderr)
+        self.assertEqual(calls, [["volume", "ls", "-q"]])
+
+    def test_unowned_exact_volume_stops_before_removal(self):
+        result, calls = self.run_runtime(ownership="unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"CLEAN_VOLUME_OWNERSHIP_UNKNOWN", result.stderr)
+        self.assertFalse(any(x[0] == "rm" or x[:2] == ["volume", "rm"] for x in calls))
+
+    def test_removal_failure_is_reported(self):
+        result, calls = self.run_runtime(failure="volume rm")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls[-1], ["volume", "rm", "srcbuild_fixture_src-workdir"])
+        self.assertIn(b"aaaabbbbcccc", result.stdout)
+        self.assertNotIn(b"Removed volume", result.stdout)
+        self.assertIn(b"srcbuild_fixture_src-workdir", result.stderr)
+        self.assertIn(b"CLEAN_RUNTIME_COMMAND_FAILED", result.stderr)

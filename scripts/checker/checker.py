@@ -128,7 +128,7 @@ def run(argv):
         print(msg("checker_start"))
         print(msg("checker_cancel"))
         try:
-            answer = input(msg("checker_choice")).strip()
+            answer = input(msg("checker_choice") + " ").strip()
         except (EOFError, KeyboardInterrupt):
             return 130
         if answer in {"", "0"}:

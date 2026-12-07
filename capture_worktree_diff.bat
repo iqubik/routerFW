@@ -67,13 +67,14 @@ if not defined STAMP (
 set "OUT_ROOT=%PROJECT_ROOT%\artifacts\worktree_diffs"
 set "OUT_DIR=%OUT_ROOT%\%STAMP%"
 set "LATEST_ARCHIVE=%PROJECT_ROOT%\diff.zip"
-set "TEMP_ARCHIVE=%PROJECT_ROOT%\diff.new.zip"
+set "TEMP_ARCHIVE=%OUT_DIR%\diff.new.zip"
+set "FRESH_ARCHIVE=%OUT_DIR%\diff-%STAMP%.zip"
 set "GIT_WARNINGS=%OUT_DIR%\git-warnings.txt"
 set "UNTRACKED_PATHS=%OUT_DIR%\untracked-paths.txt"
 set "TREE_INDEX=%OUT_DIR%\WORKTREE_TREE.md"
 
 mkdir "%OUT_DIR%" >nul 2>nul
-if not exist "%OUT_DIR%" (
+if errorlevel 1 (
     echo [ERROR] %L_CAPTURE_CREATE_DIR% "%OUT_DIR%"
     exit /b 1
 )
@@ -94,6 +95,7 @@ for /f %%C in ('type "%UNTRACKED_PATHS%" ^| find /c /v ""') do set "UNTRACKED_FI
 if "%WORKTREE_FILES%"=="0" (
     echo [INFO] %L_CAPTURE_CLEAN%
     echo [INFO] %L_CAPTURE_PREVIOUS%
+    echo [INFO] %L_CAPTURE_NO_FRESH%
     rd /s /q "%OUT_DIR%" >nul 2>&1
     exit /b 0
 )
@@ -104,6 +106,7 @@ if exist "%LATEST_ARCHIVE%" (
     call :confirm_overwrite
     if errorlevel 1 (
         echo [INFO] %L_CAPTURE_CANCELLED%
+        echo [INFO] %L_CAPTURE_NO_FRESH%
         rd /s /q "%OUT_DIR%" >nul 2>&1
         exit /b 0
     )
@@ -181,35 +184,35 @@ if not exist "%TREE_INDEX%" (
 
 if not exist "%GIT_WARNINGS%" type nul >"%GIT_WARNINGS%"
 
-if exist "%TEMP_ARCHIVE%" del /q "%TEMP_ARCHIVE%" >nul 2>nul
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $items = @(Get-ChildItem -LiteralPath $env:OUT_DIR -Force | ForEach-Object { $_.FullName }); if ($items.Count -eq 0) { throw 'Diff bundle is empty' }; Compress-Archive -LiteralPath $items -DestinationPath $env:TEMP_ARCHIVE -CompressionLevel Optimal -Force"
-if errorlevel 1 (
+rem Create and verify a new ZIP using literal paths, then publish the alias.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_ROOT%\scripts\publish_worktree_diff.ps1" -SourceDir "%OUT_DIR%" -Temporary "%TEMP_ARCHIVE%" -Fresh "%FRESH_ARCHIVE%" -Latest "%LATEST_ARCHIVE%"
+if errorlevel 3 (
     echo [ERROR] %L_CAPTURE_ZIP_FAILED%
     echo [INFO] %L_CAPTURE_PREVIOUS%
     echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
     if exist "%TEMP_ARCHIVE%" del /q "%TEMP_ARCHIVE%" >nul 2>nul
     exit /b 1
 )
-rem Verify the contract inside the new ZIP BEFORE replacing the previous good archive.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $archive=[IO.Compression.ZipFile]::OpenRead($env:TEMP_ARCHIVE); try { $entry=$archive.GetEntry('WORKTREE_TREE.md'); if ($null -eq $entry -or $entry.Length -lt 64) { throw 'WORKTREE_TREE.md is missing or empty in temporary diff ZIP' } } finally { $archive.Dispose() }"
-if errorlevel 1 (
+if errorlevel 2 (
     echo [ERROR] %L_CAPTURE_ZIP_BAD%
     echo [INFO] %L_CAPTURE_PREVIOUS%
-    echo [INFO] %L_CAPTURE_TEMP% "%TEMP_ARCHIVE%"
+    echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
     exit /b 1
 )
-move /y "%TEMP_ARCHIVE%" "%LATEST_ARCHIVE%" >nul
 if errorlevel 1 (
     echo [ERROR] %L_CAPTURE_REPLACE% "%LATEST_ARCHIVE%"
-    echo [INFO] %L_CAPTURE_PREVIOUS%
-    echo [INFO] %L_CAPTURE_TEMP% "%TEMP_ARCHIVE%"
+    if exist "%FRESH_ARCHIVE%" (
+        call :show_fresh_archive
+    ) else (
+        echo [INFO] %L_CAPTURE_NO_FRESH%
+    )
     exit /b 1
 )
 
 set "DIFF_BYTES=0"
 for %%F in ("%OUT_DIR%\diff.patch") do set "DIFF_BYTES=%%~zF"
 set "ARCHIVE_BYTES=0"
-for %%F in ("%LATEST_ARCHIVE%") do set "ARCHIVE_BYTES=%%~zF"
+for %%F in ("%FRESH_ARCHIVE%") do set "ARCHIVE_BYTES=%%~zF"
 
 echo.
 echo ========================================
@@ -223,8 +226,9 @@ echo %L_CAPTURE_PATCH_SIZE% %DIFF_BYTES% %L_CAPTURE_BYTES%
 echo %L_CAPTURE_ZIP_SIZE% %ARCHIVE_BYTES% %L_CAPTURE_BYTES%
 echo %L_CAPTURE_DIAG% %OUT_DIR%
 echo %L_CAPTURE_TREE_PATH%
-rem PowerShell already required for archiving; Write-Host highlights the handoff artifact on Windows.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Write-Host (($env:L_CAPTURE_SHARE + ' ') + $env:LATEST_ARCHIVE) -ForegroundColor Green"
+echo %L_CAPTURE_ALIAS% "%LATEST_ARCHIVE%"
+call :show_fresh_archive
+if errorlevel 1 exit /b 1
 if "%CHECK_RESULT%"=="0" (
     echo git diff --check: PASS
 ) else (
@@ -249,19 +253,10 @@ echo [ERROR] %L_CAPTURE_GIT_FAILED% %RESULT%
 echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
 exit /b %RESULT%
 
-:confirm_overwrite
-rem Scope delayed expansion to the prompt, not to the captured filenames.
-setlocal EnableDelayedExpansion
-:confirm_overwrite_prompt
-rem Empty Enter keeps the default Y; only an explicit N cancels.
-set "OVERWRITE_REPLY=Y"
-set /p "OVERWRITE_REPLY=!L_CAPTURE_OVERWRITE!: "
-if /i "!OVERWRITE_REPLY!"=="Y" goto :confirm_overwrite_yes
-if /i "!OVERWRITE_REPLY!"=="N" goto :confirm_overwrite_no
-echo [WARN] !L_CAPTURE_YES_NO!
-goto :confirm_overwrite_prompt
+:show_fresh_archive
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $sha = (Get-FileHash -LiteralPath $env:FRESH_ARCHIVE -Algorithm SHA256).Hash; Write-Host (($env:L_CAPTURE_SHARE + ' ') + $env:FRESH_ARCHIVE) -ForegroundColor Green; [Console]::WriteLine('SHA256: ' + $sha)"
+exit /b %ERRORLEVEL%
 
-:confirm_overwrite_yes
-endlocal & exit /b 0
-:confirm_overwrite_no
-endlocal & exit /b 1
+:confirm_overwrite
+powershell -NoProfile -ExecutionPolicy Bypass -Command "while ($true) { [Console]::Write($env:L_CAPTURE_OVERWRITE + ': '); $reply = [Console]::ReadLine(); if ($null -eq $reply) { exit 1 }; $reply = $reply.Trim(); if ($reply -eq '' -or $reply -ieq 'Y') { exit 0 }; if ($reply -ieq 'N') { exit 1 }; [Console]::WriteLine($env:L_CAPTURE_YES_NO) }"
+exit /b %ERRORLEVEL%

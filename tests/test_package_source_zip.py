@@ -96,6 +96,11 @@ class SourceZipTests(unittest.TestCase):
         mod.create_source_zip(self.root, self.out, include_custom=True)
         self.assertEqual(self._names(), {"README.md", "custom_files/a/hooks.sh",
                                           "custom_patches/a/001.patch", "src_packages/a/Makefile"})
+        inventory = self._inventory()
+        self.assertIn('FILE+\t"custom_files/a/hooks.sh"', inventory)
+        self.assertNotIn('custom_files/a/id_rsa', inventory)
+        self.assertNotIn('custom_packages/a/firmware.ipk', inventory)
+        self.assertNotIn('keys/public.pem', inventory)
 
     def test_large_file_guard_skips_without_failing(self):
         self._write("docs/large.txt", "z" * (1024 * 1024 + 1))
@@ -108,12 +113,21 @@ class SourceZipTests(unittest.TestCase):
         mod.create_source_zip(self.root, self.out)
         self.assertEqual(self._names(), {"README.md"})
 
-    def test_checker_tools_are_excluded_from_source_archive(self):
-        self._write("scripts/checker/checker.py")
-        self._write("scripts/checker/findsni.sh")
-        self._write("scripts/other.py")
+    def test_checker_exports_only_review_sources_not_local_inputs_or_binaries(self):
+        checker_sources = {f"scripts/checker/{name}" for name in
+                           ("checker.py", "checker.bat", "findsni.sh", "readme.md")}
+        checker_data = {f"scripts/checker/{name}" for name in
+                        ("RealiTLScanner-linux-64", "findSNI_v02.tar", "tocheck.txt",
+                         "good_snis.txt", "report/unknown.json")}
+        for name in checker_sources | checker_data | {"scripts/other.py"}:
+            self._write(name)
         mod.create_source_zip(self.root, self.out)
-        self.assertEqual(self._names(), {"README.md", "scripts/other.py"})
+        self.assertEqual(self._names(), {"README.md", "scripts/other.py"} | checker_sources)
+        inventory = self._inventory()
+        for name in checker_sources:
+            self.assertIn(f'FILE+\t"{name}"', inventory)
+        for name in checker_data | {"scripts/checker/report"}:
+            self.assertNotIn(name, inventory)
 
     def test_embedded_python_runtime_is_excluded_from_review_archive(self):
         self._write("tools/runtime/python313/python313._pth")
@@ -213,8 +227,10 @@ class SourceZipTests(unittest.TestCase):
         inventory = self._inventory()
         for directory in ("firmware_output", "builds", "bck", "nw_test", "nl_test"):
             self.assertIn(f'{directory}/sub/tree_visible.txt', inventory)
-        self.assertIn('keys/hidden.key', inventory)
-        self.assertIn('custom_files/a/private.env', inventory)
+        self.assertNotIn('keys/hidden.key', inventory)
+        self.assertNotIn('custom_files/a/private.env', inventory)
+        self.assertNotIn('DIR\t"keys"', inventory)
+        self.assertNotIn('DIR\t"custom_files"', inventory)
         self.assertNotIn('PRIVATE-CONTENT-DO-NOT-SHARE', inventory)
         self.assertEqual(self._names(), {"README.md"})
         with zipfile.ZipFile(self.out) as zf:
@@ -242,12 +258,14 @@ class SourceZipTests(unittest.TestCase):
 
     def test_inventory_records_ordinary_files_and_exclusion_marker(self):
         self._write("docs/ru_док.md", "hello")
+        self._write("firmware_output/example/image.bin", "not shared")
         self._write("secret/private_config.env", "not shared")
         mod.create_source_zip(self.root, self.out)
         inventory = self._inventory()
         self.assertIn('FILE+\t"README.md"', inventory)
         self.assertIn('FILE+\t"docs/ru_док.md"', inventory)
-        self.assertIn('FILE-\t"secret/private_config.env"', inventory)
+        self.assertIn('FILE-\t"firmware_output/example/image.bin"', inventory)
+        self.assertNotIn('secret/private_config.env', inventory)
         self.assertIn('DIR\t"docs"', inventory)
         self.assertNotIn(str(self.root), inventory)
 

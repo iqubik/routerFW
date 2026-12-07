@@ -7,10 +7,21 @@ SCRIPT_VERSION="1.0"
 # --- ПАРАМЕТРЫ ---
 PROFILE_ID="${1:-}"
 TARGET_ARCH="${2:-}"
+CHECK_ONLY=0
+[[ "${3:-}" == --check-only ]] && CHECK_ONLY=1
 
 resolve_container_runtime() {
     local requested="${ROUTERFW_CONTAINER_RUNTIME:-auto}"
     local candidates=()
+
+    if (( CHECK_ONLY )) && [[ -n "$requested" && "$requested" != auto ]]; then
+        # The launcher has already selected a client/endpoint. Do not silently
+        # fall back to another engine if that exact client is unavailable.
+        command -v "$requested" >/dev/null 2>&1 || return 1
+        "$requested" info </dev/null >/dev/null || return 1
+        printf '%s\n' "$requested"
+        return 0
+    fi
 
     case "$requested" in
         ""|auto)
@@ -148,9 +159,24 @@ for APK_PATH in "${APK_FILES[@]}"; do
     if [[ "$CONTAINER_RUNTIME_NAME" == podman* ]]; then
         MOUNT_ARG="$APK_ABS_DIR:/data:ro,z"
     fi
-    ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" 2>/dev/null)
+    dump_rc=0
+    if [[ "$CONTAINER_RUNTIME_NAME" == *.exe ]]; then
+        # A Windows client does not resolve a WSL path like a Linux client.
+        # Stream the actual archive; only the disposable container writes a copy.
+        ADBDUMP_OUT=""
+        if [[ -f "$APK_PATH" ]]; then
+            ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -i --network none alpine:latest \
+                sh -c 'cat > /tmp/routerfw-scan.apk && exec apk adbdump /tmp/routerfw-scan.apk' < "$APK_PATH") || dump_rc=$?
+        fi
+    elif (( CHECK_ONLY )); then
+        # adbdump reads only the mounted APK; do not allocate another network.
+        # Keep runtime stderr visible, so engine failures are diagnosable.
+        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm --network none -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" </dev/null) || dump_rc=$?
+    else
+        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" 2>/dev/null)
+    fi
 
-    if [ -z "$ADBDUMP_OUT" ]; then
+    if [ -z "$ADBDUMP_OUT" ] || (( dump_rc != 0 )); then
         log_error "$T_PARSE_FAIL: $APK_NAME"
         ((WARNINGS++))
         echo ""
@@ -167,6 +193,14 @@ for APK_PATH in "${APK_FILES[@]}"; do
         ((WARNINGS++))
         echo ""
         ((SCANNED++))
+        continue
+    fi
+
+    if (( CHECK_ONLY )) && [ -z "$PKG_ARCH" ]; then
+        log_error "$T_PARSE_FAIL: $APK_NAME ($(hui Scan_Architecture) $(hui Scan_Undefined))"
+        ((WARNINGS++))
+        ((SCANNED++))
+        echo ""
         continue
     fi
 
@@ -196,6 +230,16 @@ for APK_PATH in "${APK_FILES[@]}"; do
         NAME_MISMATCH=true
     fi
 
+    if (( CHECK_ONLY )); then
+        # Check the literal canonical name. Parsing the suffix can misidentify
+        # a hyphen in a package's version as part of the package name.
+        if [[ "$APK_NAME" == "${PKG_NAME}-${PKG_VERSION}.apk" ]]; then
+            NAME_MISMATCH=false
+        else
+            NAME_MISMATCH=true
+        fi
+    fi
+
     if [ "$NAME_MISMATCH" = true ]; then
         echo -e "    ${C_YEL}--- $T_NAME_WARN ---${C_RST}"
         echo -e "${T_NAME_FILE} $APK_NAME"
@@ -205,7 +249,9 @@ for APK_PATH in "${APK_FILES[@]}"; do
         CORRECT_NAME="${PKG_NAME}-${PKG_VERSION}.apk"
         CORRECT_PATH="$APK_DIR/$CORRECT_NAME"
 
-        if [ "$CORRECT_NAME" != "$APK_NAME" ]; then
+        if (( CHECK_ONLY )); then
+            ((WARNINGS++))
+        elif [ "$CORRECT_NAME" != "$APK_NAME" ]; then
             printf '%s: ' "$(hui Scan_RenamePrompt "$APK_NAME" "$CORRECT_NAME")"
             if ! read -r choice || [[ -n "$choice" && "${choice,,}" != y ]]; then
                 echo -e "    ${C_GRY}  $T_SKIPPED${C_RST}"
@@ -238,6 +284,9 @@ for APK_PATH in "${APK_FILES[@]}"; do
             log_warn "$(hui Scan_ArchComparison "$T_ARCH_WARN_DETAIL" "$PKG_ARCH" "$TARGET_ARCH")"
             ((WARNINGS++))
         fi
+    elif (( CHECK_ONLY )); then
+        log_warn "$(hui Scan_ArchComparison "$(hui Scan_Unchecked)" "$PKG_ARCH" "$(hui Scan_Undefined)")"
+        ((WARNINGS++))
     else
         log_info "$PKG_ARCH ($(hui Scan_Unchecked))"
     fi
@@ -251,7 +300,7 @@ printf "${T_DONE}\n" "$SCANNED" "$RENAMED" "$WARNINGS"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # Язык для паузы (передаётся от билдера)
-if [ -t 0 ]; then
+if (( ! CHECK_ONLY )) && [ -t 0 ]; then
     printf '\n %s ' "$(hui Scan_Enter)"
     read -r
 fi
@@ -260,4 +309,4 @@ if [ "$WARNINGS" -gt 0 ]; then
     exit 1
 fi
 exit 0
-# checksum:MD5=cc1652aeac8de44b73b2884f6395a456
+# checksum:MD5=6bd039f33ff306c527338ce436787e8a

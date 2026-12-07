@@ -21,7 +21,7 @@
 | Image Builder images | Modern Ubuntu 24.04; legacy Ubuntu 20.04 | Проверено по Dockerfile |
 | Source Builder images | Modern Ubuntu 24.04; legacy Ubuntu 18.04 | Проверено по Dockerfile |
 | Compose | Базовые Docker Compose файлы + отдельные Podman overrides для IB/SB | OK |
-| Массовая сборка | `build-all` поддерживается только для IB; Bash parallel, Windows sequential; SB отклоняется | Проверено в обоих builder |
+| Массовая сборка | `build-all` поддерживается только для IB; Bash parallel, Windows CLI sequential, menu A queues up to six; SB отклоняется | Проверено в обоих builder |
 | Cleanup | Global Docker/Podman prune отключён в меню и CLI | OK |
 | Профили | Универсальные `.conf`, legacy migration `PKGS` / `EXTRA_IMAGE_NAME` | OK |
 | Приватные данные | `custom_files`, `custom_packages`, `src_packages`, `custom_patches` исключены из обычного AI-анализа | Правило сохранено |
@@ -82,7 +82,7 @@ This is a dated verification snapshot, not a guarantee that the repository is de
 | Image Builder images | Modern Ubuntu 24.04; legacy Ubuntu 20.04 | Verified from Dockerfiles |
 | Source Builder images | Modern Ubuntu 24.04; legacy Ubuntu 18.04 | Verified from Dockerfiles |
 | Compose | Docker Compose base files plus separate Podman overrides for IB/SB | OK |
-| Mass build | `build-all` is IB-only; Bash parallel, Windows sequential; SB rejects it | Verified in both builders |
+| Mass build | `build-all` is IB-only; Bash parallel, Windows CLI sequential, menu A queues up to six; SB rejects it | Verified in both builders |
 | Cleanup | Global Docker/Podman prune is disabled in menu and CLI | OK |
 | Profiles | Shared `.conf` model; legacy `PKGS` / `EXTRA_IMAGE_NAME` migration | OK |
 | Private data | `custom_files`, `custom_packages`, `src_packages`, `custom_patches` remain outside routine AI analysis | Rule preserved |
@@ -122,4 +122,4 @@ Release 4.71 records 53 passing Windows tests. Argument preservation across `CAL
 - Checked relative links and checksum footers for modified files.
 
 **Not tested in this audit:** real firmware builds, local Windows runtime, Docker/Podman execution, and local ShellCheck. Builder source-code changes are outside this documentation slice.
-# checksum:MD5=1d0965d0e685f912fe68319b2bf34c21
+# checksum:MD5=5f053d8639a84ce7f51b1453ae36c8be

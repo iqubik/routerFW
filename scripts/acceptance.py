@@ -3268,7 +3268,7 @@ def interactive_args():
         if choose(title, [tr("cancel"), tr("start")]) == tr("cancel"):
             return None
     if command == "run":
-        reference = input(tr("accept_reference_path")).strip()
+        reference = input(tr("accept_reference_path") + " ").strip()
         if reference:
             argv.extend(["--reference-report", reference])
     return argv

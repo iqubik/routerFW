@@ -94,7 +94,7 @@
 | 命令 | 简写 | 参数 | 操作 |
 |--------|--------|-----------|--------|
 | `build` | `b` | 配置编号或名称 | 构建一个配置 |
-| `build-all` | `a`、`all` | — | 构建所有 Image Builder 配置；Bash 并行执行，Windows 顺序执行 |
+| `build-all` | `a`、`all` | — | 构建所有 Image Builder 配置；Bash 并行执行，Windows 命令行顺序执行；Windows 菜单中的 **A** 最多并行构建六个配置，工作进程退出后自动补上下一项。批量构建没有独立窗口或交互提示，各配置的日志保存在 `firmware_output/.build_logs`。可用 `ROUTERFW_JOBS=1..6` 降低上限 |
 | `edit` | `e` | [id] | 配置编辑器 |
 | `menuconfig` | `k` | \<id\> | Menuconfig（仅 Source） |
 | `import` | `i` | \<id\> | 导入 IPK（仅 Source） |
@@ -170,6 +170,8 @@
 可以从**自己的** Image Builder 镜像构建固件，无需每次从互联网下载。
 
 * **配置中的本地路径：** 可以将 `IMAGEBUILDER_URL` 从网址换成磁盘上的归档路径，例如源码模式刚完成的产物。构建器使用 `firmware_output` 中的镜像，无需下载。
+
+**下载 ImageBuilder。** 如果官方源连续 35 秒低于 256 KiB/s，构建器会尝试备用源：OpenWrt 使用归档服务器，ImmortalWrt 使用 NJU、USTC 和 PKU 镜像。下载结果会使用 `IMAGEBUILDER_SHA256` 或官方发布的 `sha256sums` 校验。普通构建通过 `firmware_output/.ib-archive-cache` 复用已校验的归档；指定验收运行 ID 时不使用此共享缓存。在配置中设置 `IMAGEBUILDER_MIN_KIB_S=0` 可禁用因速度不足而切换来源。每个源的默认超时为 1800 秒，可用 `IMAGEBUILDER_DOWNLOAD_MAX_SECONDS` 修改。使用自定义 HTTPS 镜像时，请设置 `IMAGEBUILDER_MIRROR_URL` 并固定 SHA-256。 ImmortalWrt 的校验和取自官方发布源，而不是镜像。对于内容会变化的快照，每次都会刷新校验和列表。
 * **提示更新配置：** Source Builder 成功后，程序会在输出目录中查找新的 Image Builder 文件（`.tar.zst`），并询问是否将路径写入 `.conf`。接受后，下次默认使用该本地镜像。
 
 > **💡 工作流程：** 从源码构建固件 → 在输出目录得到自己的 Image Builder → 下次运行时程序提示加入配置 → 随后快速构建使用本地镜像。
@@ -438,4 +440,4 @@ Git 活跃度图：
 ---
 
 [项目审计](docs/audit.zh.md)
-# checksum:MD5=5f474897067f953b1688238ba8956bac
+# checksum:MD5=73779d1d3b70969bdf715a84a39f2b95

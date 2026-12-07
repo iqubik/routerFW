@@ -18,7 +18,7 @@
 | Image Builder 镜像 | 现代版 Ubuntu 24.04；旧版 Ubuntu 20.04 | 已核对 Dockerfile |
 | Source Builder 镜像 | 现代版 Ubuntu 24.04；旧版 Ubuntu 18.04 | 已核对 Dockerfile |
 | Compose | Docker Compose 基础文件，加上 IB/SB 各自独立的 Podman 覆盖文件 | 通过 |
-| 批量构建 | `build-all` 仅支持 IB；Bash 并行，Windows 顺序执行；SB 拒绝此命令 | 已核对两个构建器 |
+| 批量构建 | `build-all` 仅支持 IB；Bash 并行，Windows 命令行顺序执行，菜单 A 最多并行六项；SB 拒绝此命令 | 已核对两个构建器 |
 | 清理 | 菜单和 CLI 均禁用 Docker/Podman 全局 prune | 通过 |
 | 配置 | 共用 `.conf` 模型；支持迁移旧字段 `PKGS` / `EXTRA_IMAGE_NAME` | 通过 |
 | 私有数据 | `custom_files`、`custom_packages`、`src_packages`、`custom_patches` 不纳入日常 AI 分析 | 规则保留 |
@@ -58,4 +58,4 @@
 - 已检查更改文件的相对链接和校验和页脚。
 
 **本审计未测试：** 真实固件构建、Windows 本地运行时、Docker/Podman 实际运行及本地 ShellCheck。构建器源码变更不属于本文范围。
-# checksum:MD5=2e2eb51626f0df9abb72a9803129f787
+# checksum:MD5=e2577fcff4a7c1c1db0b2ecf0c89d016

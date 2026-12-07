@@ -19,6 +19,7 @@ services:
       - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-}
       - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./ib_builder.sh:/ib_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ./ib_download.py:/ib_download.py${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
     command: /bin/bash /ib_builder.sh
 
@@ -41,10 +42,11 @@ services:
       - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-}
       - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./ib_builder.sh:/ib_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ./ib_download.py:/ib_download.py${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
     command: /bin/bash /ib_builder.sh
 
 volumes:
   imagebuilder-cache:
   ipk-cache:
-# checksum:MD5=34decf1b4bdf5f56248ae5c4ad05fd11
+# checksum:MD5=854dcd6141fe83b19695a1faa3714475

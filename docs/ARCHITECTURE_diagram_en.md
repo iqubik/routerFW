@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{IMAGE mode?}
     A_MODE --> |no| A_BLOCKED[Source build-all disabled\nreturn to menu]
-    A_MODE --> |yes| A_RUN[Log dir: firmware_output/.build_logs/<ts>\nBash: parallel, ROUTERFW_JOBS limit\nWindows: sequential]
+    A_MODE --> |yes| A_RUN[Log dir: firmware_output/.build_logs/<ts>\nBash: parallel, ROUTERFW_JOBS limit\nWindows: CLI sequential, menu A queues up to six]
     A_RUN --> A_WAIT[Spinner, wait all\nper-profile result + time]
     A_WAIT --> MENU
 
@@ -125,7 +125,7 @@ To choose mode in one command, use the `ib`/`src` prefix. Mode toggle (key **M**
 | Command | Short | Arguments | Action |
 |--------|--------|-----------|--------|
 | `build` | `b` | \<id\> — number or profile name | Build one profile |
-| `build-all` | `a`, `all` | — | Image Builder only; Bash parallel, Windows sequential; rejected in Source Builder |
+| `build-all` | `a`, `all` | — | Image Builder only; Bash parallel, Windows CLI sequential, menu A queues up to six; rejected in Source Builder |
 | `edit` | `e` | [id] | Profile editor (no id = interactive choice from list) |
 | `menuconfig` | `k` | \<id\> | Menuconfig (SOURCE only) |
 | `import` | `i` | \<id\> | Import IPK/APK (SOURCE only, APK support since v4.50) |
@@ -329,4 +329,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=995319b23f02c1b360d2496383331098
+# checksum:MD5=f3bcef0b76d97bc2ace7a402bb9698b2

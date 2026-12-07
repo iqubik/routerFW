@@ -43,6 +43,7 @@ FILES=(
     "system/podman-compose.yaml"
     "system/podman-compose-src.yaml"
     "system/ib_builder.sh"
+    "system/ib_download.py"
     "system/src_builder.sh"
     "system/src_prebuilt.sh"
     "system/overlay_permissions.sh"
@@ -139,11 +140,10 @@ FILES=(
     "scripts/hooks.sh"
     "scripts/upgrade.sh"
     "scripts/packager.sh"
-    "profiles/giga_24105_main_full.conf"
-    "profiles/rax3000m_emmc_test_new.conf"
+    "profiles/giga_24104_immortal_full.conf"
+    "profiles/netcore_n60_pro_25120_ow_full.conf"
     "profiles/tplink_841n_v9_190710_full.conf"
     "profiles/friendlyarm_nanopi_r3s_24105_ow_full.conf"
-    "custom_files/rax3000m_emmc_test_new/hooks.sh"
 )
 
 TEMP_DIR="temp_packer_sh"

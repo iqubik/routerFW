@@ -49,6 +49,57 @@ class LauncherDialogueTests(unittest.TestCase):
             text=True, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=10, cwd=self.root, env=env)
 
+    def configure_cleanup_engine(self, *, fail="", unlabelled=False):
+        docker = self.bin / "docker"
+        docker.write_text("""#!/bin/sh
+printf '%s\\n' "$*" >> "$ROUTERFW_DIALOGUE_TEST_LOG"
+case "$*" in
+  'ps -aq --filter label=com.docker.compose.project=build_fixture')
+    [ '__FAIL__' = ps ] && exit 42
+    printf '%s\\n' abcdef123456 ;;
+  'ps -aq --filter label=com.docker.compose.project=build_neighbour')
+    printf '%s\\n' bcdef1234567 ;;
+  'volume ls -q')
+    [ '__FAIL__' = list ] && exit 42
+    printf '%s\\n' build_fixture_imagebuilder-cache build_fixture_neighbour_imagebuilder-cache srcbuild_fixture_src-workdir ;;
+  'volume ls -q --filter label=com.docker.compose.project=build_fixture')
+    [ '__UNLABELLED__' = yes ] || printf '%s\\n' build_fixture_imagebuilder-cache ;;
+  'rm -f abcdef123456')
+    [ '__FAIL__' = rm ] && exit 42 ;;
+  'volume rm build_fixture_imagebuilder-cache')
+    [ '__FAIL__' = volume ] && exit 42 ;;
+esac
+exit 0
+""".replace("__FAIL__", fail).replace("__UNLABELLED__", "yes" if unlabelled else "no"))
+
+    def test_full_reset_runtime_isolated_to_exact_project_and_mode(self):
+        self.configure_cleanup_engine()
+        (self.root / "profiles/fixture_neighbour.conf").write_bytes(self.profile.read_bytes())
+        neighbour = self.ib_output.parent / "fixture_neighbour"
+        neighbour.mkdir()
+        (neighbour / "keep").touch()
+        result = self.invoke("", "ib", "clean", "3", "fixture")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        calls = self.docker_log.read_text().splitlines()
+        self.assertIn("ps -aq --filter label=com.docker.compose.project=build_fixture", calls)
+        self.assertIn("rm -f abcdef123456", calls)
+        self.assertIn("volume rm build_fixture_imagebuilder-cache", calls)
+        self.assertEqual([line for line in calls if line.startswith(("rm ", "volume rm"))],
+                         ["rm -f abcdef123456", "volume rm build_fixture_imagebuilder-cache"])
+        self.assertNotIn("name=^", "\n".join(calls))
+        self.assertTrue((neighbour / "keep").is_file())
+        self.assertFalse((self.ib_output / "sample.bin").exists())
+
+    def test_runtime_failure_never_erases_output_or_reports_success(self):
+        for fail in ("ps", "rm", "list", "volume", "unlabelled"):
+            with self.subTest(stage=fail):
+                self.configure_cleanup_engine(fail=fail, unlabelled=(fail == "unlabelled"))
+                result = self.invoke("", "ib", "clean", "3", "fixture")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Cleanup stopped", result.stdout)
+                self.assertNotIn("Full cleanup completed", result.stdout)
+                self.assertTrue((self.ib_output / "sample.bin").is_file())
+
     def test_interactive_full_reset_preview_and_empty_confirmation_do_not_delete(self):
         result = self.invoke("c\n3\n1\n\n\n0\n\n")
         self.assertEqual(result.returncode, 0, result.stdout)

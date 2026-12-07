@@ -5,7 +5,10 @@ rem CLI: --lang=RU, EN, FA, ZH или -l RU, EN, FA, ZH — язык. [ib|src] �
 set "VER_NUM=4.71"
 
 setlocal enabledelayedexpansion
+set "ROUTERFW_QUEUE_CHILD="
+set "ROUTERFW_BATCH_BAT="
 if /i "%~1"=="--child-build-window" goto CHILD_BUILD_WINDOW
+if /i "%~1"=="--queued-build" goto QUEUED_BUILD
 if exist "system\version.env" (
   for /f "usebackq tokens=1,* delims==" %%A in ("system\version.env") do (
     if /i "%%A"=="ROUTERFW_VERSION" set "VER_NUM=%%B"
@@ -708,22 +711,26 @@ if defined ROUTERFW_TEST_BUILD_STATUS (
     if defined CLI_CMD exit /b %ROUTERFW_TEST_BUILD_STATUS%
     goto MENU
 )
-if not defined CLI_CMD if not defined ROUTERFW_TEST_BUILD_STATUS (
-    for /L %%i in (1,1,%count%) do (
-        set "CURRENT_CONF=!profile[%%i]!"
-        call :BUILD_ROUTINE "!CURRENT_CONF!"
-        >nul 2>&1 <nul timeout /t 1 /nobreak
+if not defined CLI_CMD (
+    set "ROUTERFW_QUEUE_COUNT=!count!"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "system\build_queue.ps1"
+    set "QUEUE_STATUS=!errorlevel!"
+    set "ROUTERFW_QUEUE_COUNT="
+    if "!QUEUE_STATUS!"=="0" (
+        echo !L_ALL_BUILDS_DONE!
+    ) else (
+        echo !L_BUILD_FATAL! !L_EXIT_CODE_LABEL! !QUEUE_STATUS!
     )
-    echo !L_BUILD_LAUNCHED!
     pause
     goto MENU
 )
+set "ROUTERFW_BATCH_BAT=1"
 set "OVERALL_STATUS=0"
 set "SUCCESS_LIST="
 set "FAILED_LIST="
 for /L %%i in (1,1,%count%) do (
     set "CURRENT_CONF=!profile[%%i]!"
-    call :BUILD_ROUTINE "!CURRENT_CONF!"
+    call :BUILD_ROUTINE "!CURRENT_CONF!" <nul
     set "BUILD_STATUS=!errorlevel!"
     set "CURRENT_ID=!CURRENT_CONF:.conf=!"
     if "!BUILD_STATUS!"=="0" (
@@ -964,6 +971,7 @@ goto CONFIRM_CLEAN
 :CLEAN_SINGLE_PROFILE_ONLY
 echo !L_CLEAN_SOFT_ALL_ERR!
 echo !L_CLEAN_SOFT_ALL_HINT!
+if defined CLI_CLEAN_YES exit /b 1
 pause
 goto SELECT_PROFILE_FOR_CLEAN
 
@@ -1042,243 +1050,125 @@ if defined CLI_CLEAN_YES exit /b 1
 pause
 goto CLEAN_MENU
 
-:: --- ХЕЛПЕР ДЛЯ УДАЛЕНИЯ ТОМОВ (SMART & VERBOSE) ---
-:: %1 - Часть имени тома (например src-workdir) или тег
-:: %2 - Профиль (или ALL)
-:HELPER_DEL_VOLUME
-set "V_TAG=%~1"
-set "P_ID=%~2"
-set "FOUND_ANY="
+rem Runtime cleanup only trusts exact Compose project labels and exact volume names.
+:CLEAN_RUNTIME_ERROR
+echo !L_CLEAN_RUNTIME_FAILED! 1>&2
+if defined CLI_CLEAN_YES exit /b 1
+pause
+goto CLEAN_MENU
 
-if "%P_ID%"=="ALL" (
-    echo   !L_VOL_SEARCH_ALL! !C_VAL!%V_TAG%!C_RST!
-    rem Ищем по регулярному выражению в конце имени
-    for /f "tokens=*" %%v in ('%CONTAINER_EXE% volume ls -q ^| findstr /R /C:"^build_.*_%V_TAG%$" /C:"^srcbuild_.*_%V_TAG%$"') do (
-        call :DO_DELETE_VOL "%%v"
-        set "FOUND_ANY=1"
-    )
-) else (
-    echo   !L_VOL_SEARCH_PROF! !C_VAL!%P_ID%!C_RST! ... %V_TAG%
-    rem Формируем список потенциальных имен
-    set "patterns=build_%P_ID%_%V_TAG% srcbuild_%P_ID%_%V_TAG%"
-    for %%v in (!patterns!) do (
-        rem Проверяем, существует ли том, перед попыткой удаления (чтобы не спамить ошибками)
-        %CONTAINER_EXE% volume inspect %%v >nul 2>&1
-        if not errorlevel 1 (
-            call :DO_DELETE_VOL "%%v"
-            set "FOUND_ANY=1"
+:CLEAN_RUNTIME_TARGETS
+if not "!CLEAN_TARGET_ALL!"=="1" (
+    set "CLEAN_PROFILE=!TARGET_PROFILE_ID!"
+    call :CLEAN_RUNTIME_PROJECT
+    exit /b !errorlevel!
+)
+rem Do not enumerate similarly named projects from other worktrees or modes.
+for /L %%i in (1,1,!count!) do (
+    set "CLEAN_PROFILE=!profile[%%i]!"
+    if defined CLEAN_PROFILE (
+        set "CLEAN_PROFILE=!CLEAN_PROFILE:~0,-5!"
+        if /i not "!CLEAN_PROFILE!"=="ALL" (
+            call :CLEAN_RUNTIME_PROJECT
+            if errorlevel 1 exit /b 1
         )
     )
 )
+exit /b 0
 
-if not defined FOUND_ANY (
-    echo   !L_R_NOTHING!
-)
-exit /b
+:CLEAN_RUNTIME_PROJECT
+set "SAFE_TOKEN=!CLEAN_PROFILE!"
+call :IS_SAFE_PROFILE_TOKEN
+if errorlevel 1 exit /b 1
+set "CLEAN_COMPOSE_PROJECT="
+if "!BUILD_MODE!"=="SOURCE" set "CLEAN_COMPOSE_PROJECT=srcbuild_!CLEAN_PROFILE!"
+if "!BUILD_MODE!"=="IMAGE" set "CLEAN_COMPOSE_PROJECT=build_!CLEAN_PROFILE!"
+if not defined CLEAN_COMPOSE_PROJECT exit /b 1
+powershell -NoProfile -Command ^
+    "$ErrorActionPreference='Stop'; function Runtime([string[]]$a) { $result=@(& $env:CONTAINER_EXE @a); if ($LASTEXITCODE -ne 0) { throw ('CLEAN_RUNTIME_COMMAND_FAILED: '+($a -join ' ')) }; $result }; try { " ^
+    "$project=$env:CLEAN_COMPOSE_PROJECT; $labels=@('com.docker.compose.project'); if ([IO.Path]::GetFileNameWithoutExtension($env:CONTAINER_EXE) -eq 'podman') { $labels += 'io.podman.compose.project' }; " ^
+    "$ids=@(); $owned=@(); $all=@(Runtime @('volume','ls','-q')); foreach ($key in $labels) { $filter='label='+$key+'='+$project; $ids+=@(Runtime @('ps','-aq','--filter',$filter)); $owned+=@(Runtime @('volume','ls','-q','--filter',$filter)) }; " ^
+    "$expected=@($env:CLEAN_VOLUME_TAGS.Split(' ') | ForEach-Object { $project+'_'+$_ }); $volumes=@(); foreach ($v in $expected) { if ($all -ccontains $v) { if ($owned -cnotcontains $v) { throw ('CLEAN_VOLUME_OWNERSHIP_UNKNOWN: '+$env:L_CLEAN_UNOWNED_VOLUME+' '+$v) }; $volumes+=$v } }; " ^
+    "$ids=@($ids | Sort-Object -Unique); foreach ($id in $ids) { if ($id -cnotmatch '^[a-f0-9]{12,64}$') { throw 'CLEAN_INVALID_CONTAINER_ID' } }; " ^
+    "if ($ids.Count) { [Console]::WriteLine('  '+$env:L_LOCK_REL+' '+$env:CLEAN_PROFILE) }; foreach ($id in $ids) { Runtime @('rm','-f',$id) | Out-Null; [Console]::WriteLine('  '+$id) }; " ^
+    "if ($volumes.Count) { [Console]::WriteLine('  '+$env:L_VOL_SEARCH_PROF+' '+$env:CLEAN_PROFILE) }; foreach ($v in $volumes) { Runtime @('volume','rm',$v) | Out-Null; [Console]::WriteLine('  '+$env:L_VOL_DEL+' '+$v) }; " ^
+    "if (-not ($ids.Count -or $volumes.Count)) { [Console]::WriteLine('  '+$env:CLEAN_PROFILE+': '+$env:L_R_NOTHING) }; exit 0 " ^
+    "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }"
+exit /b %errorlevel%
 
-:DO_DELETE_VOL
-set "vol_name=%~1"
-echo   !L_VOL_DEL! !vol_name!
-:: Удаляем без подавления ошибок (2>nul), чтобы видеть причину (Locked/In use)
-%CONTAINER_EXE% volume rm !vol_name! >nul
-if not errorlevel 1 (
-    echo     - !L_R_OK!
-) else (
-    echo     - !L_R_ERR!
-)
-exit /b
-
-:: --- ХЕЛПЕР ДЛЯ СНЯТИЯ БЛОКИРОВОК (Удаление контейнеров) ---
-:HELPER_RELEASE_LOCKS
-set "P_ID=%~1"
-
-:: Настройка заглушек (нужны для корректной работы docker-compose команд)
-set "SELECTED_CONF=dummy"
-set "HOST_FILES_DIR=./custom_files"
-set "HOST_OUTPUT_DIR=./firmware_output"
-
-if "%P_ID%"=="ALL" goto REL_ALL
-goto REL_SINGLE
-
-:REL_ALL
-echo   !L_LOCK_REL_ALL!
-if "%BUILD_MODE%"=="IMAGE" (
-    set "d_filter=name=^build_"
-) else (
-    set "d_filter=name=^srcbuild_"
-)
-
-set "c_found="
-for /f "tokens=*" %%c in ('%CONTAINER_EXE% ps -aq --filter "!d_filter!"') do (
-    echo   !L_KILL_CONTAINER! %%c
-    %CONTAINER_EXE% rm -f %%c
-    set "c_found=1"
-)
-if not defined c_found echo   !L_R_NOTHING!
-exit /b
-
-:REL_SINGLE
-echo   !L_LOCK_REL_PROF! !C_VAL!%P_ID%!C_RST!
-if "%BUILD_MODE%"=="IMAGE" (
-    set "PROJ_NAME=build_%P_ID%"
-    set "YAML_FILE=system/docker-compose.yaml"
-    set "d_filter=name=^build_%P_ID%"
-) else (
-    set "PROJ_NAME=srcbuild_%P_ID%"
-    set "YAML_FILE=system/docker-compose-src.yaml"
-    set "d_filter=name=^srcbuild_%P_ID%"
-)
-
-:: 1. Сначала пробуем штатную остановку через Compose
-%CONTAINER_EXE% ps -q --filter "name=%PROJ_NAME%" | findstr "^" >nul
-if not errorlevel 1 (
-    echo   !L_SRV_DOWN!
-    set "COMPOSE_BASE_FILE=!YAML_FILE!"
-    call :RUN_COMPOSE -p !PROJ_NAME! down
-) else (
-    echo   !L_SRV_ALREADY_DOWN!
-)
-
-:: 2. АГРЕССИВНАЯ ЗАЧИСТКА (Fix для "volume is in use")
-:: Ищем любые остатки контейнеров с этим именем, даже если Compose их не видит
-for /f "tokens=*" %%c in ('%CONTAINER_EXE% ps -aq --filter "!d_filter!"') do (
-    echo   !L_KILL_ORPHAN! %%c
-    %CONTAINER_EXE% rm -f %%c >nul 2>&1
-)
-exit /b
-
-:: --- SOURCE ACTIONS ---
 :EXEC_SRC_SOFT
-if "%TARGET_PROFILE_ID%"=="ALL" (
-    echo !C_ERR!!L_CLEAN_SOFT_ALL_ERR!!C_RST!
-    echo !L_CLEAN_SOFT_ALL_HINT!
-    pause
-    goto CLEAN_MENU
-)
+if "%TARGET_PROFILE_ID%"=="ALL" goto CLEAN_SINGLE_PROFILE_ONLY
 echo !L_CLEAN_START_CONTAINER!
 set "SELECTED_CONF=%TARGET_PROFILE_NAME%"
 set "HOST_FILES_DIR=./custom_files/%TARGET_PROFILE_ID%"
 set "HOST_OUTPUT_DIR=./firmware_output/sourcebuilder/%TARGET_PROFILE_ID%"
 set "PROJ_NAME=srcbuild_%TARGET_PROFILE_ID%"
-
-:: Запускаем make clean с полным выводом в консоль
 set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml"
-call :RUN_COMPOSE -p %PROJ_NAME% run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && if [ -f Makefile ]; then echo '[CMD] make clean'; make clean; echo '[DONE] Clean Completed'; else echo '[WARN] Makefile not found'; fi"
-echo.
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+call :RUN_COMPOSE -p %PROJ_NAME% run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && if [ -f Makefile ]; then make clean; fi"
+if errorlevel 1 goto CLEAN_RUNTIME_ERROR
+goto CLEAN_RUNTIME_DONE
 
 :EXEC_SRC_WORK
-call :HELPER_RELEASE_LOCKS "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "src-workdir" "%TARGET_PROFILE_ID%"
-echo !L_CLEAN_DONE_WORK!
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+set "CLEAN_VOLUME_TAGS=src-workdir"
+set "CLEAN_RUNTIME_DONE_TEXT=!L_CLEAN_DONE_WORK!"
+goto CLEAN_VOLUMES_ONLY
 
 :EXEC_SRC_DL
-call :HELPER_RELEASE_LOCKS "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "src-dl-cache" "%TARGET_PROFILE_ID%"
-echo !L_CLEAN_DONE_DL!
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+set "CLEAN_VOLUME_TAGS=src-dl-cache"
+set "CLEAN_RUNTIME_DONE_TEXT=!L_CLEAN_DONE_DL!"
+goto CLEAN_VOLUMES_ONLY
 
 :EXEC_SRC_CCACHE
-call :HELPER_RELEASE_LOCKS "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "src-ccache" "%TARGET_PROFILE_ID%"
-echo !L_CLEAN_DONE_CC!
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+set "CLEAN_VOLUME_TAGS=src-ccache"
+set "CLEAN_RUNTIME_DONE_TEXT=!L_CLEAN_DONE_CC!"
+goto CLEAN_VOLUMES_ONLY
 
 :EXEC_SRC_TMP
-if "%TARGET_PROFILE_ID%"=="ALL" (
-    echo !C_ERR!!L_CLEAN_SOFT_ALL_ERR!!C_RST!
-    echo !L_CLEAN_SOFT_ALL_HINT!
-    pause
-    goto CLEAN_MENU
-)
+if "%TARGET_PROFILE_ID%"=="ALL" goto CLEAN_SINGLE_PROFILE_ONLY
 echo !L_CLEAN_START_CONTAINER!
 set "SELECTED_CONF=%TARGET_PROFILE_NAME%"
 set "HOST_FILES_DIR=./custom_files/%TARGET_PROFILE_ID%"
 set "HOST_OUTPUT_DIR=./firmware_output/sourcebuilder/%TARGET_PROFILE_ID%"
 set "PROJ_NAME=srcbuild_%TARGET_PROFILE_ID%"
-
-:: Запускаем удаление tmp внутри контейнера
 set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml"
-call :RUN_COMPOSE -p %PROJ_NAME% run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && echo '[CMD] rm -rf tmp/' && rm -rf tmp/ && echo '[DONE] Index/Tmp cleaned'"
-echo.
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+call :RUN_COMPOSE -p %PROJ_NAME% run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && rm -rf tmp/"
+if errorlevel 1 goto CLEAN_RUNTIME_ERROR
+goto CLEAN_RUNTIME_DONE
 
 :EXEC_SRC_ALL
 echo !L_CLEAN_FULL_RESET! SourceBuilder !C_VAL!!TARGET_PROFILE_NAME!!C_RST!
-if not "%TARGET_PROFILE_ID%"=="ALL" (
-    set "PROJ_NAME=srcbuild_%TARGET_PROFILE_ID%"
-    set "SELECTED_CONF=dummy"
-    set "HOST_FILES_DIR=./custom_files"
-    set "HOST_OUTPUT_DIR=./firmware_output"
+set "CLEAN_VOLUME_TAGS=src-workdir src-dl-cache src-ccache"
+goto CLEAN_FULL_RESET
 
-    echo   !L_SRV_DOWN!
-    rem Показываем процесс удаления сетей и томов
-    set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml"
-    call :RUN_COMPOSE -p !PROJ_NAME! down -v
-) else (
-    call :HELPER_RELEASE_LOCKS "ALL"
-)
-
-:: Дочищаем специфические тома, если compose down пропустил (или для ALL режима)
-call :HELPER_DEL_VOLUME "src-workdir" "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "src-dl-cache" "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "src-ccache" "%TARGET_PROFILE_ID%"
-call :FULL_RESET_OUTPUT
-if errorlevel 1 goto CLEAN_OUTPUT_ERROR
-echo.
-echo !L_CLEAN_FULL_DONE!
-if defined CLI_CLEAN_YES exit /b 0
-pause
-goto CLEAN_MENU
-
-:: --- IMAGE ACTIONS ---
 :EXEC_IMG_SDK
-call :HELPER_RELEASE_LOCKS "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "imagebuilder-cache" "%TARGET_PROFILE_ID%"
-echo !L_CLEAN_DONE_SDK!
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+set "CLEAN_VOLUME_TAGS=imagebuilder-cache"
+set "CLEAN_RUNTIME_DONE_TEXT=!L_CLEAN_DONE_SDK!"
+goto CLEAN_VOLUMES_ONLY
 
 :EXEC_IMG_IPK
-call :HELPER_RELEASE_LOCKS "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "ipk-cache" "%TARGET_PROFILE_ID%"
-echo !L_CLEAN_DONE_IPK!
-pause
-if defined CLI_CLEAN_YES exit /b 0
-goto CLEAN_MENU
+set "CLEAN_VOLUME_TAGS=ipk-cache"
+set "CLEAN_RUNTIME_DONE_TEXT=!L_CLEAN_DONE_IPK!"
+goto CLEAN_VOLUMES_ONLY
 
 :EXEC_IMG_ALL
 echo !L_CLEAN_FULL_RESET! ImageBuilder !C_VAL!!TARGET_PROFILE_NAME!!C_RST!
-if not "%TARGET_PROFILE_ID%"=="ALL" (
-    set "PROJ_NAME=build_%TARGET_PROFILE_ID%"
-    set "SELECTED_CONF=dummy"
-    set "HOST_FILES_DIR=./custom_files"
-    set "HOST_OUTPUT_DIR=./firmware_output"
+set "CLEAN_VOLUME_TAGS=imagebuilder-cache ipk-cache"
+goto CLEAN_FULL_RESET
 
-    echo   !L_SRV_DOWN!
-    set "COMPOSE_BASE_FILE=system/docker-compose.yaml"
-    call :RUN_COMPOSE -p !PROJ_NAME! down -v
-) else (
-    call :HELPER_RELEASE_LOCKS "ALL"
-)
-call :HELPER_DEL_VOLUME "imagebuilder-cache" "%TARGET_PROFILE_ID%"
-call :HELPER_DEL_VOLUME "ipk-cache" "%TARGET_PROFILE_ID%"
+:CLEAN_VOLUMES_ONLY
+call :CLEAN_RUNTIME_TARGETS
+if errorlevel 1 goto CLEAN_RUNTIME_ERROR
+echo !CLEAN_RUNTIME_DONE_TEXT!
+goto CLEAN_RUNTIME_DONE
+
+:CLEAN_FULL_RESET
+call :CLEAN_RUNTIME_TARGETS
+if errorlevel 1 goto CLEAN_RUNTIME_ERROR
 call :FULL_RESET_OUTPUT
 if errorlevel 1 goto CLEAN_OUTPUT_ERROR
-echo.
 echo !L_CLEAN_FULL_DONE!
+
+:CLEAN_RUNTIME_DONE
 if defined CLI_CLEAN_YES exit /b 0
 pause
 goto CLEAN_MENU
@@ -2390,15 +2280,31 @@ if "%BUILD_MODE%"=="IMAGE" (
             )
             echo.
             echo [*] !L_APK_FOUND!
-            powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; & 'system/apk_scanner.ps1' -ProfileID '%PROFILE_ID%' -TargetArch '!TMP_ARCH!' -Lang '!SYS_LANG!'"
-            if !ERRORLEVEL! NEQ 0 (
-                echo.
-                echo [!] !L_APK_ISSUES!
-                set "SCAN_CHOICE="
-                set /p "SCAN_CHOICE="
-                if /i "!SCAN_CHOICE!"=="n" (
-                    echo !L_APK_CANCELLED!
+            if defined ROUTERFW_BATCH_BAT (
+                setlocal
+                set "ROUTERFW_CONTAINER_RUNTIME=!CONTAINER_EXE!"
+                powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "system\apk_scanner.ps1" -ProfileID "%PROFILE_ID%" -TargetArch "!TMP_ARCH!" -Lang "!SYS_LANG!" -CheckOnly <nul
+                if errorlevel 1 (
+                    endlocal
+                    if defined L_APK_BATCH_BLOCKED (
+                        echo [ERROR] !L_APK_BATCH_BLOCKED!
+                    ) else (
+                        echo [ERROR] !L_APK_ISSUES!
+                    )
                     exit /b 1
+                )
+                endlocal
+            ) else (
+                powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; & 'system/apk_scanner.ps1' -ProfileID '%PROFILE_ID%' -TargetArch '!TMP_ARCH!' -Lang '!SYS_LANG!'"
+                if !ERRORLEVEL! NEQ 0 (
+                    echo.
+                    echo [!] !L_APK_ISSUES!
+                    set "SCAN_CHOICE="
+                    set /p "SCAN_CHOICE="
+                    if /i "!SCAN_CHOICE!"=="n" (
+                        echo !L_APK_CANCELLED!
+                        exit /b 1
+                    )
                 )
             )
             echo.
@@ -2442,7 +2348,11 @@ set "HOST_PKGS_DIR=%HOST_PKGS_DIR%"
 set "HOST_PATCHES_DIR=%HOST_PATCHES_DIR%"
 set "HOST_OUTPUT_DIR=%REL_OUT_PATH%"
 set "COMPOSE_BASE_FILE=%COMPOSE_ARG%"
-call :RUN_COMPOSE -p %PROJ_NAME% down --remove-orphans >nul 2>&1
+if not defined ROUTERFW_QUEUE_CHILD call :RUN_COMPOSE -p %PROJ_NAME% down --remove-orphans >nul 2>&1
+if defined ROUTERFW_QUEUE_CHILD (
+    call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
+    exit /b !errorlevel!
+)
 if defined ROUTERFW_ACCEPTANCE_PROJECT (
     call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
 ) else (
@@ -2479,6 +2389,28 @@ for /f "usebackq eol=# tokens=1,* delims==" %%k in ("%LANG_FILE%") do (
     set "%%k=!_v!"
 )
 exit /b 0
+
+:QUEUED_BUILD
+chcp 65001 >nul
+if not "!BUILD_MODE!"=="IMAGE" exit /b 1
+set "SELECTED_CONF=!ROUTERFW_QUEUE_PROFILE!"
+if /i not "!SELECTED_CONF:~-5!"==".conf" exit /b 1
+call :VALIDATE_SELECTED_CONF
+if errorlevel 1 exit /b 1
+if not exist "profiles\!SELECTED_CONF!" exit /b 1
+rem Run in the supervised process and exit immediately after the result.
+set "CLI_CMD=BUILD"
+set "ROUTERFW_QUEUE_CHILD=1"
+set "ROUTERFW_BATCH_BAT=1"
+set "ROUTERFW_ACCEPTANCE_PROJECT="
+call :BUILD_ROUTINE "!SELECTED_CONF!"
+set "QUEUE_BUILD_RC=!errorlevel!"
+if "!QUEUE_BUILD_RC!"=="0" (
+    echo !L_FINISHED!
+) else (
+    echo !L_BUILD_FATAL! !L_EXIT_CODE_LABEL! !QUEUE_BUILD_RC!
+)
+exit /b !QUEUE_BUILD_RC!
 
 :CHILD_BUILD_WINDOW
 chcp 65001 >nul
@@ -2550,9 +2482,18 @@ exit /b 0
 ::  HELPERS
 :: =========================================================
 :PRINT_PROFILE_ROW
+setlocal EnableDelayedExpansion
 set "row_conf=%~1"
 set "p_id=%~2"
 set "row_idx=%~3"
+set "ROW_BG="
+set "ROW_END=!C_RST!"
+rem Keep status colors and the background between cells.
+set /a "ROW_ODD=row_idx & 1" >nul
+if "!ROW_ODD!"=="0" if not defined NO_COLOR if defined ESC (
+    set "ROW_BG=!ESC![48;5;235m"
+    set "C_RST=!ESC![39m"
+)
 set "fname_display=%~2"
 set "this_arch=--------"
 for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\%~1" ^| findstr "SRC_ARCH"`) do (
@@ -2576,7 +2517,8 @@ set "tmp_name=!fname_display!                                             "
 set "n_name=!tmp_name:~0,45!"
 set "tmp_arch=!this_arch!                    "
 set "n_arch=!tmp_arch:~0,20!"
-echo    !C_GRY![!C_KEY!!id_pad!!C_GRY!]!C_RST! !n_name! !C_LBL!!n_arch!!C_RST! !C_GRY![!st_f!!st_p!!st_s!!st_m!!st_h!!st_pt! !C_RST!^|!C_GRY! !st_oi! !st_os!]!C_RST!
+echo(!ROW_BG!   !C_GRY![!C_KEY!!id_pad!!C_GRY!]!C_RST! !n_name! !C_LBL!!n_arch!!C_RST! !C_GRY![!st_f!!st_p!!st_s!!st_m!!st_h!!st_pt! !C_RST!^|!C_GRY! !st_oi! !st_os!]!ROW_END!
+endlocal
 exit /b 0
 
 :CHECK_DIR
@@ -2651,4 +2593,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=8c36fe59680e4ef5b9a679ff8522cca1
+:: checksum:MD5=ef4923869ed5f1fecc9c5fbda822c643

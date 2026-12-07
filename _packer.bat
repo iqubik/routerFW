@@ -52,6 +52,7 @@ call :ADD_FILE "system/docker-compose-src.yaml"
 call :ADD_FILE "system/podman-compose.yaml"
 call :ADD_FILE "system/podman-compose-src.yaml"
 call :ADD_FILE "system/ib_builder.sh"
+call :ADD_FILE "system/ib_download.py"
 call :ADD_FILE "system/src_builder.sh"
 call :ADD_FILE "system/src_prebuilt.sh"
 call :ADD_FILE "system/overlay_permissions.sh"
@@ -61,6 +62,7 @@ call :ADD_FILE "system/src.dockerfile"
 call :ADD_FILE "system/src.dockerfile.legacy"
 call :ADD_FILE "system/create_profile.ps1"
 call :ADD_FILE "system/cleanup_output.ps1"
+call :ADD_FILE "system/build_queue.ps1"
 call :ADD_FILE "system/import_ipk.ps1"
 call :ADD_FILE "system/apk_scanner.ps1"
 call :ADD_FILE "system/version.env"
@@ -150,12 +152,11 @@ call :ADD_FILE "scripts\diag.sh"
 call :ADD_FILE "scripts\hooks.sh"
 call :ADD_FILE "scripts\upgrade.sh"
 call :ADD_FILE "scripts\packager.sh"
-call :ADD_FILE "profiles\giga_24105_main_full.conf"
-call :ADD_FILE "profiles\rax3000m_emmc_test_new.conf"
+call :ADD_FILE "profiles\giga_24104_immortal_full.conf"
+call :ADD_FILE "profiles\netcore_n60_pro_25120_ow_full.conf"
 
 call :ADD_FILE "profiles\tplink_841n_v9_190710_full.conf"
 call :ADD_FILE "profiles\friendlyarm_nanopi_r3s_24105_ow_full.conf"
-call :ADD_FILE "custom_files\rax3000m_emmc_test_new\hooks.sh"
 
 :: Настройки путей
 set "NEW_UNPACKER_FILE=_unpacker.bat.new"
@@ -436,4 +437,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=5a90cba3b922fd6d39478dd456302d65
+:: checksum:MD5=350486d8238a1ef4cd3ca99c51214e70

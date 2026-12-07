@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{是否为 IMAGE 模式？}
     A_MODE --> |否| A_BLOCKED[Source 禁用 build-all\n返回菜单]
-    A_MODE --> |是| A_RUN["日志：firmware_output/.build_logs/<ts>\nBash 并行，受 ROUTERFW_JOBS 限制\nWindows 顺序执行"]
+    A_MODE --> |是| A_RUN["日志：firmware_output/.build_logs/<ts>\nBash 并行，受 ROUTERFW_JOBS 限制\nWindows 命令行顺序执行，菜单 A 最多并行六项"]
     A_RUN --> A_WAIT[显示等待动画\n汇总每个配置的结果和耗时]
     A_WAIT --> MENU
 
@@ -127,7 +127,7 @@ flowchart TD
 | 命令 | 简写 | 参数 | 操作 |
 |--------|--------|-----------|--------|
 | `build` | `b` | \<id\>：编号或配置名 | 构建一个配置 |
-| `build-all` | `a`、`all` | — | 仅 Image Builder；Bash 并行、Windows 顺序执行；Source Builder 拒绝 |
+| `build-all` | `a`、`all` | — | 仅 Image Builder；Bash 并行、Windows 命令行顺序执行，菜单 A 最多并行六项；Source Builder 拒绝 |
 | `edit` | `e` | [id] | 配置编辑器（无 id 时交互选择） |
 | `menuconfig` | `k` | \<id\> | Menuconfig（仅 SOURCE） |
 | `import` | `i` | \<id\> | 导入 IPK/APK（仅 SOURCE，自 v4.50 支持 APK） |
@@ -331,4 +331,4 @@ flowchart TD
 | X | custom_patches/<id> 非空 |
 | OI | firmware_output/imagebuilder/<id> 中存在文件 |
 | OS | firmware_output/sourcebuilder/<id> 中存在文件 |
-# checksum:MD5=cea128d2d2e515c8295568e0b56dde92
+# checksum:MD5=a62f0f7b1c6fce7b49b741b589afff77

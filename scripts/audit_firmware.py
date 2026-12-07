@@ -129,7 +129,7 @@ def choose(title, choices, default=None):
         suffix = tr("default") if value == default else ""
         print(f"{paint(f'{index:2}.', 'blue', colors)} {paint(value, 'green' if value == default else 'cyan', colors)}{suffix}")
     prompt = tr("choose_number" if default in choices else "choose_number_required")
-    raw = input(paint(prompt, "yellow", colors)).strip()
+    raw = input(paint(prompt, "yellow", colors) + " ").strip()
     if not raw and default in choices:
         return default
     try:

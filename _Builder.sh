@@ -20,8 +20,9 @@ cleanup_runtime() {
 
 cleanup_interrupt() {
     echo -e "\n${C_ERR}[INTERRUPT]${C_RST} ${L_INT_CLEAN:-[INTERRUPT]}"
-    if [[ "${RUNTIME_READY:-0}" == "1" ]] && declare -F release_locks >/dev/null 2>&1; then
-        release_locks "ALL"
+    if [[ "${batch_active:-0}" == 1 ]]; then
+        trap '' SIGINT SIGTERM
+        cancel_batch_workers
     fi
     cleanup_runtime
     echo -e "${C_RST}"
@@ -316,6 +317,10 @@ run_compose() {
     local compose_attempt=1
     local compose_max_attempts=3
     local compose_status=0
+    local -a compose_deadline=()
+    if [ -n "${compose_call_timeout:-}" ]; then
+        compose_deadline=(timeout --foreground --kill-after=5 "$compose_call_timeout")
+    fi
     local f
     compose_files_for "$base"
     if [ "$CONTAINER_RUNTIME" = "podman" ]; then
@@ -362,7 +367,7 @@ run_compose() {
         for interactive_arg in "$@"; do
             case "$interactive_arg" in
                 -it|-ti|--tty|--interactive)
-                    env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@"
+                    "${compose_deadline[@]}" env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@"
                     compose_status=$?
                     [ -z "$compose_env_file" ] || rm -f -- "$compose_env_file"
                     return "$compose_status"
@@ -371,9 +376,9 @@ run_compose() {
         done
         while :; do
             compose_output_file=".routerfw-compose-output-$$-$RANDOM.log"
-            env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@" 2>&1 | tee "$compose_output_file"
+            "${compose_deadline[@]}" env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@" 2>&1 | tee "$compose_output_file"
             compose_status=${PIPESTATUS[0]}
-            if [ "$compose_status" -ne 0 ] \
+            if [ -z "${compose_call_timeout:-}" ] && [ "$compose_status" -ne 0 ] \
                 && [ "$compose_attempt" -lt "$compose_max_attempts" ] \
                 && grep -q "UtilAcceptVsock" "$compose_output_file" 2>/dev/null; then
                 rm -f -- "$compose_output_file"
@@ -387,7 +392,7 @@ run_compose() {
             return "$compose_status"
         done
     fi
-    env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@"
+    "${compose_deadline[@]}" env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@"
     compose_status=$?
     [ -n "$compose_env_file" ] && rm -f -- "$compose_env_file"
     return "$compose_status"
@@ -412,10 +417,102 @@ run_container() {
     "${CONTAINER_CMD[@]}" "$@"
 }
 
-# Isolate crashes so a CLI signal (for example, WSL Docker SIGBUS) does not leak Bash's wait diagnostic.
-runtime_probe() {
-    bash -c '"$@" </dev/null >/dev/null 2>&1; exit $?' routerfw-runtime-probe "$@" >/dev/null 2>&1
+# Bound discovery independently of any later build-time queue watchdog.
+runtime_probe_command() {
+    local -a guard=()
+    if command -v timeout >/dev/null 2>&1; then
+        # Keep timeout's default isolated group: TERM/KILL reaches Docker as
+        # well as the Bash shim. No shared launcher group is signalled.
+        guard=(timeout --kill-after=2s 10s)
+    fi
+    "${guard[@]}" bash -c '"$@" </dev/null; exit $?' routerfw-runtime-probe "$@"
 }
+
+runtime_probe() {
+    runtime_probe_command "$@" >/dev/null 2>&1
+}
+
+# Keep Docker's original context store and TLS paths available while suppressing
+# registry credentials in the Linux client configuration. Docker only reads
+# these context/plugin stores for the build commands used by this launcher.
+prepare_docker_config() {
+    local original_config="${DOCKER_CONFIG:-$HOME/.docker}" name
+    # docker.exe reads a Windows configuration; a /tmp path cannot stand in for
+    # it. In this case leave the Windows client's selected configuration alone.
+    [[ "${DOCKER_WINDOWS_BRIDGE:-0}" == 0 ]] || return 0
+    if [[ -d "$original_config" ]]; then
+        original_config=$(cd -- "$original_config" && pwd -P) || return 1
+    else
+        original_config=""
+    fi
+    DOCKER_CONFIG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/routerfw-docker.XXXXXX") || return 1
+    DOCKER_CONFIG_CREATED=1
+    chmod 700 "$DOCKER_CONFIG_DIR" || return 1
+    if [[ -n "$original_config" ]]; then
+        for name in contexts cli-plugins; do
+            if [[ -d "$original_config/$name" ]]; then
+                ln -s -- "$original_config/$name" "$DOCKER_CONFIG_DIR/$name" || return 1
+            fi
+        done
+        # Direct TLS (DOCKER_HOST/DOCKER_TLS_VERIFY) can use these default
+        # names without DOCKER_CERT_PATH. Keep that lookup, not a key copy.
+        if [[ -z "${DOCKER_CERT_PATH:-}" ]]; then
+            for name in ca.pem cert.pem key.pem; do
+                if [[ -f "$original_config/$name" ]]; then
+                    ln -s -- "$original_config/$name" "$DOCKER_CONFIG_DIR/$name" || return 1
+                fi
+            done
+        fi
+    fi
+    if [[ -n "$original_config" && -f "$original_config/config.json" ]]; then
+        # Failing closed avoids changing the current context on parse failure.
+        command -v python3 >/dev/null 2>&1 || return 1
+        python3 -B - "$original_config/config.json" > "$DOCKER_CONFIG_DIR/config.json" 2>/dev/null <<'PYCFG' || return 1
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8-sig") as source:
+    config = json.load(source)
+if not isinstance(config, dict):
+    sys.exit(1)
+print(json.dumps({key: value for key, value in config.items()
+                  if key.casefold() not in {"auths", "credsstore", "credhelpers"}}))
+PYCFG
+    else
+        printf '{}\n' > "$DOCKER_CONFIG_DIR/config.json" || return 1
+    fi
+    chmod 600 "$DOCKER_CONFIG_DIR/config.json" || return 1
+    export DOCKER_CONFIG="$DOCKER_CONFIG_DIR"
+}
+
+docker_daemon_id() {
+    local id
+    id=$(runtime_probe_command "${CONTAINER_CMD[@]}" info --format '{{.ID}}' 2>/dev/null) || return 1
+    id=${id%$'\r'}
+    [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9:-]{4,127}$ ]] || return 1
+    printf '%s\n' "$id"
+}
+
+configure_selected_docker() {
+    local before after selector=active-context client=docker
+    before=$(docker_daemon_id) || before=unavailable
+    prepare_docker_config || { printf '%s\n' '[ROUTERFW_RUNTIME] error=docker-config' >&2; return 1; }
+    runtime_probe "${CONTAINER_CMD[@]}" info ||
+        { printf '%s\n' '[ROUTERFW_RUNTIME] error=docker-endpoint-unreachable' >&2; return 1; }
+    after=$(docker_daemon_id) || after=unavailable
+    if [[ "$before" != unavailable && "$before" != "$after" ]]; then
+        printf '%s\n' '[ROUTERFW_RUNTIME] error=docker-daemon-changed' >&2
+        return 1
+    fi
+    if [[ "${DOCKER_WINDOWS_BRIDGE:-0}" == 1 ]]; then
+        client=docker.exe
+        selector=windows-client
+    elif [[ -n "${DOCKER_CONTEXT:-}" ]]; then selector=DOCKER_CONTEXT
+    elif [[ -n "${DOCKER_HOST:-}" ]]; then selector=DOCKER_HOST
+    fi
+    ROUTERFW_RUNTIME_RECORD="[ROUTERFW_RUNTIME] engine=docker client=$client daemon_id=$after selector=$selector"
+    printf '%s\n' "$ROUTERFW_RUNTIME_RECORD"
+}
+
 
 try_runtime_candidate() {
     local candidate="$1"
@@ -713,30 +810,8 @@ for arg in shlex.split(os.environ.get("ROUTERFW_TEST_COMPOSE_ARGS_PAYLOAD", ""))
         echo -e "  ${C_GRY}-${C_RST} ${L_INIT_DOCKER_VER}: ${C_KEY}${CONTAINER_LABEL} (TEST MODE)${C_RST}"
         echo -e "  ${C_GRY}-${C_RST} ${L_INIT_COMPOSE_VER}: ${C_KEY}${COMPOSE_LABEL} (TEST MODE)${C_RST}"
     else
-        # Используем временный Docker config без сохранённых registry-токенов.
         if [ "$CONTAINER_RUNTIME" = "docker" ]; then
-            old_umask=$(umask)
-            umask 077
-            DOCKER_CONFIG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/routerfw-docker.XXXXXX")" || exit 1
-            umask "$old_umask"
-            chmod 700 "$DOCKER_CONFIG_DIR" 2>/dev/null || true
-            DOCKER_CONFIG_CREATED=1
-            _REAL_CFG="$HOME/.docker/config.json"
-            if [ -f "$_REAL_CFG" ] && command -v python3 &>/dev/null; then
-                REAL_DOCKER_CONFIG="$_REAL_CFG" python3 -B -c "
-import json, sys
-import os
-with open(os.environ['REAL_DOCKER_CONFIG']) as f:
-    cfg = json.load(f)
-cfg.pop('credsStore', None)
-cfg.pop('credHelpers', None)
-cfg.pop('auths', None)
-print(json.dumps(cfg))
-" > "$DOCKER_CONFIG_DIR/config.json" 2>/dev/null || echo '{}' > "$DOCKER_CONFIG_DIR/config.json"
-            else
-                echo '{}' > "$DOCKER_CONFIG_DIR/config.json"
-            fi
-            export DOCKER_CONFIG="$DOCKER_CONFIG_DIR"
+            configure_selected_docker || exit 1
         fi
 
         echo -e "${C_LBL}${L_INIT_PULL}${C_RST}"
@@ -839,6 +914,37 @@ source_output_ib_archive() {
 }
 # END SOURCE OUTPUT HELPERS
 
+ib_batch_compose_down() {
+    local compose_call_timeout=30
+    local cleanup_status
+    run_compose "$1" -p "$2" down --remove-orphans && return 0
+    cleanup_status=$?
+    printf '[WARN] %s: %s (%s)\n' "$L_IB_BATCH_CLEANUP_FAILED" "$2" "$cleanup_status" >&2
+    return "$cleanup_status"
+}
+
+ib_batch_finish_compose() {
+    local status="$1" cleanup_status=0
+    ib_batch_compose_down "$ib_batch_active_base" "$ib_batch_active_project" || cleanup_status=$?
+    ib_batch_active_project=""
+    if (( status == 0 )); then
+        status=$cleanup_status
+    fi
+    return "$status"
+}
+
+ib_batch_worker_exit() {
+    local status=$?
+    trap - EXIT
+    trap ':' TERM INT
+    if [ -n "${ib_batch_active_project:-}" ]; then
+        ib_batch_finish_compose "$status"
+        status=$?
+    fi
+    cleanup_runtime
+    exit "$status"
+}
+
 build_routine() {
     local conf_file="$1"
     local p_id="${conf_file%.conf}"
@@ -907,25 +1013,42 @@ build_routine() {
         if [ -d "$HOST_PKGS_DIR" ] && ls "$HOST_PKGS_DIR"/*.apk 1>/dev/null 2>&1; then
             echo -e "${C_CYAN}[*] ${L_APK_FOUND}${C_RST}"
             # Извлекаем SRC_ARCH из конфига (как в ручном режиме)
-            local pkg_arch=$(grep "SRC_ARCH=" "profiles/$conf_file" | sed 's/SRC_ARCH=//;s/"//g' | tr -d '\r')
+            local pkg_arch
+            pkg_arch=$(source_profile_value SRC_ARCH "profiles/$conf_file")
             export APK_SCANNER_LANG="$SYS_LANG"
-            ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$p_id" "$pkg_arch" || {
-                echo -e "${C_YEL}[!] ${L_APK_ISSUES}: ${C_RST}"
-                read -r scan_choice
-                if [[ "$scan_choice" =~ ^[Nn]$ ]]; then
-                    echo -e "${C_YEL}${L_APK_CANCELLED}${C_RST}"
+            if [[ "${ROUTERFW_BATCH_IB:-0}" == 1 ]]; then
+                if ! ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" \
+                    bash "system/apk_scanner.sh" "$p_id" "$pkg_arch" --check-only </dev/null; then
+                    printf '[ERROR] %s: %s\n' "$p_id" "$L_APK_BATCH_BLOCKED" >&2
                     return 1
                 fi
-            }
+            else
+                ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$p_id" "$pkg_arch" || {
+                    echo -e "${C_YEL}[!] ${L_APK_ISSUES}: ${C_RST}"
+                    read -r scan_choice
+                    if [[ "$scan_choice" =~ ^[Nn]$ ]]; then
+                        echo -e "${C_YEL}${L_APK_CANCELLED}${C_RST}"
+                        return 1
+                    fi
+                }
+            fi
         fi
     fi
 
-    # 1. Принудительно удаляем контейнер (чистка хвостов)
-    run_container rm -f "${proj_name}-${service}-1" >/dev/null 2>&1
-    # 2. Полный down с удалением анонимных томов (-v)
-    run_compose "$comp_file" -p "$proj_name" down --remove-orphans >/dev/null 2>&1
-    # 3. Пауза (важно для Windows/WSL)
-    sleep 2
+    local ib_batch=0
+    if [[ "$BUILD_MODE" == IMAGE && "${ROUTERFW_BATCH_IB:-0}" == 1 ]]; then
+        ib_batch=1
+        ib_batch_compose_down "$comp_file" "$proj_name" || return "$?"
+        ib_batch_active_base="$comp_file"
+        ib_batch_active_project="$proj_name"
+        trap ib_batch_worker_exit EXIT
+        trap 'exit 143' TERM
+        trap 'exit 130' INT
+    else
+        run_container rm -f "${proj_name}-${service}-1" >/dev/null 2>&1
+        run_compose "$comp_file" -p "$proj_name" down --remove-orphans >/dev/null 2>&1
+        sleep 2
+    fi
 
     # 4. Запуск (up, как в .bat: контейнер [project]_[service]_1; --build — свежий образ с CA)
     local output_snapshot_file=""
@@ -936,19 +1059,43 @@ build_routine() {
             output_snapshot_file=""
         fi
     fi
-    run_compose "$comp_file" -p "$proj_name" up --build --force-recreate --remove-orphans "$service"
-    # === ВАЖНО: ЗАПОМИНАЕМ РЕЗУЛЬТАТ СБОРКИ ===
-    local build_status=$?
+    local build_status=0 ownership_status=0
+    if (( ib_batch )); then
+        # Waiting on a child lets the worker handle TERM immediately instead
+        # of waiting for a foreground Compose client to return.
+        (
+            trap - EXIT TERM INT
+            run_compose "$comp_file" -p "$proj_name" up --build --force-recreate --remove-orphans \
+                --exit-code-from "$service" "$service"
+        ) &
+        wait "$!" || build_status=$?
+    else
+        run_compose "$comp_file" -p "$proj_name" up --build --force-recreate --remove-orphans "$service" || build_status=$?
+    fi
 
     # === FIX 3: ВОССТАНОВЛЕНИЕ ПРАВ (ext4/Linux) ===
     if [ "$build_status" -eq 0 ] && [ -d "$HOST_OUTPUT_DIR" ]; then
         # Для docker восстанавливаем владельца явно, для podman убеждаемся, что хостовый каталог доступен пользователю.
-        fix_output_ownership "$HOST_OUTPUT_DIR" "$comp_file" "$proj_name" "$service" "$container_output_dir"
-        local ownership_status=$?
+        if (( ib_batch )); then
+            (
+                trap - EXIT TERM INT
+                fix_output_ownership "$HOST_OUTPUT_DIR" "$comp_file" "$proj_name" "$service" "$container_output_dir"
+            ) &
+            wait "$!" || ownership_status=$?
+        else
+            fix_output_ownership "$HOST_OUTPUT_DIR" "$comp_file" "$proj_name" "$service" "$container_output_dir" || ownership_status=$?
+        fi
         if [ "$ownership_status" -ne 0 ]; then
             echo -e "${C_ERR}[ERROR] $L_OUTPUT_OWNER ${HOST_OUTPUT_DIR}${C_RST}"
             build_status=$ownership_status
         fi
+    fi
+
+    if (( ib_batch )); then
+        # Drop only this project's runtime resources, after ownership repair.
+        # Keep named caches and preserve any original nonzero build status.
+        ib_batch_finish_compose "$build_status"
+        return "$?"
     fi
 
     # 4. [NEW] "Stay in Container" logic (Only for Source Mode)
@@ -1039,6 +1186,37 @@ validate_selected_conf() {
     return 0
 }
 
+# Workers get a private process group even when the launcher has no terminal.
+batch_worker_group() {
+    local pid="$1" group
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    group=$(ps -o pgid= -p "$pid" 2>/dev/null) || return 1
+    [[ "${group//[[:space:]]/}" == "$pid" ]]
+}
+
+signal_batch_worker() {
+    local pid="$1" signal="$2"
+    batch_worker_group "$pid" && kill -s "$signal" -- "-$pid" 2>/dev/null
+}
+
+cancel_batch_workers() {
+    local pid deadline=$((SECONDS + kill_grace)) any
+    for pid in "${pids[@]}"; do
+        signal_batch_worker "$pid" TERM || true
+    done
+    while (( SECONDS < deadline )); do
+        any=0
+        for pid in "${pids[@]}"; do
+            kill -0 "$pid" 2>/dev/null && any=1
+        done
+        (( any )) || break
+        sleep 0.25
+    done
+    for pid in "${pids[@]}"; do
+        signal_batch_worker "$pid" KILL || true
+    done
+}
+
 run_build_all() {
     local interactive_mode="${1:-0}"
     local overall_status=0
@@ -1061,43 +1239,78 @@ run_build_all() {
         return 1
     fi
 
-    LOG_DIR="firmware_output/.build_logs/$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$LOG_DIR"
-
-    echo -e "\n${C_VAL}${L_PARALLEL_BUILDS_START}${C_RST} ${C_LBL}$LOG_DIR${C_RST}\n"
-
-    local pids=()
-    declare -A pid_map
-    declare -A start_time_map
-    local max_jobs="${ROUTERFW_JOBS:-6}"
-    if ! [[ "$max_jobs" =~ ^[1-9][0-9]*$ ]]; then
+    local max_jobs="${ROUTERFW_JOBS:-6}" job_timeout="${ROUTERFW_IB_TIMEOUT_SECONDS:-2700}"
+    if ! [[ "$max_jobs" =~ ^[1-9][0-9]{0,3}$ ]]; then
         echo -e "${C_ERR}[ERROR] $L_INVALID_JOBS ${max_jobs}${C_RST}"
         return 1
     fi
+    if ! [[ "$job_timeout" =~ ^[1-9][0-9]{0,4}$ ]] || (( job_timeout > 86400 )); then
+        printf '[ERROR] %s: %s\n' "$L_IB_BATCH_INVALID_TIMEOUT" "$job_timeout" >&2
+        return 1
+    fi
+    if ! command -v ps >/dev/null 2>&1; then
+        printf '[ERROR] %s\n' "$L_IB_BATCH_NO_PROCESS_GROUP" >&2
+        return 1
+    fi
+    if [[ -n "${ROUTERFW_ACCEPTANCE_PROJECT:-}" ]]; then
+        printf '[ERROR] %s\n' "$L_IB_BATCH_ACCEPTANCE_CONFLICT" >&2
+        return 1
+    fi
+    local log_root="firmware_output/.build_logs"
+    mkdir -p -- "$log_root" || return 1
+    LOG_DIR=$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-sh-XXXXXXXX") || return 1
+
+    echo -e "\n${C_VAL}${L_PARALLEL_BUILDS_START}${C_RST} ${C_LBL}$LOG_DIR${C_RST}\n"
+    printf '%s: %s s\n' "$L_IB_BATCH_TIMEOUT_LABEL" "$job_timeout"
+    printf '%s\n' "[ROUTERFW_IB_BATCH] runtime=${CONTAINER_RUNTIME:-unknown} client=${CONTAINER_CMD[0]:-unknown} compose=${COMPOSE_LABEL:-unknown} timeout_seconds=$job_timeout"
+
+    local pids=() batch_active=1 kill_grace=75 monitor_was_set=0
+    local -A pid_map=() start_time_map=() timed_out=() kill_sent=()
+    local batch_watchdog_failed=0
+    [[ "$-" != *m* ]] || monitor_was_set=1
+    set -m
 
     reap_finished_builds() {
         local keep=()
-        local pid
+        local pid status duration dm ds time_str
         for pid in "${pids[@]}"; do
             if kill -0 "$pid" 2>/dev/null; then
+                if [[ -v kill_sent[$pid] ]]; then
+                    if (( SECONDS - kill_sent[$pid] >= 5 )); then
+                        printf '[ERROR] %s: %s\n' "$L_IB_BATCH_WORKER_UNRESPONSIVE" "${pid_map[$pid]}" >&2
+                        batch_watchdog_failed=1
+                    fi
+                elif [[ -v timed_out[$pid] ]]; then
+                    if (( SECONDS - timed_out[$pid] >= kill_grace )); then
+                        signal_batch_worker "$pid" KILL || true
+                        kill_sent[$pid]=$SECONDS
+                    fi
+                elif (( SECONDS - start_time_map[$pid] >= job_timeout )); then
+                    timed_out[$pid]=$SECONDS
+                    signal_batch_worker "$pid" TERM || true
+                    printf '[ROUTERFW_IB_TIMEOUT] profile=%s deadline_seconds=%s\n' "${pid_map[$pid]}" "$job_timeout" >> "$LOG_DIR/${pid_map[$pid]}.log"
+                fi
                 keep+=("$pid")
                 continue
             fi
 
-            local end_ts start_ts duration dm ds time_str
-            end_ts=$(date +%s)
-            start_ts=${start_time_map[$pid]}
-            duration=$((end_ts - start_ts))
+            duration=$((SECONDS - start_time_map[$pid]))
             dm=$((duration / 60))
             ds=$((duration % 60))
             time_str="${dm}m ${ds}s"
 
-            if wait "$pid"; then
+            status=0
+            wait "$pid" || status=$?
+            if [[ -v timed_out[$pid] ]]; then
+                status=124
+                printf '[TIMEOUT] %s: %s (%s s)\n' "${pid_map[$pid]}" "$L_IB_BATCH_TIMED_OUT" "$job_timeout"
+            fi
+            if (( status == 0 )); then
                 success_profiles+=("${pid_map[$pid]}")
                 printf "${C_OK}${L_LOG_OK_IN}${C_RST}\n" "${pid_map[$pid]}" "${time_str}"
             else
                 overall_status=1
-                failed_profiles+=("${pid_map[$pid]}")
+                failed_profiles+=("${pid_map[$pid]} ($status)")
                 printf "${C_ERR}${L_LOG_FAIL_IN}${C_RST}\n" "${pid_map[$pid]}" "${time_str}"
             fi
         done
@@ -1108,44 +1321,79 @@ run_build_all() {
     printf "    %s\n" "${C_GRY}--------------------------------------------------------------------------------------------------------------------${C_RST}"
     echo -e "    ${C_GRY}${L_JOBS_LIMIT} ${max_jobs}${C_RST}"
 
-    for p in "${profiles[@]}"; do
-        while [ ${#pids[@]} -ge "$max_jobs" ]; do
-            reap_finished_builds
-            [ ${#pids[@]} -ge "$max_jobs" ] && sleep 0.5
+    # Menu numbering starts at 1; take the values into a dense, zero-based queue.
+    local queued_profiles=("${profiles[@]}")
+    local next=0 previous_next=-1 previous_active=-1
+    local pid p p_id log_file active_color="" pending_color="" queue_reset=""
+    local active_names=() pending_names=() index
+    if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        active_color="$C_LBL"
+        pending_color="$C_KEY"
+        queue_reset="$C_RST"
+    fi
+
+    while (( next < ${#queued_profiles[@]} || ${#pids[@]} )); do
+        reap_finished_builds
+        (( ! batch_watchdog_failed )) || break
+
+        while (( next < ${#queued_profiles[@]} && ${#pids[@]} < max_jobs )); do
+            p="${queued_profiles[next]}"
+            p_id="${p%.conf}"
+            p_id="${p_id%$'\r'}"
+            log_file="$LOG_DIR/${p_id}.log"
+            printf "    %-65s | %s\n" "${C_KEY}${L_LOG_START} $p_id${C_RST}" "${C_LBL}${log_file}${C_RST}"
+            (
+                set +m
+                if ! batch_worker_group "$BASHPID"; then
+                    printf '[ERROR] %s\n' "$L_IB_BATCH_NO_PROCESS_GROUP" >&2
+                    exit 1
+                fi
+                # Shared runtime config is owned and removed only by the scheduler.
+                DOCKER_CONFIG_CREATED=0
+                export ROUTERFW_BATCH_IB=1
+                if [[ -n "${ROUTERFW_RUNTIME_RECORD:-}" ]]; then
+                    printf '%s\n' "$ROUTERFW_RUNTIME_RECORD"
+                fi
+                build_routine "$p"
+            ) </dev/null > "$log_file" 2>&1 &
+            pid=$!
+            pids+=("$pid")
+            pid_map[$pid]="$p_id"
+            start_time_map[$pid]=$SECONDS
+            next=$((next + 1))
         done
 
-        local p_id
-        p_id=$(echo "${p%.conf}" | tr -d '\r')
-        local log_file="$LOG_DIR/${p_id}.log"
-        printf "    %-65s | %s\n" "${C_KEY}${L_LOG_START} $p_id${C_RST}" "${C_LBL}${log_file}${C_RST}"
-        build_routine "$p" > "$log_file" 2>&1 &
-        local pid=$!
-        pids+=("$pid")
-        pid_map[$pid]="$p_id"
-        start_time_map[$pid]=$(date +%s)
-        sleep 1
-    done
-
-    echo -e "\n${C_OK}${L_ALL_BUILDS_LAUNCHED}${C_RST}"
-    echo -e "${C_LBL}${L_MONITOR_HINT}${C_RST}\n"
-
-    local spinner=("/" "-" "\\" "|")
-    local spin_idx=0
-    while [ ${#pids[@]} -gt 0 ]; do
-        reap_finished_builds
-        if [ ${#pids[@]} -gt 0 ]; then
-            local running_names=""
+        if (( next != previous_next || ${#pids[@]} != previous_active )); then
+            active_names=()
+            pending_names=()
             for pid in "${pids[@]}"; do
-                running_names+="${pid_map[$pid]} "
+                active_names+=("${pid_map[$pid]}")
             done
-            [ ${#running_names} -gt 60 ] && running_names="${running_names:0:57}..."
-            printf '\r%s[%s]%s %s (%d left): %s%-60s%s' "$C_LBL" "${spinner[$spin_idx]}" "$C_RST" "$L_WAITING_FOR_BUILDS" "${#pids[@]}" "$C_VAL" "$running_names" "$C_RST"
+            for (( index=next; index<${#queued_profiles[@]}; index++ )); do
+                p="${queued_profiles[index]}"
+                p_id="${p%.conf}"
+                pending_names+=("${p_id%$'\r'}")
+            done
+            printf '%s%s (%d): %s%s\n' "$active_color" "$L_QUEUE_ACTIVE" "${#active_names[@]}" "${active_names[*]}" "$queue_reset"
+            printf '%s%s (%d): %s%s\n' "$pending_color" "$L_QUEUE_PENDING" "${#pending_names[@]}" "${pending_names[*]}" "$queue_reset"
+            if (( next == ${#queued_profiles[@]} && next != previous_next )); then
+                printf '\n%s%s%s\n%s%s%s\n\n' "$C_OK" "$L_ALL_BUILDS_LAUNCHED" "$C_RST" "$C_LBL" "$L_MONITOR_HINT" "$C_RST"
+            fi
+            previous_next=$next
+            previous_active=${#pids[@]}
         fi
-        sleep 0.5
-        spin_idx=$(((spin_idx + 1) % 4))
+
+        if (( ${#pids[@]} )); then
+            sleep 0.5
+        fi
     done
 
-    printf "\r%120s\r" " "
+    if (( batch_watchdog_failed )); then
+        cancel_batch_workers
+        overall_status=1
+    fi
+    batch_active=0
+    (( monitor_was_set )) || set +m
     [ ${#success_profiles[@]} -gt 0 ] && echo -e "${C_OK}[OK]${C_RST} Success: ${success_profiles[*]}"
     [ ${#failed_profiles[@]} -gt 0 ] && echo -e "${C_ERR}[FAIL]${C_RST} Failed: ${failed_profiles[*]}"
 
@@ -1588,54 +1836,100 @@ EOF
 }
 
 # === GRANULAR CLEANUP SYSTEM ===
-release_locks() {
-    local p_id="$1"
-    echo -e "  ${C_GRY}${L_LOCK_REL} $p_id...${C_RST}"
-    if [ "$p_id" == "ALL" ]; then
-        # Удаляем все контейнеры, чьи имена начинаются с префиксов build_ или srcbuild_
-        # Это покрывает все возможные контейнеры сборки, созданные docker-compose
-        run_container ps -aq --filter "name=^build_" --filter "name=^srcbuild_" | xargs -r "${CONTAINER_CMD[@]}" rm -f
+cleanup_projects() {
+    local target="$1" prefix conf id
+    case "$BUILD_MODE" in
+        SOURCE) prefix=srcbuild_ ;;
+        IMAGE) prefix=build_ ;;
+        *) return 1 ;;
+    esac
+    if [[ "$target" == ALL ]]; then
+        for conf in "${profiles[@]}"; do
+            id="${conf%.conf}"
+            is_safe_profile_token "$id" && [[ "${id^^}" != ALL ]] || continue
+            printf '%s%s\n' "$prefix" "$id"
+        done
     else
-        # Удаляем контейнеры для конкретного профиля, используя оба возможных префикса
-        run_container ps -aq --filter "name=^build_${p_id}" --filter "name=^srcbuild_${p_id}" | xargs -r "${CONTAINER_CMD[@]}" rm -f
+        is_safe_profile_token "$target" && [[ "${target^^}" != ALL ]] || return 1
+        printf '%s%s\n' "$prefix" "$target"
     fi
 }
 
-cleanup_logic() {
-    local type="$1"
-    local p_id="$2"
-
-    echo -e "  ${C_GRY}${L_VOL_SEARCH_PROF} ${p_id}${C_RST}"
-
-    if [ "$p_id" == "ALL" ]; then
-        # FIX: Ищем тома, заканчивающиеся на _type, независимо от префикса (build_ или srcbuild_)
-        local volumes_to_delete
-        volumes_to_delete=$(run_container volume ls -q | grep -E "^(srcbuild|build)_.*_${type}$")
-        # Альтернатива, если grep сложный: grep -E ".*_${type}$" (но это опаснее)
-        
-        if [ -n "$volumes_to_delete" ]; then
-            echo "$volumes_to_delete" | xargs -r "${CONTAINER_CMD[@]}" volume rm
-            echo -e "  ${L_R_OK}"
-        else
-            echo -e "  ${L_R_NOTHING}"
-        fi
-    else
-        # FIX: Пробуем удалить оба варианта имени (для Source и Image режимов)
-        local vol_src="srcbuild_${p_id}_${type}"
-        local vol_img="build_${p_id}_${type}"
-        
-        # Удаляем srcbuild вариант
-        if run_container volume inspect "$vol_src" >/dev/null 2>&1; then
-            run_container volume rm "$vol_src" >/dev/null 2>&1
-            echo -e "  ${L_VOL_DEL} '$vol_src'."
-        fi
-        
-        # Удаляем build вариант
-        if run_container volume inspect "$vol_img" >/dev/null 2>&1; then
-            run_container volume rm "$vol_img" >/dev/null 2>&1
-            echo -e "  ${L_VOL_DEL} '$vol_img'."
-        fi
+cleanup_project_labels() {
+    printf '%s\n' com.docker.compose.project
+    if [[ "$CONTAINER_LABEL" == podman ]]; then
+        printf '%s\n' io.podman.compose.project
     fi
+}
+
+cleanup_runtime_failed() {
+    printf '[ERROR] %s\n' "$L_CLEAN_RUNTIME_FAILED" >&2
+    return 1
+}
+
+release_locks() {
+    local projects project label ids id
+    local -A selected=()
+    projects=$(cleanup_projects "$1") || return 1
+    while IFS= read -r project; do
+        [[ -n "$project" ]] || continue
+        while IFS= read -r label; do
+            ids=$(run_container ps -aq --filter "label=$label=$project") || return 1
+            while IFS= read -r id; do
+                id="${id%$'\r'}"
+                [[ -n "$id" ]] || continue
+                [[ "$id" =~ ^[[:xdigit:]]{12,64}$ ]] || return 1
+                selected["$id"]=1
+            done <<< "$ids"
+        done < <(cleanup_project_labels)
+    done <<< "$projects"
+    printf '  %s %s\n' "$L_LOCK_REL" "$1"
+    for id in "${!selected[@]}"; do
+        run_container rm -f "$id" || return 1
+    done
+}
+
+cleanup_logic() {
+    local type="$1" target="$2" projects project volumes name expected label labeled
+    local -A available=()
+    local -a selected=()
+    case "$BUILD_MODE:$type" in
+        SOURCE:src-workdir|SOURCE:src-dl-cache|SOURCE:src-ccache|IMAGE:imagebuilder-cache|IMAGE:ipk-cache) ;;
+        *) return 1 ;;
+    esac
+    projects=$(cleanup_projects "$target") || return 1
+    volumes=$(run_container volume ls -q) || return 1
+    while IFS= read -r name; do
+        name="${name%$'\r'}"
+        [[ -n "$name" ]] || continue
+        available["$name"]=1
+    done <<< "$volumes"
+    while IFS= read -r project; do
+        [[ -n "$project" ]] || continue
+        expected="${project}_${type}"
+        [[ -n "${available[$expected]:-}" ]] || continue
+        labeled=0
+        while IFS= read -r label; do
+            volumes=$(run_container volume ls -q --filter "label=$label=$project") || return 1
+            if grep -Fxq -- "$expected" <<< "${volumes//$'\r'/}"; then
+                labeled=1
+                break
+            fi
+        done < <(cleanup_project_labels)
+        if (( ! labeled )); then
+            printf '[ERROR] %s: %s\n' "$L_CLEAN_UNOWNED_VOLUME" "$expected" >&2
+            return 1
+        fi
+        selected+=("$expected")
+    done <<< "$projects"
+    printf '  %s %s\n' "$L_VOL_SEARCH_PROF" "$target"
+    if (( ! ${#selected[@]} )); then
+        printf '  %s\n' "$L_R_NOTHING"
+    fi
+    for name in "${selected[@]}"; do
+        run_container volume rm "$name" || return 1
+        printf '  %s %s\n' "$L_VOL_DEL" "$name"
+    done
 }
 
 # Validate the selected output and its parents before touching containers/volumes.
@@ -1696,23 +1990,23 @@ do_cleanup_by_type() {
                 export HOST_FILES_DIR="$(pwd)/custom_files/$target_id"
                 export HOST_OUTPUT_DIR="$(pwd)/firmware_output/sourcebuilder/$target_id"
                 export HOST_PKGS_DIR="$(pwd)/src_packages/$target_id"
-                run_compose "system/docker-compose-src.yaml" -p "srcbuild_$target_id" run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && if [ -f Makefile ]; then echo '[CMD] make clean'; make clean; echo '[DONE] Clean Completed'; else echo '[WARN] Makefile not found'; fi"
+                run_compose "system/docker-compose-src.yaml" -p "srcbuild_$target_id" run --rm builder-src-openwrt /bin/bash -c 'cd /home/build/openwrt || exit 1; if [ -f Makefile ]; then make clean; else printf "%s\n" "$1" >&2; exit 1; fi' sh "$L_CLEAN_MAKEFILE_MISSING" || return 1
                 ;;
-            2) cleanup_logic "src-workdir" "$target_id" ;;
-            3) cleanup_logic "src-dl-cache" "$target_id" ;;
-            4) cleanup_logic "src-ccache" "$target_id" ;;
+            2) cleanup_logic "src-workdir" "$target_id" || return 1 ;;
+            3) cleanup_logic "src-dl-cache" "$target_id" || return 1 ;;
+            4) cleanup_logic "src-ccache" "$target_id" || return 1 ;;
             5)
                 if [ "$target_id" == "ALL" ]; then echo -e "${L_CLEAN_SOFT_ALL_ERR}"; return 1; fi
                 echo "$L_CLEAN_START_CONTAINER"
                 export HOST_FILES_DIR="$(pwd)/custom_files/$target_id"
                 export HOST_OUTPUT_DIR="$(pwd)/firmware_output/sourcebuilder/$target_id"
                 export HOST_PKGS_DIR="$(pwd)/src_packages/$target_id"
-                run_compose "system/docker-compose-src.yaml" -p "srcbuild_$target_id" run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && rm -rf tmp/ && echo '[DONE] Index/Tmp cleaned'"
+                run_compose "system/docker-compose-src.yaml" -p "srcbuild_$target_id" run --rm builder-src-openwrt /bin/bash -c 'cd /home/build/openwrt && rm -rf tmp/' || return 1
                 ;;
             6)
-                cleanup_logic "src-workdir" "$target_id"
-                cleanup_logic "src-dl-cache" "$target_id"
-                cleanup_logic "src-ccache" "$target_id"
+                cleanup_logic "src-workdir" "$target_id" || return 1
+                cleanup_logic "src-dl-cache" "$target_id" || return 1
+                cleanup_logic "src-ccache" "$target_id" || return 1
                 remove_full_reset_output sourcebuilder "$target_id" || return 1
                 echo -e "${L_CLEAN_FULL_DONE}"
                 ;;
@@ -1720,11 +2014,11 @@ do_cleanup_by_type() {
         esac
     else
         case $c_choice in
-            1) cleanup_logic "imagebuilder-cache" "$target_id" ;;
-            2) cleanup_logic "ipk-cache" "$target_id" ;;
+            1) cleanup_logic "imagebuilder-cache" "$target_id" || return 1 ;;
+            2) cleanup_logic "ipk-cache" "$target_id" || return 1 ;;
             3)
-                cleanup_logic "imagebuilder-cache" "$target_id"
-                cleanup_logic "ipk-cache" "$target_id"
+                cleanup_logic "imagebuilder-cache" "$target_id" || return 1
+                cleanup_logic "ipk-cache" "$target_id" || return 1
                 remove_full_reset_output imagebuilder "$target_id" || return 1
                 echo -e "${L_CLEAN_FULL_DONE}"
                 ;;
@@ -1780,8 +2074,8 @@ cleanup_wizard_cli() {
             return 1
         fi
     fi
-    release_locks "$target_id"
-    do_cleanup_by_type "$c_choice" "$target_id"
+    release_locks "$target_id" || { cleanup_runtime_failed; return 1; }
+    do_cleanup_by_type "$c_choice" "$target_id" || { cleanup_runtime_failed; return 1; }
 }
 
 cleanup_wizard() {
@@ -1879,8 +2173,9 @@ cleanup_wizard() {
         read -r -p "$L_PRESS_ENTER" || true
         return 0
     fi
-    release_locks "$target_id"
-    do_cleanup_by_type "$c_choice" "$target_id" || true
+    if ! release_locks "$target_id" || ! do_cleanup_by_type "$c_choice" "$target_id"; then
+        cleanup_runtime_failed
+    fi
     echo
     read -r -p "$L_PRESS_ENTER" || true
 }
@@ -2320,6 +2615,23 @@ dispatch_cli() {
     esac
 }
 
+# Paint the entire menu row, including the spaces between columns. Reset only
+# the foreground inside a stripe, then reset all attributes at the row boundary.
+print_menu_profile_row() {
+    local row_bg='' row_fg="$C_RST" i
+    local -a marks=("${@:4}")
+    if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]] && (( $1 % 2 == 0 )); then
+        row_bg="${ESC}[48;5;235m"
+        row_fg="${ESC}[39m"
+        for i in "${!marks[@]}"; do
+            marks[i]=${marks[i]//"$C_RST"/"$row_fg"}
+        done
+    fi
+    printf '%s    %s[%s%2d%s]%s %-45s %s%-20s%s %s[%s%s%s%s%s%s | %s %s]%s\n' \
+        "$row_bg" "$C_GRY" "$C_KEY" "$1" "$C_GRY" "$row_fg" "$2" "$C_LBL" "$3" "$row_fg" \
+        "$C_GRY" "${marks[@]}" "$C_RST"
+}
+
 # === ГЛАВНОЕ МЕНЮ ===
 while true; do
     clear
@@ -2416,8 +2728,8 @@ while true; do
 
         # Вывод (в CLI режиме не рисуем таблицу)
         if [ -z "$CLI_CMD" ]; then
-            printf "    ${C_GRY}[${C_KEY}%2d${C_GRY}]${C_RST} %-45s ${C_LBL}%-20s${C_RST} ${C_GRY}[%s%s%s%s%s%s | %s %s]${C_RST}\n" \
-                   $count "$p_id" "$this_arch" "$st_f" "$st_p" "$st_s" "$st_m" "$st_h" "$st_pt" "$st_oi" "$st_os"
+            print_menu_profile_row "$count" "$p_id" "$this_arch" \
+                "$st_f" "$st_p" "$st_s" "$st_m" "$st_h" "$st_pt" "$st_oi" "$st_os"
         fi
     done < <(printf '%s\n' profiles/*.conf | LC_ALL=C sort)
 
@@ -2642,4 +2954,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=82ee17baf86e2378fbf699a7793137c5
+# checksum:MD5=f8b292a87a725bf01f6459de64991d86

@@ -84,7 +84,9 @@ Optional prefix: `ib` / `image` for IB, `src` / `source` for SB. Without a prefi
 Commands include `build`, `build-all`, `edit`, `menuconfig`, `import`, `wizard`, `clean`, `state`, `check`, `check-all`, `check-clear`, and `help`.
 - `state`/`s` use one PowerShell scan on BAT and stop `find` at the first file on SH; `ROUTERFW_STATE_PROFILE=1` adds read-only phase timings to stderr. Empty directories do not count as state flags.
 
-**Important:** Source Builder `build-all` is intentionally rejected. Image Builder `build-all` is supported. Bash runs IB profiles in parallel, controlled by `ROUTERFW_JOBS` (default 6); Windows Batch runs them sequentially. Do not document `src build-all` as supported.
+**Important:** Source Builder `build-all` is intentionally rejected. Image Builder `build-all` is supported. Bash runs IB profiles in parallel, controlled by `ROUTERFW_JOBS` (default 6); Windows Batch CLI runs them sequentially; its interactive Image Builder menu A uses a refillable queue of up to six builds, with ROUTERFW_JOBS=1..6. Mass BAT workers run without console windows or stdin, with one raw log per profile in firmware_output/.build_logs. The parent queue shows active and pending profiles only when they change; status colors are console-only. A real process exit releases the slot; bulk APK validation is read-only and fails only the affected profile. Single-build prompts remain interactive. Do not document `src build-all` as supported.
+
+ImageBuilder remote archive downloads use `system/ib_download.py` via both Compose services. Keep GNU Wget retries within a source; start a fresh partial on any source switch. Choose artifact candidates by provider and release path, not by version or profile. For upstream OpenWrt and ImmortalWrt validate against pinned SHA-256 or the exact filename in the publisher's HTTPS `sha256sums`; ImmortalWrt mirrors are artifact sources only. Refresh digests for moving snapshots even if a project cache exists. A resolved HTTPS manifest digest is not the profile-pinned acceptance marker. Only digest-verified bytes enter the shared `firmware_output/.ib-archive-cache`; a run with `ROUTERFW_BUILD_RUN_ID` does not use it. Profile reset must not delete that shared cache. Local ImageBuilder paths and package feeds are separate.
 
 Global Docker/Podman prune is disabled in interactive and CLI cleanup. Never reintroduce system-wide prune.
 
@@ -149,7 +151,7 @@ Keep RU/EN document pairs synchronized. Both packers must ship every page linked
 - Inspect the relevant baseline and history before implementation. After implementation, run applicable tests, independently review the actual diff, and validate the final archive. Preserve safety behavior; never weaken tests to make them pass.
 - Do not modify source unless the user explicitly authorizes implementation.
 
-For Windows feedback bundles, run `capture_worktree_diff.bat` from the repository root. It creates `diff.zip` with a binary-capable patch, Git status, HEAD/branch metadata, statistics, whitespace diagnostics, and warnings. It does not change the real Git index. Git-ignored files and nested submodule contents are not included; review the bundle for secrets and private profile values before sharing. The helper is maintainer-only and must not be added to either runtime packer. For whole-source review, use `package_source_zip.bat` and optional Python 3.10+. It writes `routerFW_source.zip` plus a metadata-only `SOURCE_TREE_INDEX.txt` inside it: relative paths, including excluded build/private paths but never .git metadata; the excluded file bytes are not shared. Enumeration is limited and fails on truncation; the sender must review path names for sensitive information before sharing. The prompt is `[Y/n]` (Enter=yes), and each exported overlay for user delivery should have a unique filename. Do not package either helper into self-extracting releases.
+For Windows feedback bundles, run `capture_worktree_diff.bat` from the repository root. It creates `diff.zip` with a binary-capable patch, Git status, HEAD/branch metadata, statistics, whitespace diagnostics, and warnings. It does not change the real Git index. Git-ignored files and nested submodule contents are not included; review the bundle for secrets and private profile values before sharing. The helper is maintainer-only and must not be added to either runtime packer. For whole-source review, use `package_source_zip.bat` and optional Python 3.10+. It writes `routerFW_source.zip` plus a metadata-only `SOURCE_TREE_INDEX.txt` inside it: relative paths, including non-private build artefacts but omitting .git metadata, recognised private names, unshared custom paths and local checker data; excluded file bytes are not shared. Enumeration is limited and fails on truncation; the sender must review the archive before sharing and may use `package_source_zip.bat --no-tree` to omit the path list entirely. The prompt is `[Y/n]` (Enter=yes), and each exported overlay for user delivery should have a unique filename. Do not package either helper into self-extracting releases.
 
 **Source Builder overlay lifecycle:** `system/src_builder.sh` uses SHA256 ownership manifests (`.routerfw_patch_owned_v1`, `.routerfw_files_owned_v1`) to prune only unchanged routerFW-created untracked files. The order is Git/feeds → managed patch and firmware overlays → hooks/rollback and ownership capture → `.config`/`make`; the firmware overlay runs before hooks and never uses destructive `rsync --delete`. Unknown or locally modified files must not be removed automatically; hooks changing outside `files/` remain outside automatic lifecycle management. Test via `bash tests/test_src_builder_lifecycle.sh`.
 
@@ -205,7 +207,7 @@ Windows regression requirement (4.71): inline shell commands passed through `CAL
 
 ## Maintainer diff-capture helper
 
-`capture_worktree_diff.bat` is a root-level maintainer tool and must stay out of both runtime packers. Keep delayed expansion disabled while handling Git paths so filenames containing `!` remain intact. It uses PowerShell `Compress-Archive`, whose destination path must end in `.zip` even for a temporary archive (use `diff.new.zip`, not `diff.zip.new`). Keep a Windows regression check in `tester.bat` for the configured extension and a small `Compress-Archive` ZIP smoke test. Preserve the previous `diff.zip` until the new ZIP has been created successfully.
+`capture_worktree_diff.bat` is a root-level maintainer tool and must stay out of both runtime packers. Keep delayed expansion disabled while handling Git paths so filenames containing `!` remain intact. Use the literal-path .NET ZIP API via `scripts/publish_worktree_diff.ps1`. Keep the Windows launcher check in `tester.bat` and the ZIP publication regressions in `tests/test_worktree_tree.py`. Validate the ZIP before publishing it. Keep a unique `diff-<timestamp>.zip` under the run’s diagnostic directory and show its path and SHA256 for sharing. Atomically replace root `diff.zip` as a convenience copy; if replacement fails, report failure and point to the verified timestamped ZIP. A clean worktree or cancellation creates no new ZIP.
 
 ## FORBIDDEN
 
@@ -280,7 +282,7 @@ Do not collapse the two legacy bases into one: Image Builder and Source Builder 
 
 ## Mass build
 
-`build-all` is Image Builder only. Bash runs IB profiles in parallel, controlled by `ROUTERFW_JOBS` (default 6); Windows Batch runs IB profiles sequentially. Source Builder mass builds are rejected by both host builders.
+`build-all` is Image Builder only. Bash runs IB profiles in parallel, controlled by `ROUTERFW_JOBS` (default 6); Windows Batch CLI runs IB profiles sequentially, and menu A uses up to six workers. Source Builder mass builds are rejected by both host builders.
 
 
 ## .cursor/rules/docker.mdc (migrated verbatim)
@@ -364,7 +366,7 @@ When build/runtime behavior changes, check all four architecture files together:
 - `docs/ARCHITECTURE_diagram_ru.md`
 - `docs/ARCHITECTURE_diagram_en.md`
 
-Keep diagrams consistent with actual host behavior. In particular, `build-all` is Image Builder only (Bash parallel, Windows sequential); Source Builder `build-all` is rejected. Current bases are IB 24.04/20.04 and SB 24.04/18.04.
+Keep diagrams consistent with actual host behavior. In particular, `build-all` is Image Builder only (Bash parallel; Windows CLI sequential, menu A up to six); Source Builder `build-all` is rejected. Current bases are IB 24.04/20.04 and SB 24.04/18.04.
 
 ## Lesson page layout
 
@@ -382,11 +384,21 @@ Each lesson begins with a centered RU/EN language switcher, a horizontal rule, t
 
 Both `_packer.sh` and `_packer.bat` must include every Markdown page linked from `README` or `docs/index` (lessons 01–08, both architecture descriptions, both Mermaid diagrams, `map`, `audit`, and both indexes). Keep the two packer file lists in parity. Extend both `tester.sh` and `tester.bat` packer-roundtrip assertions whenever a documentation page is added or moved.
 
+## Cleanup runtime scope
+
+- SH Image Builder bulk jobs run in private process groups with no stdin; APK preflight is read-only and fails only the affected profile. ROUTERFW_IB_TIMEOUT_SECONDS defaults to 2700 seconds. After a successful, failed or timed-out build, run bounded Compose down only for that profile, without -v or global prune; unrelated networks may still exhaust Docker address pools.
+
+
+
+- Full reset checks the output path before touching containers or volumes. Runtime discovery uses exact Compose project labels and the active builder mode; all-profiles runtime cleanup is limited to profiles in this checkout. Only exact known volume names with the matching Compose project label are removed. A failed runtime action stops cleanup before output deletion; earlier runtime actions may already have succeeded.
+- Do not reuse the same profile ID and mode on independent checkouts that share one engine unless sharing the same Compose project is intentional. Local full-reset output `ALL` still clears non-dot entries of the selected mode only. A launcher interrupt never requests an all-profiles cleanup.
+
 ## Maintainer source-tree export and release output
 
 - `package_source_zip.bat` / `package_source_zip.py` export a review snapshot; they are not firmware builders or runtime dependencies. Python 3.10+ is required only for this optional tool.
 - `capture_worktree_diff.bat` uses `scripts/write_worktree_tree.ps1` to put `WORKTREE_TREE.md` into every **new** `diff.zip`: a Markdown file/folder tree relative to the repository root, including names of Git-ignored, generated and private paths except root `/.git`. File contents are never read for the tree; links/junctions are not traversed. Inaccessible paths or the 500,000-entry safety limit abort ZIP replacement instead of silently truncating. Warn that private *names* may be exposed. Do not edit user-facing README for this internal maintainer diagnostic.
-- The archive includes `SOURCE_TREE_INDEX.txt`, with relative *names* for all files/directories, even inside excluded heavy and private directories, except .git metadata at any depth; excluded contents are never copied. Clearly warn about metadata privacy. The inventory fails on enumeration errors or exceeding `--tree-max-entries` rather than claiming to be complete when truncated; `--no-tree` opts out.
+- The archive includes `SOURCE_TREE_INDEX.txt`, with relative *names* for all files/directories, even inside excluded build directories, except .git metadata at any depth, recognised private paths, unshared custom paths and local checker data; excluded contents are never copied. Clearly warn about metadata privacy. The inventory fails on enumeration errors or exceeding `--tree-max-entries` rather than claiming to be complete when truncated; `--no-tree` opts out.
+- Export the maintained checker scripts and README, not the bundled scanner executable, archives, local inputs or results. The review ZIP is not a full Git checkout; run the complete TestGate on the pinned commit.
 - Default payload omissions include `.git`, `firmware_output`, `builds`, `bck`, `nw_test`, `nl_test`, user-custom trees and generated artifacts. Explain `--include-custom`, `--unique`, the 4 MiB file-size limit, and `[Y/n]` (Enter=yes) when relevant.
 - At the output audit of **every change slice**, check affected RU/EN README/docs, architecture/diagrams when applicable, agent rules and tests. Update the relevant items with the implementation rather than deferring docs. Do not edit the temporary release draft `pub.md` unless the user requests a release.
 - Tester parity is semantic: `tests/test_tester_parity.py` checks common BAT/SH CLI and health labels with explicit platform-only exceptions. Both harnesses call the optional Python source-export regression suite when available. CI must install Python and fail if these checks cannot run; do not silently mark missing CI dependencies as PASS.
@@ -550,7 +562,7 @@ Do not edit generated `_unpacker.*`; update source files and regenerate distribu
 - **Source Builder (SB):** `system/src_builder.sh`, base Compose `system/docker-compose-src.yaml`, Podman override `system/podman-compose-src.yaml`. Uses a persistent OpenWrt worktree, feeds, mirror patches, hooks, Kconfig, imported/source packages, downloads, CCache, and `make`.
 - Runtime is selected independently: Docker or Podman (`ROUTERFW_RUNTIME=auto|docker|podman`, `--runtime=...`, `-r ...`). Bash under WSL can bridge to `docker.exe` / `podman.exe` when applicable.
 - Current base images: IB modern Ubuntu 24.04, IB legacy Ubuntu 20.04; SB modern Ubuntu 24.04, SB legacy Ubuntu 18.04. Verify `system/*.dockerfile` before changing these facts.
-- Source Builder `build-all` is intentionally rejected. Image Builder `build-all` is supported: Bash runs profiles in parallel (default `ROUTERFW_JOBS=6`); Windows Batch processes them sequentially.
+- Source Builder `build-all` is intentionally rejected. Image Builder `build-all` is supported: Bash runs profiles in parallel (default `ROUTERFW_JOBS=6`); Windows Batch CLI processes them sequentially; interactive A queues up to six.
 
 ## Directory map
 
@@ -571,7 +583,7 @@ Do not edit generated `_unpacker.*`; update source files and regenerate distribu
 | `_unpacker.sh` / `_unpacker.bat` | Generated Base64 distribution payloads. **Toxic: never read/edit.** |
 | `tester.sh` / `tester.bat` | CLI, runtime-wrapper, and project-health regression harnesses. |
 | `capture_worktree_diff.bat` | Maintainer-only helper: creates `diff.zip` with tracked/untracked worktree changes and diagnostic metadata; not part of runtime distributions. |
-| `package_source_zip.bat` / `.py` | Optional Python 3.10+ maintainer source-export tool. Creates `routerFW_source.zip` with `SOURCE_TREE_INDEX.txt` (relative file/dir names, including excluded paths except .git metadata; their contents remain excluded). Never ship in runtime unpacker. |
+| `package_source_zip.bat` / `.py` | Optional Python 3.10+ maintainer source-export tool. Creates `routerFW_source.zip` with `SOURCE_TREE_INDEX.txt` (relative file/dir names, including only non-private excluded paths; their contents remain excluded). Never ship in runtime unpacker. |
 | `tests/test_package_source_zip.py` / `tests/test_packer_staging_cleanup.sh` | Source-export regression suite and isolated Linux packer-staging failure test. |
 | `.github/workflows/tests.yml` | Current Linux and Windows CI checks. |
 
@@ -626,7 +638,7 @@ Release 4.71 fixed Windows `CALL` argument preservation for Menuconfig and profi
 - Before implementation, inspect the relevant baseline and history. After implementation, run applicable tests, review the actual diff independently, and validate the final archive. Preserve existing safety behavior and never weaken tests to make them pass.
 - Do not modify source unless the user explicitly authorizes implementation.
 - At final output, explicitly check whether any user-facing behavior, agent guidance, packaging inventory, test commands or safety assumptions now require synchronized RU/EN documentation. Do not deliver a code-only slice while leaving relevant docs stale.
-- For full-source feedback use `package_source_zip.bat` (optional Python 3.10+), not a build artifact dump. The ZIP includes metadata-only `SOURCE_TREE_INDEX.txt` for omitted directories such as `firmware_output` but never for `.git` metadata. Inform the sender that filenames in that inventory can be sensitive; the exporter limits enumeration rather than silently truncating.
+- For full-source feedback use `package_source_zip.bat` (optional Python 3.10+), not a build artifact dump. The ZIP includes metadata-only `SOURCE_TREE_INDEX.txt` for omitted directories such as `firmware_output`, with .git, recognised private and unshared custom paths and local checker data hidden. Use `--no-tree` for external sharing if paths are unnecessary. This is a review archive, not a TestGate checkout; use the exact Git SHA for the full suite.
 - Keep shared BAT/SH regression labels aligned: `tests/test_tester_parity.py` records justified platform-only exceptions. Current default declared suites contain 60 tests each; Docker/Podman smoke are separate. CI installs Python 3.11 for the optional source-export tool's regression tests and must not silently skip them.
 - Use a unique downloadable name for each returned overlay archive to avoid stale download links; keep repository-relative paths inside the archive.
 

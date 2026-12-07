@@ -47,7 +47,7 @@ class OperatorMessages(unittest.TestCase):
                     self.assertEqual(checker.main(["--lang", locale, "--input", str(fixture)]), 0)
                     probe.assert_not_called()
                     remove.assert_not_called()
-                    prompt.assert_called_once_with(catalog["checker_choice"])
+                    prompt.assert_called_once_with(catalog["checker_choice"] + " ")
                 self.assertIn(catalog["checker_start"], output.getvalue())
                 self.assertIn(catalog["checker_cancel"], output.getvalue())
 

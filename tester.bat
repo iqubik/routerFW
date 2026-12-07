@@ -26,6 +26,7 @@ rem
 
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
+chcp 65001 >nul
 
 set "BAT=_Builder.bat"
 set "PASS=0"
@@ -175,7 +176,7 @@ call :run_ps 0 "Compose Wrapper Docker Standalone" "$log = Join-Path $env:TEMP (
 call :run_ps 0 "Compose Wrapper Podman Standalone" "$log = Join-Path $env:TEMP ('routerfw-compose-' + [guid]::NewGuid() + '.log'); try { $cmd = 'set ROUTERFW_TEST_MODE=1&& set ROUTERFW_NO_CLS=1&& set ROUTERFW_RUNTIME=podman&& set ROUTERFW_TEST_COMPOSE_PROVIDER=standalone&& set ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml&& set ROUTERFW_TEST_COMPOSE_ARGS=-p audit up builder-openwrt&& set ROUTERFW_TEST_COMPOSE_LOG=' + $log + '&& call _Builder.bat help >nul 2>&1'; cmd /v:on /c $cmd; if($LASTEXITCODE -ne 0){exit 1}; $line = Get-Content -LiteralPath $log -ErrorAction Stop | Select-Object -First 1; if($line -match '^podman-compose -f system/docker-compose\.yaml -f system/podman-compose\.yaml -p audit up builder-openwrt$'){exit 0}else{exit 1} } finally { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }"
 call :run_ps 0 "Build Window Title" "$text = Get-Content -LiteralPath '_Builder.bat' -Raw; if($text -match 'title RouterFW Builder v%VER_NUM%' -and $text -match 'set ""CHILD_WINDOW_TITLE=%WINDOW_TITLE%""' -and $text -match 'if defined CHILD_WINDOW_TITLE title !CHILD_WINDOW_TITLE!'){exit 0}else{exit 1}"
 call :run_ps 0 "Worktree Diff Helper Diagnostics" "$ErrorActionPreference='Stop'; $t=Get-Content -LiteralPath 'capture_worktree_diff.bat' -Raw; if($t -notmatch 'Write-Host .*?-ForegroundColor Green'){throw 'Green artifact path output missing'}; if($t -notmatch 'Get-Content -LiteralPath .*?diff-check\.txt.*?-TotalCount 10'){throw 'Whitespace diagnostics preview missing'}; if($t -notmatch 'CHECK_COMMAND_ERROR'){throw 'Git command errors must remain visible'}; exit 0"
-call :run_ps 0 "Worktree Diff Helper ZIP Extension" "$ErrorActionPreference='Stop'; $helper=Get-Content -LiteralPath 'capture_worktree_diff.bat' -Raw; foreach($eol in @([string][char]10,([string][char]13+[char]10))){$fixture=($helper -replace '\r?\n',$eol); $m=[regex]::Match($fixture,'(?im)^\s*set \x22TEMP_ARCHIVE=(?<path>[^\x22\r\n]+)\x22\r?$'); if(-not $m.Success){throw 'TEMP_ARCHIVE setting not found'}; if([IO.Path]::GetExtension($m.Groups['path'].Value) -ne '.zip'){throw 'TEMP_ARCHIVE must end in .zip'}}; if($helper -notmatch '(?is)Compress-Archive.*?-DestinationPath\s+\$env:TEMP_ARCHIVE'){throw 'Compress-Archive destination mismatch'}; git check-ignore -q diff.new.zip; if($LASTEXITCODE -ne 0){throw 'diff.new.zip is not ignored'}; $tmp=Join-Path $env:TEMP ('routerfw-diff-zip-test-'+[guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $tmp | Out-Null; try{$src=Join-Path $tmp 'probe.txt'; [IO.File]::WriteAllText($src,'routerFW'); $dst=Join-Path $tmp 'probe.new.zip'; Compress-Archive -LiteralPath $src -DestinationPath $dst -CompressionLevel Optimal -Force; if(-not(Test-Path -LiteralPath $dst)){throw 'Compress-Archive ZIP smoke failed'}} finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}; exit 0"
+call :run_ps 0 "Worktree Diff Helper ZIP Extension" "$ErrorActionPreference='Stop'; $helper=Get-Content -LiteralPath 'capture_worktree_diff.bat' -Raw; foreach($eol in @([string][char]10,([string][char]13+[char]10))){$fixture=($helper -replace '\r?\n',$eol); $m=[regex]::Match($fixture,'(?im)^\s*set \x22TEMP_ARCHIVE=(?<path>[^\x22\r\n]+)\x22\r?$'); if(-not $m.Success){exit 1}; if([IO.Path]::GetExtension($m.Groups['path'].Value) -ne '.zip'){exit 1}}; if($helper -notmatch '(?im)publish_worktree_diff\.ps1.*?-Temporary\s+\x22\x25TEMP_ARCHIVE\x25\x22'){exit 1}; if(-not(Test-Path -LiteralPath 'scripts/publish_worktree_diff.ps1')){exit 1}; exit 0"
 call :run_ps 0 "Worktree Diff Default Yes" "$exe=$env:ROUTERFW_PYTHON_EXE; & $exe -B -m unittest discover -s tests -p test_worktree_tree.py -k DiffOverwritePromptTests; exit $LASTEXITCODE"
 set "TEE_LINE=" & call :tee
 if exist "%TASK_DIR%\timings" (
@@ -185,7 +186,25 @@ if exist "%TASK_DIR%\timings" (
   )
   set "TEE_LINE=" & call :tee
 )
-set "TEE_LINE=== Итого: !PASS! OK, !FAIL! FAIL ==="
+if "!PASS!,!FAIL!"=="0,0" set "FAIL=1"
+set "TESTER_LANG="
+for %%E in (SYS_LANG ROUTERFW_LANG LC_ALL LC_MESSAGES LANG) do if not defined TESTER_LANG (
+  for /f "tokens=1 delims=_-.@" %%A in ("!%%E!") do (
+    for %%L in (ru en fa zh) do if /i "%%A"=="%%L" set "TESTER_LANG=%%L"
+  )
+)
+if not defined TESTER_LANG set "TESTER_LANG=ru"
+set "TESTER_COUNTS={passed} / {failed}"
+if exist "system\lang\cli.!TESTER_LANG!.env" (
+  for /f "usebackq tokens=1,* delims== eol=#" %%K in ("system\lang\cli.!TESTER_LANG!.env") do (
+    if "%%K"=="gate_counts" set "TESTER_COUNTS=%%L"
+  )
+)
+set "TESTER_COUNTS=!TESTER_COUNTS:{passed}=%PASS%!"
+set "TESTER_COUNTS=!TESTER_COUNTS:{failed}=%FAIL%!"
+set "TEE_LINE==== !TESTER_COUNTS! ==="
+call :tee
+set "TEE_LINE=[ROUTERFW_TEST_SUMMARY v1] pass=!PASS! fail=!FAIL!"
 call :tee
 set "TEE_LINE=" & call :tee
 if exist "%TASK_DIR%" rd /s /q "%TASK_DIR%" >nul 2>&1

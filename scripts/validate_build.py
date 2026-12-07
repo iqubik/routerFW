@@ -366,7 +366,7 @@ def _tr(key):
 
 def menu():
     def pick(prompt, items, default):
-        raw = input(prompt).strip()
+        raw = input(prompt + " ").strip()
         if not raw:
             return default
         index = int(raw)
@@ -384,7 +384,7 @@ def menu():
     for index, path in enumerate(profiles, 1):
         print(f"{index:2}. {path.stem}")
     profile = pick(_tr("validate_pick_profile"), profiles, None)
-    action = input(_tr("validate_pick_action")).strip()
+    action = input(_tr("validate_pick_action") + " ").strip()
     if action not in {"", "1", "2"}:
         raise ValueError(_tr("bad_choice"))
     return output, profile.stem if profile else None, action == "2"

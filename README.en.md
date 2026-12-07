@@ -94,7 +94,7 @@ You can run the builder with arguments **without entering the interactive menu**
 | Command | Short | Arguments | Action |
 |--------|--------|-----------|--------|
 | `build` | `b` | profile number or name | Build one profile |
-| `build-all` | `a`, `all` | — | Build all Image Builder profiles; Bash runs in parallel, Windows runs sequentially |
+| `build-all` | `a`, `all` | — | Build all Image Builder profiles; Bash runs in parallel; the Windows CLI runs sequentially. In the Windows menu, **A** keeps up to six builds active and refills slots when workers exit. Bulk workers have no console windows or prompts; per-profile logs go to `firmware_output/.build_logs`. Set `ROUTERFW_JOBS` to 1–6 to reduce the cap |
 | `edit` | `e` | [id] | Profile editor |
 | `menuconfig` | `k` | \<id\> | Menuconfig (Source only) |
 | `import` | `i` | \<id\> | Import IPK (Source only) |
@@ -169,6 +169,8 @@ Each row lists the first build and its repeat; the shell sequence is BAT → SH 
 You can now build firmware **from your own** Image Builder image without downloading it from the internet each time.
 
 *   **Local path in profile:** Instead of a URL in `IMAGEBUILDER_URL`, you can set a path to an archive on disk (e.g. one you just built in Source mode). The builder will use the image from the `firmware_output` folder — no download required.
+
+**Downloading ImageBuilder.** If the official endpoint stays below 256 KiB/s for 35 seconds, the builder tries fallback sources: the OpenWrt archive server for OpenWrt, or NJU, USTC and PKU mirrors for ImmortalWrt. It verifies the download against `IMAGEBUILDER_SHA256` or the official release `sha256sums`. Regular builds reuse verified archives via `firmware_output/.ib-archive-cache`; builds with an explicit acceptance run ID are isolated from that shared cache. Set `IMAGEBUILDER_MIN_KIB_S=0` in the profile to disable speed-based switching, or set `IMAGEBUILDER_DOWNLOAD_MAX_SECONDS` (default: 1800 seconds per source). For a custom HTTPS mirror, set `IMAGEBUILDER_MIRROR_URL` and pin SHA-256. ImmortalWrt checksums come from the publisher, not the mirror. Moving snapshot aliases always refresh their checksum list.
 *   **Offer to update profile:** After a successful source build (**Source Builder** mode), the program looks in the output folder for the new Image Builder file (`.tar.zst`) and offers to write its path into your `.conf`. Accept once — the next run will use that local image by default.
 
 > **💡 Workflow:** Build firmware from source → get your Image Builder in the output folder → on the next run the program offers to add it to the profile → subsequent fast (Image Builder) builds use your local image.
@@ -437,4 +439,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=a22e9874f87e6b2e67539246dca0c61b
+# checksum:MD5=933d7a9043dcfbe514055e286b775e2e

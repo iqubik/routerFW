@@ -430,7 +430,27 @@ if [ -s "$TASK_DIR/timings" ]; then
   done < <(sort -nr "$TASK_DIR/timings" | head -n 5)
 fi
 TEE_LINE="" tee_line
-TEE_LINE="=== Итого: $PASS OK, $FAIL FAIL ===" tee_line
+tester_locale=ru
+for candidate in "${SYS_LANG:-}" "${ROUTERFW_LANG:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
+  candidate=${candidate%%[!a-zA-Z]*}
+  case "${candidate,,}" in
+    ru|en|fa|zh) tester_locale=${candidate,,}; break ;;
+  esac
+done
+tester_counts='{passed} / {failed}'
+catalog="$SCRIPT_DIR/system/lang/cli.$tester_locale.env"
+if [ -r "$catalog" ]; then
+  while IFS='=' read -r k v; do
+    if [ "$k" = gate_counts ]; then
+      tester_counts=$v
+      break
+    fi
+  done < "$catalog"
+fi
+tester_counts=${tester_counts//\{passed\}/$PASS}
+tester_counts=${tester_counts//\{failed\}/$FAIL}
+TEE_LINE="=== $tester_counts ===" tee_line
+TEE_LINE="[ROUTERFW_TEST_SUMMARY v1] pass=$PASS fail=$FAIL" tee_line
 TEE_LINE="" tee_line
 if [ "$FAIL" -gt 0 ]; then
   exit 1

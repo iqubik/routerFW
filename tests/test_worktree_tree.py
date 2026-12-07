@@ -1,6 +1,7 @@
 """Diff-bundle tree inventory regressions (Windows PowerShell runtime where available)."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -15,9 +17,15 @@ import temp_support
 from prompt_support import run_prompt
 SCRIPT = REPO / "scripts" / "write_worktree_tree.ps1"
 BATCH = REPO / "capture_worktree_diff.bat"
+PUBLISH = REPO / "scripts" / "publish_worktree_diff.ps1"
 SHELL = None
 if sys.platform == "win32":
     SHELL = shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("pwsh")
+# A Windows .exe found in WSL cannot consume the Linux paths (notably /tmp)
+# used by this fixture. Native Windows coverage runs in tester.bat instead.
+PORTABLE_PS = SHELL if sys.platform == "win32" else shutil.which("pwsh")
+if sys.platform != "win32" and PORTABLE_PS and Path(PORTABLE_PS).resolve().suffix.casefold() == ".exe":
+    PORTABLE_PS = None
 
 
 class DiffTreeWiringTests(unittest.TestCase):
@@ -26,15 +34,16 @@ class DiffTreeWiringTests(unittest.TestCase):
         self.assertIn('set "TREE_INDEX=%OUT_DIR%\\WORKTREE_TREE.md"', batch)
         self.assertIn('scripts\\write_worktree_tree.ps1', batch)
         self.assertIn('if errorlevel 1 (', batch)
-        self.assertIn('Compress-Archive -LiteralPath $items', batch)
-        self.assertIn("$archive.GetEntry('WORKTREE_TREE.md')", batch)
+        self.assertIn('CreateEntryFromFile', PUBLISH.read_text())
+        self.assertIn("publish_worktree_diff.ps1", batch)
+        self.assertIn("WORKTREE_TREE.md", PUBLISH.read_text())
         self.assertIn('WORKTREE_TREE.md: full path-only tree', batch)
         self.assertIn('except root .git', batch)
-        self.assertLess(batch.index('write_worktree_tree.ps1'), batch.index('Compress-Archive'))
+        self.assertLess(batch.index('write_worktree_tree.ps1'), batch.index('publish_worktree_diff.ps1'))
         self.assertIn("$env:L_CAPTURE_SHARE", batch)
-        self.assertIn('set /p "OVERWRITE_REPLY=!L_CAPTURE_OVERWRITE!: "', batch)
-        self.assertIn('set "OVERWRITE_REPLY=Y"', batch)
-        self.assertLess(batch.index("$archive.GetEntry('WORKTREE_TREE.md')"), batch.index("move /y"))
+        self.assertIn("[Console]::ReadLine()", batch)
+        self.assertIn('set "FRESH_ARCHIVE=%OUT_DIR%\\diff-%STAMP%.zip"', batch)
+        self.assertIn('-SourceDir "%OUT_DIR%"', batch)
         for locale in ("en", "ru", "fa", "zh"):
             value = next(line for line in (REPO / f"system/lang/{locale}.env").read_text(
                 encoding="utf-8").splitlines() if line.startswith("L_CAPTURE_OVERWRITE="))
@@ -79,6 +88,129 @@ class DiffOverwritePromptTests(unittest.TestCase):
                         )
                         self.assertEqual(result.returncode, expected, result.stdout)
                         self.assertEqual(result.stdout.count(message), len(answers))
+
+
+@unittest.skipUnless(PORTABLE_PS, "native PowerShell required for ZIP publication")
+class DiffPublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "path [x]! (space)"
+        self.root.mkdir()
+        self.latest = self.root / "diff.zip"
+        self.original = b"old"
+        self.latest.write_bytes(self.original)
+        self.source = self.root / "inputs [01]"
+        self.source.mkdir()
+        self.staged = self.source / "diff.new.zip"
+        self.fresh = self.root / "diff-test.zip"
+
+    def stage(self, payload=b"fresh", include_tree=True):
+        for name in ("HEAD.txt", "branch.txt", "status.txt", "untracked-paths.txt",
+                     "diff.patch", "stat.txt", "diff-check.txt", "git-warnings.txt", "README.txt"):
+            (self.source / name).write_bytes(payload if name == "diff.patch" else b"")
+        (self.source / "WORKTREE_TREE.md").write_bytes(b"d" * (100 if include_tree else 1))
+        (self.source / "unrelated.bin").write_bytes(b"not in the ZIP")
+
+    def publish(self):
+        return subprocess.run(
+            [PORTABLE_PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PUBLISH),
+             "-SourceDir", str(self.source), "-Temporary", str(self.staged), "-Fresh", str(self.fresh), "-Latest", str(self.latest)],
+            capture_output=True, timeout=30,
+        )
+
+    def test_replace_then_replace_again_without_changing_first_fresh_zip(self):
+        first = self.fresh
+        self.stage()
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = first.read_bytes()
+        with zipfile.ZipFile(first) as z:
+            self.assertIsNone(z.testzip())
+            self.assertEqual(z.read("diff.patch"), b"fresh")
+            self.assertNotIn("unrelated.bin", z.namelist())
+        self.fresh = self.root / "diff-next.zip"
+        self.stage(b"second")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.latest.read_bytes(), self.fresh.read_bytes())
+        with zipfile.ZipFile(self.fresh) as z:
+            self.assertEqual(z.read("diff.patch"), b"second")
+        self.assertEqual(first.read_bytes(), payload)
+        self.assertFalse(self.staged.exists())
+
+    def test_invalid_archive_preserves_old_alias(self):
+        self.stage(include_tree=False)
+        result = self.publish()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.latest.read_bytes(), self.original)
+        self.assertFalse(self.fresh.exists())
+
+    def test_first_run_creates_alias(self):
+        self.latest.unlink()
+        self.stage()
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.latest.read_bytes(), self.fresh.read_bytes())
+
+    def test_failed_publication_still_keeps_verified_unique_archive(self):
+        self.latest.unlink()
+        self.latest.mkdir()
+        (self.latest / "existing").write_bytes(self.original)
+        self.stage()
+        result = self.publish()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((self.latest / "existing").read_bytes(), self.original)
+        with zipfile.ZipFile(self.fresh) as z:
+            self.assertEqual(z.read("diff.patch"), b"fresh")
+        self.assertFalse(self.staged.exists())
+
+
+@unittest.skipUnless(SHELL and shutil.which("git"), "requires native cmd.exe, Windows PowerShell and Git")
+class DiffCaptureEndToEndTests(unittest.TestCase):
+    def test_enter_replaces_old_zip_and_only_the_fresh_zip_is_offered(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for relative in ("capture_worktree_diff.bat", "scripts/write_worktree_tree.ps1",
+                             "scripts/publish_worktree_diff.ps1", "system/lang/en.env",
+                             "system/lang/checker.en.env"):
+                item = root / relative
+                item.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / relative, item)
+            (root / ".gitignore").write_text("/diff.zip\n/artifacts/\n")
+            probe = root / "probe.txt"
+            probe.write_text("before\n")
+            for args in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                          "commit", "-qm", "base"]):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            latest = root / "diff.zip"
+            latest.write_bytes(b"old")
+            probe.write_text("after\n")
+            catalog = dict(line.split("=", 1) for line in
+                           (root / "system/lang/en.env").read_text(encoding="utf-8").splitlines()
+                           if line.startswith("L_CAPTURE_"))
+            result = run_prompt(
+                ["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
+                env=os.environ | {"SYS_LANG": "EN"},
+                exchanges=[((catalog["L_CAPTURE_OVERWRITE"] + ": ").encode(), b"\r\n")],
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+            fresh, = (root / "artifacts/worktree_diffs").glob("*/diff-*.zip")
+            payload = fresh.read_bytes()
+            self.assertEqual(latest.read_bytes(), payload)
+            self.assertIn((catalog["L_CAPTURE_SHARE"] + " " + str(fresh)).encode(), result.stdout)
+            self.assertIn(hashlib.sha256(payload).hexdigest().upper().encode(), result.stdout)
+            with zipfile.ZipFile(fresh) as z:
+                self.assertIn(b"+after", z.read("diff.patch"))
+            probe.write_text("before\n")
+            clean = subprocess.run(["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
+                                   env=os.environ | {"SYS_LANG": "EN"}, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            self.assertEqual(clean.returncode, 0, clean.stdout)
+            self.assertNotIn(catalog["L_CAPTURE_SHARE"].encode(), clean.stdout)
+            self.assertEqual(latest.read_bytes(), payload)
 
 
 @unittest.skipUnless(SHELL, "Windows PowerShell is unavailable (the integration test runs on Windows CI)")

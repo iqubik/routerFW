@@ -26,7 +26,7 @@
 | 命令（别名） | 参数 | 说明 |
 |-------------------|-----------|-------------|
 | `build`、`b` | `<id>` | 构建指定配置，id 为编号或名称。 |
-| `build-all`、`a`、`all` | — | 仅 Image Builder；Bash 并行（`ROUTERFW_JOBS`，默认 6），Windows 顺序执行；Source Builder 拒绝此命令。 |
+| `build-all`、`a`、`all` | — | 仅 Image Builder；Bash 并行（`ROUTERFW_JOBS`，默认 6），Windows 命令行顺序执行，菜单 A 最多并行六项；Source Builder 拒绝此命令。 |
 | `edit`、`e` | `[id]` | 在 $EDITOR 中编辑配置；不传 id 时交互选择。 |
 | `menuconfig`、`k` | `<id>` | 运行 menuconfig（仅 Source Builder）。 |
 | `import`、`i` | `<id>` | 向配置目录导入 .ipk/.apk（仅 Source Builder，自 v4.50 支持 APK）。 |
@@ -38,6 +38,8 @@
 | `check-clear` | `[<id>]` | 清除全部文件或指定配置的 checksum:MD5。 |
 | `help`、`-h`、`--help` | — | 显示 CLI 用法。 |
 | *（位置参数）* | `<id>` | 只传一个数字时，构建该编号的配置。 |
+
+SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不重命名文件，验证失败只停止对应配置。`ROUTERFW_IB_TIMEOUT_SECONDS` 设置每项构建的时限，默认 2700 秒。完成后仅清理本 Compose 项目的容器和网络，保留卷。Docker 引擎的标识记录在 `[ROUTERFW_RUNTIME]` 中。
 
 **选择容器运行时：** `--runtime=auto|docker|podman`、简写 `-r auto|docker|podman`，或环境变量 `ROUTERFW_RUNTIME`。在 `auto` 模式下，如果 Docker 和 Podman 均可用，交互启动会询问用户；非交互命令直接选择可用运行时，不打开菜单。在 WSL 中，如果原生 Linux CLI 不存在，Bash 版可以使用 `docker.exe` / `podman.exe`。
 
@@ -102,7 +104,7 @@
   ├─ [M]          切换构建模式：IMAGE ↔ SOURCE
   ├─ [E]          编辑：打开配置目录，并在 $EDITOR 中打开配置
   ├─ [A]          仅 IMAGE 模式可构建全部配置
-  │               Bash 并行（ROUTERFW_JOBS，默认 6）；Windows 顺序执行
+  │               Bash 并行（ROUTERFW_JOBS，默认 6）；Windows 命令行顺序执行，菜单 A 最多并行六项
   │               两个宿主加载器都会拒绝 SOURCE build-all
   ├─ [K]          Menuconfig（仅 Source Builder）
   ├─ [C]          清理向导（缓存、卷、完全重置）
@@ -420,4 +422,4 @@ Linux 和 Windows CI 均覆盖打包器和解包器：确定性重建、关键�
 ## 13. 完整流程图（Mermaid）
 
 见[简体中文流程图](ARCHITECTURE_diagram_zh.md)：**§1** 启动、**§2** 主菜单（全部选项）、**§3** 构建及收尾、**§4** 清理向导、**§5** Menuconfig 和图例。俄文版见[俄文流程图](ARCHITECTURE_diagram_ru.md)。
-# checksum:MD5=de5d644cd005b10ae25facf04e3867bb
+# checksum:MD5=5d1429397f996d7abb559169bca761b7
