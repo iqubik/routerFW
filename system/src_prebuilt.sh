@@ -36,14 +36,14 @@ source_prebuilt_platform() {
         https://github.com/openwrt/openwrt|https://github.com/immortalwrt/immortalwrt)
             ;;
         *)
-            source_prebuilt_error "No official prebuilt metadata provider for $repository."
+            source_prebuilt_error "$(hui Pb_Provider "$repository")"
             return 1
             ;;
     esac
     [[ "$SRC_BRANCH" =~ ^v[0-9]{2}\.[0-9]{2}\.[0-9]+$ &&
        "$SRC_TARGET" =~ ^[a-z0-9_]+$ && "$SRC_SUBTARGET" =~ ^[a-z0-9_]+$ &&
        "$(uname -m)" == x86_64 ]] || {
-        source_prebuilt_error "Prebuilt resolution requires a versioned release tag and an x86_64 host (ref=$SRC_BRANCH)."
+        source_prebuilt_error "$(hui Pb_Tag "$SRC_BRANCH")"
         return 1
     }
     PREBUILT_FAMILY=openwrt
@@ -73,7 +73,17 @@ source_prebuilt_verify_immortal_manifest() {
     source_prebuilt_https "$key_url" "$work/release.pub" || return 1
     IFS= read -r signer < "$work/release.pub"
     [[ "$signer" == 'untrusted comment: Public usign key'* ]] || return 1
-    python3 -B - "$work/release.pub" "$work/release.der" "$work/signature.raw" "$signer_id" <<'PY'
+    python3 -B - "$work/release.pub" "$work/release.der" "$work/signature.raw" "$signer_id" \
+        "$(hui Pb_UsignFormat)"  "$(hui Pb_UsignKey)"  "$(hui Pb_EdSize)" <<'PY'
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-3:]
+del _rf_sys.argv[-3:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import base64
 import sys
 from pathlib import Path
@@ -83,16 +93,16 @@ expected_id = bytes.fromhex(sys.argv[4])
 key_lines = key_path.read_text(encoding="ascii").splitlines()
 signature_lines = Path(key_path.parent / "sha256sums.sig").read_text(encoding="ascii").splitlines()
 if len(key_lines) != 2 or len(signature_lines) != 2:
-    raise SystemExit("unexpected usign key/signature format")
+    raise SystemExit(tr(0))
 key_record = base64.b64decode(key_lines[1], validate=True)
 signature_record = base64.b64decode(signature_lines[1], validate=True)
 prefix = b"Ed" + expected_id
 if not key_record.startswith(prefix) or not signature_record.startswith(prefix):
-    raise SystemExit("usign key ID does not match the signed manifest")
+    raise SystemExit(tr(1))
 key = key_record[len(prefix):]
 signature = signature_record[len(prefix):]
 if len(key) != 32 or len(signature) != 64:
-    raise SystemExit("unexpected Ed25519 key/signature size")
+    raise SystemExit(tr(2))
 # DER SubjectPublicKeyInfo prefix for an Ed25519 public key.
 der_path.write_bytes(bytes.fromhex("302a300506032b6570032100") + key)
 signature_path.write_bytes(signature)
@@ -167,7 +177,7 @@ source_prebuilt_resolve() {
         host=${host:-auto} cross=${cross:-auto} llvm=${llvm:-auto}
     fi
     [[ "$host:$cross:$llvm" =~ ^(auto|off):(auto|off):(auto|off)$ ]] || {
-        source_prebuilt_error 'Component selectors must be auto or off.'
+        source_prebuilt_error "$(hui Pb_Selectors)"
         return 2
     }
 
@@ -176,12 +186,12 @@ source_prebuilt_resolve() {
     if [[ "$llvm" == off ]]; then SRC_PREBUILT_LLVM_FILE=''; fi
     [[ "$host:$cross:$llvm" != off:off:off ]] || return 1
     source_prebuilt_is_release || {
-        source_prebuilt_error 'Automatic use requires a supported numbered OpenWrt or ImmortalWrt release on x86_64.'
+        source_prebuilt_error "$(hui Pb_Auto)"
         return 1
     }
     if [[ -z "$legacy" ]]; then
         if [[ -n "${SRC_PREBUILT_HOST_IMAGE:-}${SRC_PREBUILT_TOOLCHAIN_FILE:-}${SRC_PREBUILT_LLVM_FILE:-}" ]]; then
-            source_prebuilt_error 'A manual artifact override requires its source commit.'
+            source_prebuilt_error "$(hui Pb_Override)"
             return 2
         fi
     fi
@@ -194,7 +204,7 @@ source_prebuilt_resolve() {
             END { print (peeled ? peeled : direct) }
         ' <<< "$refs")
         [[ "$commit" == "$SOURCE_COMMIT" && "$commit" =~ ^[a-f0-9]{40}$ ]] || {
-            source_prebuilt_error 'The checkout does not match the official release tag.'
+            source_prebuilt_error "$(hui Pb_Checkout)"
             return 1
         }
     [[ -z "$legacy" || "$legacy" == "$commit" ]] || return 1
@@ -202,7 +212,7 @@ source_prebuilt_resolve() {
 
     if [[ "$host" == auto && -z "${SRC_PREBUILT_HOST_IMAGE:-}" ]]; then
         if ! SRC_PREBUILT_HOST_IMAGE=$(source_prebuilt_host_image "$SRC_BRANCH" "$SOURCE_COMMIT" "$SRC_TARGET/$SRC_SUBTARGET"); then
-            source_prebuilt_error 'Host tools: no compatible OCI digest in the routerFW catalog.' || :
+            source_prebuilt_error "$(hui Pb_OciDigest)" || :
             failed=1
         fi
     fi
@@ -214,7 +224,7 @@ source_prebuilt_resolve() {
                 [[ "$cross" == auto ]] || continue
                 if ! source_prebuilt_cross_toolchain_compatible requested "$config" ||
                     grep -Eq '^CONFIG_(EXTERNAL_TOOLCHAIN|NATIVE_TOOLCHAIN|TOOLCHAINOPTS|SDK|PACKAGE_TOOLCHAIN)=y$' "$config"; then
-                    problem='configuration requires the internal toolchain'
+                    problem="$(hui Pb_Internal)"
                 elif [[ -n "${SRC_PREBUILT_TOOLCHAIN_FILE:-}" ]]; then continue
                 fi
                 ;;
@@ -223,7 +233,7 @@ source_prebuilt_resolve() {
                 if ! grep -Fxq CONFIG_NEED_BPF_TOOLCHAIN=y "$config" ||
                     ! grep -Eq '^CONFIG_BPF_TOOLCHAIN_(BUILD_LLVM|PREBUILT)=y$' "$config"; then
                     SRC_PREBUILT_LLVM_FILE=''
-                    printf '%s\n' '[PREBUILT] LLVM/BPF: configuration does not request LLVM for BPF.'
+                    printf '[PREBUILT] %s\n' "$(hui Pb_NoLlvm)"
                     continue
                 fi
                 [[ -z "${SRC_PREBUILT_LLVM_FILE:-}" ]] || continue
@@ -245,7 +255,7 @@ source_prebuilt_resolve() {
                     read -r SRC_PREBUILT_LLVM_FILE SRC_PREBUILT_LLVM_SHA256 <<< "$package"
                 fi
             else
-                problem='no unique compatible archive in a verified release manifest'
+                problem="$(hui Pb_NoArchive)"
             fi
         fi
         if [[ -n "$problem" ]]; then
@@ -264,7 +274,7 @@ source_prebuilt_select_and_prepare() {
     source_prebuilt_platform || return 1
     origin="$PREBUILT_ORIGIN"
     if [[ -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
-        source_prebuilt_error 'Use a fresh workdir for prebuilt preparation. Verified downloads remain cached.'
+        source_prebuilt_error "$(hui Pb_NewWorkdir)"
         return 2
     fi
     PREBUILT_MANIFEST_DIR=$(mktemp -d) || return 2
@@ -288,7 +298,7 @@ source_prebuilt_select_and_prepare() {
                 23) SRC_PREBUILT_LLVM_FILE='' ;;
                 *) break ;;
             esac
-            printf '%s\n' '[PREBUILT] Retrying with the remaining verified components after rollback.'
+            printf '[PREBUILT] %s\n' "$(hui Pb_Retry)"
             status=1
             [[ -n "${SRC_PREBUILT_HOST_IMAGE:-}${SRC_PREBUILT_TOOLCHAIN_FILE:-}${SRC_PREBUILT_LLVM_FILE:-}" ]] || break
         done
@@ -322,7 +332,17 @@ source_prebuilt_archive() (
     if command -v cygpath >/dev/null 2>&1; then
         python_root=$(cygpath -w "$PWD") || return 1
     fi
-    python3 -B - "$PWD" "$cache" "$destination" <<'PY' || return 1
+    python3 -B - "$PWD" "$cache" "$destination" \
+        "$(hui Pb_UnsafePaths)"  "$(hui Pb_PrivateRegular)" <<'PY' || return 1
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-2:]
+del _rf_sys.argv[-2:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import os
 import stat
 import sys
@@ -357,12 +377,12 @@ try:
     if os.path.lexists(cache):
         mode = os.lstat(cache).st_mode
         if stat.S_ISLNK(mode) or not stat.S_ISREG(mode):
-            raise ValueError("cached archive is not a regular file")
+            raise ValueError(tr(1))
     if not under(destination, cwd) or os.path.lexists(destination):
         raise ValueError("extraction destination must be a new path inside the build tree")
     check_directory_chain(os.path.dirname(destination), cwd, False)
 except (OSError, ValueError):
-    sys.exit("unsafe prebuilt cache or extraction path")
+    sys.exit(tr(0))
 PY
     for directory in dl "$cache_root" "$digest_dir"; do
         if [[ -L "$directory" || ( -e "$directory" && ! -d "$directory" ) ]]; then return 1; fi
@@ -385,7 +405,17 @@ PY
     chmod 700 -- "$destination" || return 1
     source_snapshot=$(umask 077; mktemp "$destination_parent/.prebuilt-source.XXXXXXXX") || return 1
     unpacked=$(umask 077; mktemp "$destination_parent/.prebuilt-archive.XXXXXXXX") || return 1
-    python3 -B - "$python_root" "$cache" "$source_snapshot" "$digest" "$limit" <<'PY' || return 1
+    python3 -B - "$python_root" "$cache" "$source_snapshot" "$digest" "$limit" \
+        "$(hui Pb_PrivateRegular)"  "$(hui Pb_PrivateLarge)"  "$(hui Pb_PrivateChanged)"  "$(hui Pb_PrivateDigest)" <<'PY' || return 1
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-4:]
+del _rf_sys.argv[-4:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import hashlib
 import os
 import stat
@@ -401,7 +431,7 @@ fd = os.open(source, os.O_RDONLY | binary | getattr(os, "O_NOFOLLOW", 0))
 try:
     source_info = os.fstat(fd)
     if not stat.S_ISREG(source_info.st_mode) or source_info.st_size > limit:
-        sys.exit("cached archive is not a regular file")
+        sys.exit(tr(0))
     out = os.open(snapshot, os.O_WRONLY | os.O_TRUNC | binary | getattr(os, "O_NOFOLLOW", 0))
     digest = hashlib.sha256()
     copied = 0
@@ -412,7 +442,7 @@ try:
                 break
             copied += len(block)
             if copied > limit:
-                sys.exit("cached archive exceeds the private copy size limit")
+                sys.exit(tr(1))
             digest.update(block)
             view = memoryview(block)
             while view:
@@ -424,11 +454,21 @@ try:
 finally:
     os.close(fd)
 if copied != source_info.st_size:
-    sys.exit(f"cached archive size changed while copying: before={source_info.st_size} copied={copied}")
+    sys.exit(tr(2, source_info.st_size, copied))
 if digest.hexdigest() != expected:
-    sys.exit("cached archive digest changed while taking a private verified copy")
+    sys.exit(tr(3))
 PY
-    python3 -B - "$python_root" "$source_snapshot" "$unpacked" "$archive_name" <<'PY' || return 1
+    python3 -B - "$python_root" "$source_snapshot" "$unpacked" "$archive_name" \
+        "$(hui Pb_UnsupportedCompression)"  "$(hui Pb_ExpandedLimit)"  "$(hui Pb_Decompress)"  "$(hui Pb_EntryBits)"  "$(hui Pb_EntryWritable)"  "$(hui Pb_DirAccess)"  "$(hui Pb_FileRead)"  "$(hui Pb_BadMember)"  "$(hui Pb_BadLink)"  "$(hui Pb_LinkEscape)"  "$(hui Pb_TooManyLinks)"  "$(hui Pb_BadAncestor)"  "$(hui Pb_HardlinkTarget)"  "$(hui Pb_HardlinkMode)" <<'PY' || return 1
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-14:]
+del _rf_sys.argv[-14:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import posixpath
 import os
 from collections import deque
@@ -442,7 +482,7 @@ source = os.path.abspath(os.path.join(root, source))
 unpacked = os.path.abspath(os.path.join(root, unpacked))
 decoder = "xz" if archive_name.endswith(".tar.xz") else "zstd" if archive_name.endswith(".tar.zst") else None
 if not decoder:
-    sys.exit("unsupported prebuilt archive compression")
+    sys.exit(tr(0))
 with subprocess.Popen([decoder, "-dc", "--", source], stdout=subprocess.PIPE) as process:
     try:
         remaining = 4 * 1024**3
@@ -453,10 +493,10 @@ with subprocess.Popen([decoder, "-dc", "--", source], stdout=subprocess.PIPE) as
                     break
                 remaining -= len(block)
                 if remaining < 0:
-                    sys.exit("prebuilt archive exceeds the expanded size limit")
+                    sys.exit(tr(1))
                 stream.write(block)
         if process.wait():
-            sys.exit("prebuilt archive decompression failed")
+            sys.exit(tr(2))
     finally:
         if process.poll() is None:
             process.kill()
@@ -467,17 +507,17 @@ def safe(path):
 def check_permissions(name, member):
     mode = member.mode
     if mode < 0 or mode & ~0o777:
-        sys.exit(f"archive entry {name!r} has special or unsupported permission bits ({mode:04o})")
+        sys.exit(tr(3, repr(name), format(mode, "04o")))
     if member.issym():
         # Symlink mode bits are not applied by Unix filesystems; reject special
         # bits above, but do not interpret the usual 0777 as writable content.
         return
     if mode & 0o022:
-        sys.exit(f"archive entry {name!r} is group/world writable ({mode:04o})")
+        sys.exit(tr(4, repr(name), format(mode, "04o")))
     if member.isdir() and mode & 0o500 != 0o500:
-        sys.exit(f"archive directory {name!r} lacks owner read/search permissions ({mode:04o})")
+        sys.exit(tr(5, repr(name), format(mode, "04o")))
     if (member.isfile() or member.islnk()) and mode & 0o400 != 0o400:
-        sys.exit(f"archive file {name!r} lacks owner read permission ({mode:04o})")
+        sys.exit(tr(6, repr(name), format(mode, "04o")))
 
 entries = {}
 links = {}
@@ -487,15 +527,15 @@ with tarfile.open(unpacked, "r:") as archive:
         if (len(entries) >= 200000 or not safe(member.name) or name in ("", ".") or name in entries
                 or not (member.isfile() or member.isdir() or member.issym() or member.islnk())
                 or getattr(member, "sparse", None) is not None):
-            sys.exit("unsupported prebuilt archive entry")
+            sys.exit(tr(7))
         check_permissions(name, member)
         entries[name] = member
         if member.issym() or member.islnk():
             target = member.linkname
             if not target or target.startswith("/"):
-                sys.exit("invalid archive link target")
+                sys.exit(tr(8))
             if member.islnk() and not safe(target):
-                sys.exit("archive link leaves the extraction root")
+                sys.exit(tr(9))
             links[name] = target
 
 def check_symlink(name):
@@ -508,7 +548,7 @@ def check_symlink(name):
             continue
         if part == "..":
             if not resolved:
-                sys.exit("archive link leaves the extraction root")
+                sys.exit(tr(9))
             resolved.pop()
             continue
         path = "/".join(resolved + [part])
@@ -516,7 +556,7 @@ def check_symlink(name):
         if entry is not None and entry.issym():
             hops += 1
             if hops > 40:
-                sys.exit("archive symlink chain exceeds the resolution limit")
+                sys.exit(tr(10))
             pending.extendleft(reversed(links[path].split("/")))
         else:
             resolved.append(part)
@@ -525,19 +565,29 @@ for name, member in entries.items():
     parent = posixpath.dirname(name)
     while parent:
         if parent in entries and not entries[parent].isdir():
-            sys.exit("archive entry has a non-directory ancestor")
+            sys.exit(tr(11))
         parent = posixpath.dirname(parent)
     if member.issym():
         check_symlink(name)
     if member.islnk():
         target = entries.get(posixpath.normpath(links[name]))
         if target is None or not target.isfile():
-            sys.exit("archive hardlink must reference a regular archive member")
+            sys.exit(tr(12))
         if member.mode != target.mode:
-            sys.exit("archive hardlink permissions differ from its target")
+            sys.exit(tr(13))
 PY
     tar --extract --file "$unpacked" --directory "$destination" --no-same-owner --same-permissions || return 1
-    python3 -B - "$destination" "$unpacked" <<'PY'
+    python3 -B - "$destination" "$unpacked" \
+        "$(hui Pb_PathMoved)"  "$(hui Pb_RootMode)"  "$(hui Pb_MissingExtracted)"  "$(hui Pb_ExtractedType)"  "$(hui Pb_ExtractedMode)"  "$(hui Pb_ExtractedLink)"  "$(hui Pb_ExtractedEscape)" <<'PY'
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-7:]
+del _rf_sys.argv[-7:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import os
 import posixpath
 import stat
@@ -548,9 +598,9 @@ import sys
 root = Path(os.path.abspath(sys.argv[1]))
 archive_path = sys.argv[2]
 if root.is_symlink() or root.resolve(strict=True) != root:
-    sys.exit("extraction destination changed or traverses a symlink")
+    sys.exit(tr(0))
 if os.name == "posix" and stat.S_IMODE(os.lstat(root).st_mode) != 0o700:
-    sys.exit("private extraction root permissions changed")
+    sys.exit(tr(1))
 def fail(error):
     raise error
 
@@ -561,7 +611,7 @@ with tarfile.open(archive_path, "r:") as archive:
         try:
             entry_stat = os.lstat(entry)
         except OSError as error:
-            raise SystemExit(f"extracted archive entry is missing: {name}") from error
+            raise SystemExit(tr(2, name)) from error
         if member.isdir():
             valid_type = stat.S_ISDIR(entry_stat.st_mode)
         elif member.isfile():
@@ -571,15 +621,15 @@ with tarfile.open(archive_path, "r:") as archive:
         else:
             valid_type = stat.S_ISREG(entry_stat.st_mode)
         if not valid_type:
-            sys.exit(f"extracted archive entry type changed: {name}")
+            sys.exit(tr(3, name))
         if os.name == "posix" and not member.issym():
             actual_mode = stat.S_IMODE(entry_stat.st_mode)
             if actual_mode != member.mode:
-                sys.exit(f"extracted permission mode mismatch: {name}")
+                sys.exit(tr(4, name))
         if member.islnk() and os.name == "posix":
             target = root.joinpath(*posixpath.normpath(member.linkname).split("/"))
             if not os.path.samefile(entry, target):
-                sys.exit(f"extracted hardlink target mismatch: {name}")
+                sys.exit(tr(5, name))
 
 for directory, dirs, files in os.walk(root, followlinks=False, onerror=fail):
     for name in dirs + files:
@@ -587,12 +637,26 @@ for directory, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         if entry.is_symlink():
             resolved = entry.resolve()
             if resolved != root and root not in resolved.parents:
-                sys.exit("extracted archive link leaves the extraction root")
+                sys.exit(tr(6))
 PY
 )
 
 source_prebuilt_check_oci() {
-    python3 -B - "$@" <<'PY'
+    python3 -B - "$@" \
+        "$(hui Pb_OciInvalid)" \
+        "$(hui Pb_OciDigestUnsupported)" \
+        "$(hui Pb_OciManifestExpected)" \
+        "$(hui Pb_OciPlatformUnsupported)" \
+        "$(hui Sb_OciBlob)" <<'PY'
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-5:]
+del _rf_sys.argv[-5:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import hashlib
 import json
 import re
@@ -604,27 +668,27 @@ root, expected = Path(sys.argv[1]), sys.argv[2]
 def verify(descriptor):
     digest = descriptor["digest"]
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-        raise ValueError("unsupported OCI digest")
+        raise ValueError(tr(1))
     path = root / "blobs" / "sha256" / digest.split(":")[1]
     with path.open("rb") as stream:
         actual = hashlib.file_digest(stream, "sha256").hexdigest()
     actual_size = path.stat().st_size
     if digest != f"sha256:{actual}" or actual_size != descriptor["size"]:
-        raise ValueError(f"OCI blob {digest}: actual=sha256:{actual}, size={actual_size}, expected_size={descriptor['size']}")
+        raise ValueError(tr(4, digest, actual, actual_size, descriptor["size"]))
     return path
 
 try:
     manifests = json.loads((root / "index.json").read_text())["manifests"]
     if len(manifests) != 1 or manifests[0]["digest"] != expected:
-        raise ValueError("expected the pinned linux/amd64 image manifest")
+        raise ValueError(tr(2))
     manifest = json.loads(verify(manifests[0]).read_text())
     config = json.loads(verify(manifest["config"]).read_text())
     if (config["os"], config["architecture"]) != ("linux", "amd64"):
-        raise ValueError("unsupported host tools image platform")
+        raise ValueError(tr(3))
     for descriptor in manifest["layers"]:
         verify(descriptor)
 except (OSError, ValueError, KeyError, TypeError) as error:
-    sys.exit(f"[PREBUILT] OCI cache validation failed: {error}")
+    sys.exit("[PREBUILT] " + tr(0, error))
 PY
 }
 
@@ -645,7 +709,7 @@ source_prebuilt_unpack_host() (
                 published=1
                 break
             fi
-            printf '[PREBUILT] OCI copy/verification attempt %s/3 failed; discarding the temporary layout.\n' "$attempt" >&2
+            printf '[PREBUILT] %s\n' "$(hui Pb_CopyTry "$attempt")" >&2
             rm -rf -- "$temporary" || return 1
             temporary=''
         done
@@ -660,7 +724,17 @@ source_prebuilt_cross_toolchain_compatible() {
 }
 
 source_prebuilt_relocate_host_libtool_paths() {
-    python3 -B - "$1" "$2" <<'PY'
+    python3 -B - "$1" "$2" \
+        "$(hui Pb_UnknownLibtool)"  "$(hui Pb_MultipleLibtool)"  "$(hui Pb_LibtoolRelocated)" <<'PY'
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-3:]
+del _rf_sys.argv[-3:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import re
 import sys
 from pathlib import Path
@@ -679,9 +753,9 @@ for path in host_tree.rglob("*.la"):
 
 if any(not prefix.endswith("/openwrt/openwrt/openwrt/staging_dir/host")
        for prefix in old_prefixes):
-    sys.exit("prebuilt host tools contain an unknown absolute libtool staging path")
+    sys.exit(tr(0))
 if len(old_prefixes) > 1:
-    sys.exit("prebuilt host tools contain multiple absolute libtool staging roots")
+    sys.exit(tr(1))
 if old_prefixes:
     old = next(iter(old_prefixes)).encode("utf-8")
     new = current.encode("utf-8")
@@ -690,7 +764,7 @@ if old_prefixes:
         if old.decode("utf-8") in prefixes:
             path.write_bytes(data.replace(old, new))
             changed += 1
-    print(f"[PREBUILT] Relocated libtool metadata in {changed} host libraries.")
+    print("[PREBUILT] " + tr(2, changed))
 PY
 }
 
@@ -718,7 +792,7 @@ source_prebuilt_toolchain() {
        ! -L "$release_root/version.mk" ]] || return 1
     revision=$(source_prebuilt_archive_revision "$release_root/version.mk") || return 1
     if ! source_prebuilt_revision_matches "$revision" "$SOURCE_COMMIT"; then
-        source_prebuilt_error 'Archive revision differs from the tagged source release version.'
+        source_prebuilt_error "$(hui Pb_Revision)"
         return 1
     fi
     candidates=("$release_root"/toolchain-*)
@@ -762,7 +836,7 @@ source_prebuilt_toolchain() {
     detected_libgcc_spec=$(sed -n 's/^CONFIG_LIBGCC_FILE_SPEC="\([^"]*\)"$/\1/p' .config)
     runtime_libgcc_spec=$(source_prebuilt_libgcc_runtime_spec "$detected_libgcc_spec") || return 1
     [[ -n "$runtime_libgcc_spec" ]] || {
-        source_prebuilt_error 'External toolchain has no versioned libgcc runtime shared object.'
+        source_prebuilt_error "$(hui Pb_Libgcc)"
         return 1
     }
     sed -i "/^CONFIG_LIBGCC_FILE_SPEC=/cCONFIG_LIBGCC_FILE_SPEC=\"$runtime_libgcc_spec\"" .config || return 1
@@ -797,7 +871,17 @@ source_prebuilt_libgcc_runtime_spec() {
 }
 
 source_prebuilt_config_check() {
-    python3 -B - "$1" "$2" "${3:-unchanged}" <<'PY'
+    python3 -B - "$1" "$2" "${3:-unchanged}" \
+        "$(hui Pb_ChangedBuild)" <<'PY'
+import re as _rf_re
+import sys as _rf_sys
+
+_rf_messages = _rf_sys.argv[-1:]
+del _rf_sys.argv[-1:]
+
+def tr(index, *args):
+    return _rf_re.sub(r"@([1-9][0-9]*)@", lambda m: str(args[int(m[1]) - 1]), _rf_messages[index])
+
 import re
 import sys
 from pathlib import Path
@@ -848,7 +932,7 @@ def allowed(key):
 changed = [key for key in before.keys() | after.keys()
            if before.get(key, "n") != after.get(key, "n") and not allowed(key)]
 if changed:
-    sys.exit('Prebuilt configuration changes profile/build selections: ' + ', '.join(sorted(changed)))
+    sys.exit(tr(0, ', '.join(sorted(changed))))
 PY
 }
 
@@ -864,27 +948,27 @@ source_prepare_prebuilt() (
     local llvm="${SRC_PREBUILT_LLVM_FILE:-}" cross_sha="${SRC_PREBUILT_TOOLCHAIN_SHA256:-}"
     local llvm_sha="${SRC_PREBUILT_LLVM_SHA256:-}" pin="${SRC_PREBUILT_SOURCE_COMMIT:-}"
     if ! source_prebuilt_platform || [[ ! "$pin" =~ ^[0-9a-f]{40}$ || "$SOURCE_COMMIT" != "$pin" ]]; then
-        source_prebuilt_error "Unsupported source identity: repo=${SRC_REPO%.git} ref=$SRC_BRANCH checked_out=$SOURCE_COMMIT pin=$pin host=$(uname -m)."
+        source_prebuilt_error "$(hui Pb_Identity "${SRC_REPO%.git}" "$SRC_BRANCH" "$SOURCE_COMMIT" "$pin" "$(uname -m)")"
         return 1
     fi
     origin="$PREBUILT_ORIGIN"
     [[ "$HOOKS_EXECUTED" == 0 && -z "$(find /patches -mindepth 1 ! -type d -print -quit)" ]] ||
-        { source_prebuilt_error 'Hooks or source patches require the source-only path.'; return 1; }
+        { source_prebuilt_error "$(hui Pb_Hooks)"; return 1; }
     local -a build_inputs=(tools toolchain include scripts rules.mk Config.in Makefile config target
                            package/Makefile package/libs/toolchain .gitignore version)
     local extra_inputs
     # defconfig creates ignored Kconfig build products under scripts/config.
     extra_inputs=$(git ls-files --others --exclude-standard -- "${build_inputs[@]}") || return 1
     if ! git diff --quiet "$SOURCE_COMMIT" -- "${build_inputs[@]}" || [[ -n "$extra_inputs" ]]; then
-        source_prebuilt_error 'Build system inputs differ from pinned source (tracked or untracked).'
+        source_prebuilt_error "$(hui Pb_Inputs)"
         return 1
     fi
-    [[ -n "$host$cross$llvm" ]] || { source_prebuilt_error 'No pinned components configured.'; return 1; }
+    [[ -n "$host$cross$llvm" ]] || { source_prebuilt_error "$(hui Pb_Empty)"; return 1; }
     if [[ -n "$host" ]]; then
         local approved_host
         if ! approved_host=$(source_prebuilt_host_image "$SRC_BRANCH" "$pin" "$SRC_TARGET/$SRC_SUBTARGET") ||
             [[ "$PREBUILT_FAMILY" != openwrt || "$approved_host" != "$host" ]]; then
-            source_prebuilt_error 'Host tools lack verified producer provenance for this release.'
+            source_prebuilt_error "$(hui Pb_Provenance)"
             return 21
         fi
     fi
@@ -893,11 +977,11 @@ source_prepare_prebuilt() (
            "$cross" == "$PREBUILT_TOOLCHAIN_PREFIX"* &&
            "$cross_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
         source_prebuilt_cross_toolchain_compatible "$cross" .config || {
-            source_prebuilt_error 'This OpenWrt source selects CONFIG_IB, which is incompatible with its external cross-toolchain Kconfig.'
+            source_prebuilt_error "$(hui Pb_ConfigIb)"
             return 1
         }
         if grep -Eq '^CONFIG_(EXTERNAL_TOOLCHAIN|NATIVE_TOOLCHAIN|TOOLCHAINOPTS|SDK|PACKAGE_TOOLCHAIN)=y$' .config; then
-            source_prebuilt_error 'Custom toolchain or SDK export requires the source-only path.'
+            source_prebuilt_error "$(hui Pb_Export)"
             return 1
         fi
     fi
@@ -908,16 +992,16 @@ source_prepare_prebuilt() (
             grep -q '^config HAS_PREBUILT_LLVM_TOOLCHAIN' toolchain/Config.in || return 1
     fi
     if ! source_prebuilt_state_directory_safe; then
-        source_prebuilt_error 'Prepared workdir state must be a real directory, not a symlink or special file.'
+        source_prebuilt_error "$(hui Pb_StateDir)"
         return 1
     fi
     if [[ -e "$root" ]]; then
-        source_prebuilt_error 'Prepared workdirs cannot be reused without independent integrity verification. Use a fresh workdir; verified downloads can be reused.'
+        source_prebuilt_error "$(hui Pb_StateVerify)"
         return 2
     fi
     for archive in build_dir bin llvm-bpf; do
         if [[ -e "$archive" || -L "$archive" ]]; then
-            source_prebuilt_error 'Preparation requires a fresh source workdir.'
+            source_prebuilt_error "$(hui Pb_FreshSource)"
             return 1
         fi
     done
@@ -954,14 +1038,14 @@ source_prepare_prebuilt() (
         local signed_sums="${PREBUILT_VERIFIED_SUMS:-$root/release/sha256sums}"
         if [[ -z "${PREBUILT_VERIFIED_SUMS:-}" ]]; then
             source_prebuilt_verify_release_manifest "$origin" "$root/release" ||
-                { source_prebuilt_error 'Release manifest signature verification failed.'; return 1; }
+                { source_prebuilt_error "$(hui Pb_BadManifest)"; return 1; }
         fi
         for archive in "$cross" "$llvm"; do
             [[ -n "$archive" ]] || continue
             local digest="$llvm_sha"
             [[ "$archive" != "$cross" ]] || digest="$cross_sha"
             source_prebuilt_manifest_has "$signed_sums" "$archive" "$digest" ||
-                { source_prebuilt_error "Pinned digest not found in signed manifest: $archive"; return 1; }
+                { source_prebuilt_error "$(hui Pb_DigestMissing "$archive")"; return 1; }
         done
         local signed_dir="${signed_sums%/*}"
         mkdir -- "$root/release-evidence" || return 1
@@ -976,27 +1060,27 @@ source_prepare_prebuilt() (
         if ! source_prebuilt_archive "$origin/$cross" "$cross_sha" "$root/cross" ||
             ! source_prebuilt_toolchain "$root/cross" "$cross" ||
             ! source_prebuilt_config_check "$root/original" .config cross; then
-            source_prebuilt_error 'Cross-toolchain archive verification or compiler/configuration probe failed.'
+            source_prebuilt_error "$(hui Pb_CrossVerify)"
             return 22
         fi
     fi
     if [[ -n "$llvm" ]]; then
         cp -- .config "$root/before-llvm" || return 1
         source_prebuilt_archive "$origin/$llvm" "$llvm_sha" "$root/llvm" ||
-            { source_prebuilt_error 'LLVM archive download, checksum or extraction failed.'; return 23; }
+            { source_prebuilt_error "$(hui Pb_LlvmArchive)"; return 23; }
         local llvm_version="${llvm#llvm-bpf-}"
         llvm_version="${llvm_version%%.Linux-*}"
         if ! grep -Fxq "$llvm_version" "$root/llvm/llvm-bpf/.llvm-version" ||
             ! "$root/llvm/llvm-bpf/bin/clang" --target=bpf -x c -c /dev/null -o /dev/null ||
             ! ln -s -- "$root/llvm/llvm-bpf" llvm-bpf; then
-            source_prebuilt_error 'LLVM/BPF executable or archive layout failed validation.'
+            source_prebuilt_error "$(hui Pb_LlvmLayout)"
             return 23
         fi
         sed -i -E '/^(# )?CONFIG_BPF_TOOLCHAIN_(NONE|HOST|PREBUILT|BUILD_LLVM)[ =]/d' .config || return 1
         printf '%s\n' 'CONFIG_BPF_TOOLCHAIN_PREBUILT=y' >> .config || return 1
         if ! make defconfig || ! grep -Fxq CONFIG_USE_LLVM_PREBUILT=y .config ||
             ! source_prebuilt_config_check "$root/before-llvm" .config llvm; then
-            source_prebuilt_error 'Kconfig rejected prebuilt LLVM/BPF.'
+            source_prebuilt_error "$(hui Pb_LlvmRejected)"
             return 23
         fi
     fi
@@ -1008,23 +1092,23 @@ source_prepare_prebuilt() (
             ! printf '%s\n' CONFIG_AUTOREMOVE=y >> .config ||
             ! make defconfig || ! grep -Fxq CONFIG_AUTOREMOVE=y .config ||
             ! source_prebuilt_config_check "$root/before-host" .config host; then
-            source_prebuilt_error 'Kconfig rejected prebuilt host tools.'
+            source_prebuilt_error "$(hui Pb_HostRejected)"
             return 21
         fi
     fi
     if [[ -n "$host" ]]; then
         [[ -x scripts/ext-tools.sh ]] ||
-            { source_prebuilt_error 'Upstream ext-tools.sh is unavailable.'; return 21; }
+            { source_prebuilt_error "$(hui Pb_ExtTools)"; return 21; }
         source_prebuilt_unpack_host "$host" "$root/bundle" ||
-            { source_prebuilt_error 'Pinned host tools OCI image could not be copied or unpacked.'; return 21; }
+            { source_prebuilt_error "$(hui Pb_HostOciCopy)"; return 21; }
         stage="$root/bundle/rootfs/prebuilt_tools"
         if [[ ! -d "$stage/build_dir/host" || ! -d "$stage/staging_dir/host/stamp" ]] ||
             ! "$stage/staging_dir/host/bin/cmake" --version >/dev/null; then
-            source_prebuilt_error 'Host tools layout or executable failed validation.'
+            source_prebuilt_error "$(hui Pb_HostLayout)"
             return 21
         fi
         source_prebuilt_relocate_host_libtool_paths "$stage/staging_dir/host" "$(pwd)/staging_dir/host" || {
-            source_prebuilt_error 'Prebuilt host library metadata is not relocatable to this build path.'
+            source_prebuilt_error "$(hui Pb_Relocation)"
             return 21
         }
         mkdir -p build_dir staging_dir || return 1
@@ -1071,6 +1155,6 @@ if llvm:
 PY
     cp -- .config "$root/config" || return 1
     complete=1
-    echo '[PREBUILT] Pinned components prepared and configured.'
+    printf '[PREBUILT] %s\n' "$(hui Pb_Prepared)"
 )
-# checksum:MD5=eb34502e329c1e27e9b83bd66acc4224
+# checksum:MD5=5406f5b13edb477c227523307ba69810

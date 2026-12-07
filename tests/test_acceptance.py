@@ -1112,7 +1112,8 @@ class AcceptanceTests(unittest.TestCase):
         with mock.patch.object(acceptance, "resolve_ref", side_effect=resolve), \
                 mock.patch.object(acceptance, "sha256_url", side_effect=lambda url: expected_hashes[url]), \
                 mock.patch.object(acceptance, "compose_runtime", return_value=(["docker", "compose"], None)), \
-                mock.patch.object(acceptance, "docker_memory_bytes", return_value=32 * 1024**3):
+                mock.patch.object(acceptance, "docker_memory_bytes", return_value=32 * 1024**3), \
+                mock.patch.object(acceptance.shutil, "disk_usage", return_value=mock.Mock(free=32 * 1024**3)):
             result = acceptance.preflight("R04", online=True)
         self.assertEqual(result["status"], "READY", result["blockers"] + result["failures"])
         feed_check = next(item for item in result["checks"] if item["check"] == "external package feed")

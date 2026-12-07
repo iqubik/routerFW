@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,7 +17,8 @@ MODULE_PATH = Path(__file__).resolve().parents[1] / "testgate.py"
 SPEC = importlib.util.spec_from_file_location("routerfw_testgate", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 testgate = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(testgate)
+with patch.object(sys, "path", [str(MODULE_PATH.parent), *sys.path]):
+    SPEC.loader.exec_module(testgate)
 
 
 class TestgateTests(unittest.TestCase):
@@ -50,12 +52,12 @@ class TestgateTests(unittest.TestCase):
 
     def test_parallel_suite_limit_is_shared_with_bat_and_wsl(self):
         cases = [
-            ([], {}, [], "4", "Debian"),
-            ([], {"ROUTERFW_TEST_JOBS": "6"}, [], "6", "Debian"),
-            (["--jobs", "2"], {"ROUTERFW_TEST_JOBS": "6"}, [], "2", "Debian"),
-            (["--menu"], {}, ["Ubuntu", "3", "y"], "3", "Ubuntu"),
+            ([], {}, [], "4", "Debian", "RU"),
+            ([], {"ROUTERFW_TEST_JOBS": "6", "SYS_LANG": "FA"}, [], "6", "Debian", "FA"),
+            (["--jobs", "2", "--lang=ZH"], {"ROUTERFW_TEST_JOBS": "6"}, [], "2", "Debian", "ZH"),
+            (["--menu"], {}, ["Ubuntu", "3", "y"], "3", "Ubuntu", "RU"),
         ]
-        for args, env, answers, jobs, distro in cases:
+        for args, env, answers, jobs, distro, locale in cases:
             with self.subTest(args=args, env=env), tempfile.TemporaryDirectory() as scratch:
                 root = Path(scratch)
                 def fake_suite(command, env):
@@ -73,8 +75,10 @@ class TestgateTests(unittest.TestCase):
                 wsl, bat = launch.call_args_list
                 self.assertEqual(wsl.args[0][:3], ["wsl.exe", "--distribution", distro])
                 self.assertIn('ROUTERFW_TEST_JOBS="$3"', wsl.args[0][6])
-                self.assertEqual(wsl.args[0][-1], jobs)
+                self.assertEqual(wsl.args[0][-2:], [jobs, locale])
+                self.assertIn('SYS_LANG="$4"', wsl.args[0][6])
                 self.assertEqual(bat.args[1]["ROUTERFW_TEST_JOBS"], jobs)
+                self.assertEqual(bat.args[1]["SYS_LANG"], locale)
 
 
 if __name__ == "__main__":

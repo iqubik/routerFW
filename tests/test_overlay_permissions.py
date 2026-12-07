@@ -31,7 +31,9 @@ class PermissionWiring(unittest.TestCase):
     def test_imagebuilder_signature_verification_is_opt_in_and_key_fail_closed(self):
         content = IB.read_text(encoding="utf-8")
         self.assertIn("VERIFY_APK_SIGNATURES", content)
-        self.assertIn("Cannot download required APK signing key", content)
+        self.assertIn('&& error "$(hui Ib_KeyRequired "$key_url")"', content)
+        catalog = (IB.parent / "lang" / "build.en.env").read_text(encoding="utf-8")
+        self.assertIn("Ib_KeyRequired=Cannot download required APK signing key: @1@", catalog)
         self.assertIn("CONFIG_SIGNATURE_CHECK=y", content)
         self.assertIn("# CONFIG_SIGNATURE_CHECK is not set", content)
         self.assertIn("keys/local-private-key.pem", content)

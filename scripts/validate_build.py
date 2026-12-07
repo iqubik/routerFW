@@ -353,6 +353,17 @@ def outputs():
     return sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+def _operator():
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from system.lang import operator
+    return operator
+
+
+def _tr(key):
+    return _operator().text(key, domain="audit")
+
+
 def menu():
     def pick(prompt, items, default):
         raw = input(prompt).strip()
@@ -360,22 +371,22 @@ def menu():
             return default
         index = int(raw)
         if not 1 <= index <= len(items):
-            raise ValueError("Неверный выбор")
+            raise ValueError(_tr("bad_choice"))
         return items[index - 1]
 
     choices = outputs()
     if not choices:
-        raise ValueError("firmware_output has no build directories")
+        raise ValueError(_tr("validate_no_output"))
     for index, path in enumerate(choices, 1):
         print(f"{index:2}. {path.relative_to(ROOT)}")
-    output = pick("Артефакт # (Enter — самый новый): ", choices, choices[0])
+    output = pick(_tr("validate_pick_output"), choices, choices[0])
     profiles = sorted((ROOT / "profiles").glob("*.conf"))
     for index, path in enumerate(profiles, 1):
         print(f"{index:2}. {path.stem}")
-    profile = pick("Профиль # (Enter — профиль из снимка): ", profiles, None)
-    action = input("Проверка: [1] метаданные (по умолчанию) [2] содержимое rootfs: ").strip()
+    profile = pick(_tr("validate_pick_profile"), profiles, None)
+    action = input(_tr("validate_pick_action")).strip()
     if action not in {"", "1", "2"}:
-        raise ValueError("Неверный выбор")
+        raise ValueError(_tr("bad_choice"))
     return output, profile.stem if profile else None, action == "2"
 
 
@@ -403,14 +414,21 @@ def main():
                      args.overlay, args.hook, args.hooks_executed)
         return 0
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", nargs="?", type=Path, help="build artifact directory")
-    parser.add_argument("--profile", help="current profile id, e.g. cmcc_rax3000m_25126_ow_full")
+    operator = _operator()
+    with operator.using_locale(operator.locale_option(None)):
+        return _main(operator)
+
+
+def _main(operator):
+    parser = argparse.ArgumentParser(description=_tr("validate_desc"))
+    operator.add_locale_option(parser)
+    parser.add_argument("output", nargs="?", type=Path, help=_tr("validate_help_output"))
+    parser.add_argument("--profile", help=_tr("audit_help_profile"))
     parser.add_argument("--strict-profile", action="store_true",
-                        help="fail when the current profile differs from the build-time snapshot")
+                        help=_tr("audit_help_strict"))
     parser.add_argument("--rootfs-audit", action="store_true",
-                        help="extract one firmware image in Docker and inspect rootfs contents")
-    parser.add_argument("--json", action="store_true", help="emit machine-readable results")
+                        help=_tr("validate_help_rootfs"))
+    parser.add_argument("--json", action="store_true", help=_tr("validate_help_json"))
     args = parser.parse_args()
     try:
         if args.output is None:
@@ -423,6 +441,8 @@ def main():
         if args.rootfs_audit:
             command = [sys.executable, "-B", str(ROOT / "scripts" / "audit_firmware.py"),
                        str(output.resolve())]
+            if args.lang:
+                command += ["--lang", args.lang]
             if profile_id:
                 command += ["--profile", profile_id]
             if args.strict_profile:

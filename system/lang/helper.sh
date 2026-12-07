@@ -3,18 +3,22 @@
 declare -A HUI_MESSAGES=()
 
 hui_init() {
-    local language="${1^^}" line key value file
+    local language="${1:-EN}" domain="${2:-helper}" line key value file
+    language="${language^^}"
     HUI_MESSAGES=()
-    case "$language" in FA|ZH) ;; *) return 0 ;; esac
-    file="${BASH_SOURCE[0]%/*}/helper.${language,,}.env"
-    [ -r "$file" ] || return 0
+    case "$language" in RU|EN|FA|ZH) ;; *) language=EN ;; esac
+    file="${BASH_SOURCE[0]%/*}/$domain.${language,,}.env"
+    [ -r "$file" ] || { printf '[i18n] %s\n' "$file" >&2; return 1; }
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
-        [[ "$line" == *=* ]] || continue
+        [[ "$line" != \#* && "$line" == *=* ]] || continue
         key="${line%%=*}"
         value="${line#*=}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && HUI_MESSAGES["$key"]="$value"
     done < "$file"
+    # Catalogs shipped by the packers end with a checksum comment.
+    # Successful loading must not depend on the last record.
+    return 0
 }
 
 hui_format() {
@@ -35,18 +39,12 @@ hui_format() {
 }
 
 hui() {
-    local key="$1" fallback="$2"
-    shift 2
-    if [[ -v HUI_MESSAGES[$key] ]]; then
-        hui_format "${HUI_MESSAGES[$key]}" "$@"
-    else
-        printf '%s' "$fallback"
+    local key="$1"
+    shift
+    if [[ ! -v HUI_MESSAGES[$key] ]]; then
+        printf '[i18n:%s]\n' "$key"
+        return 1
     fi
+    hui_format "${HUI_MESSAGES[$key]}" "$@"
 }
-
-hui_template() {
-    local key="$1" fallback="$2"
-    shift 2
-    hui_format "${HUI_MESSAGES[$key]:-$fallback}" "$@"
-}
-# checksum:MD5=e6229472138eeae8fa9db0e9f3e50ccc
+# checksum:MD5=8f7d980fa8fa13fb979bbc1801b1f5ed

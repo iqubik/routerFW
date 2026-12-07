@@ -11,11 +11,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([Console]::IsErrorRedirected) { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }
 $writer = $null
 $script:EntryCount = 0
 $script:DirectoryCount = 0
 $script:FileCount = 0
 $script:LinkCount = 0
+
+function Get-TreeMessage {
+    param([string]$Key, [string]$Parameter, [string]$Value)
+    if (-not $script:TreeMessages.ContainsKey($Key)) { throw "[i18n:$Key]" }
+    $script:TreeMessages[$Key].Replace('{' + $Parameter + '}', $Value)
+}
 
 function Write-WorktreeDirectory {
     param([string]$Directory, [string]$Prefix)
@@ -36,7 +43,7 @@ function Write-WorktreeDirectory {
 
         $script:EntryCount++
         if ($script:EntryCount -gt $MaxEntries) {
-            throw "Слишком много путей (больше $MaxEntries). Полный индекс не сформирован."
+            throw (Get-TreeMessage tree_limit limit $MaxEntries)
         }
         if ($isDirectory) { $script:DirectoryCount++ } else { $script:FileCount++ }
         if ($isLink) { $script:LinkCount++ }
@@ -61,15 +68,25 @@ function Write-WorktreeDirectory {
 }
 
 try {
+    $lang = 'ru'
+    foreach ($candidate in @($env:SYS_LANG, $env:ROUTERFW_LANG, $env:LC_ALL, $env:LC_MESSAGES, $env:LANG, (Get-UICulture).Name)) {
+        $prefix = ([string]$candidate -split '[^A-Za-z]', 2)[0].ToLowerInvariant()
+        if ($prefix -in @('ru', 'en', 'fa', 'zh')) { $lang = $prefix; break }
+    }
+    $catalog = Join-Path (Split-Path -Parent $PSScriptRoot) ('system/lang/checker.' + $lang + '.env')
+    $script:TreeMessages = @{}
+    foreach ($line in [IO.File]::ReadAllLines($catalog, [Text.Encoding]::UTF8)) {
+        if ($line -cmatch '^((?:tree_)\w+)=(.*)$') { $script:TreeMessages[$Matches[1]] = $Matches[2] }
+    }
     $resolvedRoot = [System.IO.Path]::GetFullPath($Root)
     if (-not [System.IO.Directory]::Exists($resolvedRoot)) {
-        throw "Каталог проекта не найден: $resolvedRoot"
+        throw (Get-TreeMessage tree_missing_root path $resolvedRoot)
     }
     $script:RootPath = $resolvedRoot
     $resolvedOutput = [System.IO.Path]::GetFullPath($Output)
     $parent = [System.IO.Path]::GetDirectoryName($resolvedOutput)
     if (-not [System.IO.Directory]::Exists($parent)) {
-        throw "Каталог для индекса не найден: $parent"
+        throw (Get-TreeMessage tree_missing_target path $parent)
     }
     $writer = [System.IO.StreamWriter]::new($resolvedOutput, $false, [System.Text.UTF8Encoding]::new($false))
     $writer.WriteLine('# routerFW — полное дерево путей')

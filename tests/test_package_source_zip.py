@@ -20,7 +20,8 @@ import temp_support
 spec = importlib.util.spec_from_file_location("routerfw_package_source_zip", SCRIPT)
 assert spec and spec.loader
 mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
+with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+    spec.loader.exec_module(mod)
 
 
 class SourceZipTests(unittest.TestCase):
@@ -203,14 +204,14 @@ class SourceZipTests(unittest.TestCase):
         with zipfile.ZipFile(archive or self.out) as zf:
             return zf.read(mod.TREE_INDEX_NAME).decode("utf-8")
 
-    def test_full_inventory_includes_all_six_heavy_dirs_by_name_only(self):
-        for directory in ("firmware_output", ".git", "builds", "bck", "nw_test", "nl_test"):
+    def test_full_inventory_includes_non_git_heavy_dirs_by_name_only(self):
+        for directory in ("firmware_output", "builds", "bck", "nw_test", "nl_test"):
             self._write(f"{directory}/sub/tree_visible.txt", "PRIVATE-CONTENT-DO-NOT-SHARE")
         self._write("keys/hidden.key", "PRIVATE-CONTENT-DO-NOT-SHARE")
         self._write("custom_files/a/private.env", "PRIVATE-CONTENT-DO-NOT-SHARE")
         mod.create_source_zip(self.root, self.out)
         inventory = self._inventory()
-        for directory in ("firmware_output", ".git", "builds", "bck", "nw_test", "nl_test"):
+        for directory in ("firmware_output", "builds", "bck", "nw_test", "nl_test"):
             self.assertIn(f'{directory}/sub/tree_visible.txt', inventory)
         self.assertIn('keys/hidden.key', inventory)
         self.assertIn('custom_files/a/private.env', inventory)
@@ -218,6 +219,26 @@ class SourceZipTests(unittest.TestCase):
         self.assertEqual(self._names(), {"README.md"})
         with zipfile.ZipFile(self.out) as zf:
             self.assertEqual(len(zf.namelist()), 2)
+
+    def test_inventory_prunes_git_before_counting_or_descending(self):
+        self._write(".git/objects/git-object")
+        mod.create_source_zip(self.root, self.out, tree_max_entries=1)
+        entries = [line for line in self._inventory().splitlines() if not line.startswith("#")]
+        self.assertEqual(entries, ['FILE+\t"README.md"'])
+        self.assertEqual(self._names(), {"README.md"})
+
+    def test_git_pointer_and_nested_metadata_do_not_hide_normal_git_files(self):
+        self._write(".git", "gitdir: ignored-metadata")
+        self._write("vendor/.GiT/objects/nested-object")
+        self._write(".gitignore", "tmp/")
+        self._write(".github/workflows/tests.yml")
+        mod.create_source_zip(self.root, self.out)
+        entries = [line for line in self._inventory().splitlines() if not line.startswith("#")]
+        self.assertNotIn('FILE-\t".git"', entries)
+        self.assertFalse(any('vendor/.GiT' in line for line in entries))
+        self.assertIn('FILE+\t".gitignore"', entries)
+        self.assertIn('FILE+\t".github/workflows/tests.yml"', entries)
+        self.assertEqual(self._names(), {"README.md", ".gitignore", ".github/workflows/tests.yml"})
 
     def test_inventory_records_ordinary_files_and_exclusion_marker(self):
         self._write("docs/ru_док.md", "hello")
@@ -241,7 +262,7 @@ class SourceZipTests(unittest.TestCase):
         mod.create_source_zip(self.root, self.out)
         original = self.out.read_bytes()
         self._write("docs/a.md")
-        with self.assertRaisesRegex(mod.SourcePackagingError, "лимит"):
+        with mod.using_locale("RU"), self.assertRaisesRegex(mod.SourcePackagingError, "лимит"):
             mod.create_source_zip(self.root, self.out, tree_max_entries=1)
         self.assertEqual(self.out.read_bytes(), original)
         self.assertEqual(list(self.root.glob(".*.tmp.zip")), [])

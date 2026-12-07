@@ -12,42 +12,55 @@ setlocal EnableExtensions DisableDelayedExpansion
 
 chcp 65001 >nul
 cd /d "%~dp0" || (
-    echo [ERROR] Не удалось перейти в каталог routerFW.
+    echo [i18n] %~dp0
     exit /b 1
 )
 set "PROJECT_ROOT=%CD%"
+set "CAPTURE_LANG=%SYS_LANG%"
+if not defined CAPTURE_LANG set "CAPTURE_LANG=%ROUTERFW_LANG%"
+set "CAPTURE_CATALOG=system\lang\en.env"
+for %%L in (ru fa zh) do if /i "%CAPTURE_LANG%"=="%%L" set "CAPTURE_CATALOG=system\lang\%%L.env"
+if not exist "%CAPTURE_CATALOG%" (
+    echo [i18n] %CAPTURE_CATALOG% 1>&2
+    exit /b 1
+)
+rem Do not enable delayed expansion: an untracked filename may contain !.
+for /f "tokens=1,* delims==" %%K in ('findstr /B /L /C:"L_CAPTURE_" "%CAPTURE_CATALOG%"') do set "%%K=%%L"
+if not defined L_CAPTURE_OVERWRITE (
+    echo [i18n] %CAPTURE_CATALOG% 1>&2
+    exit /b 1
+)
 
 where git >nul 2>nul
 if errorlevel 1 (
-    echo [ERROR] Git не найден в PATH.
+    echo [ERROR] %L_CAPTURE_GIT%
     exit /b 1
 )
 
 git rev-parse --is-inside-work-tree >nul 2>nul
 if errorlevel 1 (
-    echo [ERROR] Каталог "%PROJECT_ROOT%" не является Git working tree.
+    echo [ERROR] %L_CAPTURE_NOT_REPO% "%PROJECT_ROOT%"
     exit /b 1
 )
 
 set "GIT_PREFIX="
 for /f "eol=| delims=" %%P in ('git rev-parse --show-prefix 2^>nul') do set "GIT_PREFIX=%%P"
 if defined GIT_PREFIX (
-    echo [ERROR] Поместите capture_worktree_diff.bat в корень репозитория.
-    echo [ERROR] Текущий каталог не является корнем Git working tree.
+    echo [ERROR] %L_CAPTURE_ROOT%
     exit /b 1
 )
 
 set "HEAD_COMMIT="
 for /f "delims=" %%H in ('git rev-parse HEAD 2^>nul') do set "HEAD_COMMIT=%%H"
 if not defined HEAD_COMMIT (
-    echo [ERROR] Не удалось определить HEAD. Проверьте, создан ли первый commit.
+    echo [ERROR] %L_CAPTURE_HEAD%
     exit /b 1
 )
 
 set "STAMP="
 for /f "usebackq delims=" %%T in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Date -Format 'yyyyMMdd-HHmmss-fff'"`) do set "STAMP=%%T"
 if not defined STAMP (
-    echo [ERROR] Не удалось сформировать timestamp.
+    echo [ERROR] %L_CAPTURE_STAMP%
     exit /b 1
 )
 
@@ -61,7 +74,7 @@ set "TREE_INDEX=%OUT_DIR%\WORKTREE_TREE.md"
 
 mkdir "%OUT_DIR%" >nul 2>nul
 if not exist "%OUT_DIR%" (
-    echo [ERROR] Не удалось создать "%OUT_DIR%".
+    echo [ERROR] %L_CAPTURE_CREATE_DIR% "%OUT_DIR%"
     exit /b 1
 )
 
@@ -79,18 +92,18 @@ set "UNTRACKED_FILES=0"
 for /f %%C in ('type "%UNTRACKED_PATHS%" ^| find /c /v ""') do set "UNTRACKED_FILES=%%C"
 
 if "%WORKTREE_FILES%"=="0" (
-    echo [INFO] Рабочее дерево чистое. Изменений для новой упаковки нет.
-    echo [INFO] Предыдущий diff.zip, если он существует, не изменен.
+    echo [INFO] %L_CAPTURE_CLEAN%
+    echo [INFO] %L_CAPTURE_PREVIOUS%
     rd /s /q "%OUT_DIR%" >nul 2>&1
     exit /b 0
 )
 
 if exist "%LATEST_ARCHIVE%" (
     echo.
-    echo [WARN] Уже существует "%LATEST_ARCHIVE%".
+    echo [WARN] %L_CAPTURE_EXISTS% "%LATEST_ARCHIVE%"
     call :confirm_overwrite
     if errorlevel 1 (
-        echo [INFO] Отменено. Предыдущий архив сохранен.
+        echo [INFO] %L_CAPTURE_CANCELLED%
         rd /s /q "%OUT_DIR%" >nul 2>&1
         exit /b 0
     )
@@ -130,14 +143,14 @@ rem The Markdown inventory is path-only and includes ignored, generated and priv
 rem Do not silently produce a truncated inventory or replace a valid previous diff.zip.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_ROOT%\scripts\write_worktree_tree.ps1" -Root "%PROJECT_ROOT%" -Output "%TREE_INDEX%"
 if errorlevel 1 (
-    echo [ERROR] Не удалось создать ПОЛНЫЙ индекс WORKTREE_TREE.md.
-    echo [INFO] Предыдущий diff.zip не изменен.
-    echo [INFO] Проверьте доступность каталогов или лимит списка путей.
-    echo [INFO] Диагностика сохранена в "%OUT_DIR%".
+    echo [ERROR] %L_CAPTURE_TREE_FAILED%
+    echo [INFO] %L_CAPTURE_PREVIOUS%
+    echo [INFO] %L_CAPTURE_TREE_HINT%
+    echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
     exit /b 1
 )
 if not exist "%TREE_INDEX%" (
-    echo [ERROR] Индекс WORKTREE_TREE.md не создан. Архив не обновлен.
+    echo [ERROR] %L_CAPTURE_NO_TREE%
     exit /b 1
 )
 
@@ -171,25 +184,25 @@ if not exist "%GIT_WARNINGS%" type nul >"%GIT_WARNINGS%"
 if exist "%TEMP_ARCHIVE%" del /q "%TEMP_ARCHIVE%" >nul 2>nul
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $items = @(Get-ChildItem -LiteralPath $env:OUT_DIR -Force | ForEach-Object { $_.FullName }); if ($items.Count -eq 0) { throw 'Diff bundle is empty' }; Compress-Archive -LiteralPath $items -DestinationPath $env:TEMP_ARCHIVE -CompressionLevel Optimal -Force"
 if errorlevel 1 (
-    echo [ERROR] Данные собраны, но не удалось создать временный ZIP.
-    echo [INFO] Предыдущий diff.zip не изменен.
-    echo [INFO] Диагностические файлы сохранены в "%OUT_DIR%".
+    echo [ERROR] %L_CAPTURE_ZIP_FAILED%
+    echo [INFO] %L_CAPTURE_PREVIOUS%
+    echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
     if exist "%TEMP_ARCHIVE%" del /q "%TEMP_ARCHIVE%" >nul 2>nul
     exit /b 1
 )
 rem Verify the contract inside the new ZIP BEFORE replacing the previous good archive.
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $archive=[IO.Compression.ZipFile]::OpenRead($env:TEMP_ARCHIVE); try { $entry=$archive.GetEntry('WORKTREE_TREE.md'); if ($null -eq $entry -or $entry.Length -lt 64) { throw 'WORKTREE_TREE.md is missing or empty in temporary diff ZIP' } } finally { $archive.Dispose() }"
 if errorlevel 1 (
-    echo [ERROR] Созданный ZIP не содержит полного индекса WORKTREE_TREE.md.
-    echo [INFO] Предыдущий diff.zip сохранен без изменений.
-    echo [INFO] Временный ZIP оставлен для диагностики: "%TEMP_ARCHIVE%".
+    echo [ERROR] %L_CAPTURE_ZIP_BAD%
+    echo [INFO] %L_CAPTURE_PREVIOUS%
+    echo [INFO] %L_CAPTURE_TEMP% "%TEMP_ARCHIVE%"
     exit /b 1
 )
 move /y "%TEMP_ARCHIVE%" "%LATEST_ARCHIVE%" >nul
 if errorlevel 1 (
-    echo [ERROR] Не удалось заменить "%LATEST_ARCHIVE%".
-    echo [INFO] Предыдущий архив, если он был, сохранен.
-    echo [INFO] Новый архив находится в "%TEMP_ARCHIVE%".
+    echo [ERROR] %L_CAPTURE_REPLACE% "%LATEST_ARCHIVE%"
+    echo [INFO] %L_CAPTURE_PREVIOUS%
+    echo [INFO] %L_CAPTURE_TEMP% "%TEMP_ARCHIVE%"
     exit /b 1
 )
 
@@ -200,47 +213,55 @@ for %%F in ("%LATEST_ARCHIVE%") do set "ARCHIVE_BYTES=%%~zF"
 
 echo.
 echo ========================================
-echo  routerFW worktree diff готов
+echo  %L_CAPTURE_DONE%
 echo ========================================
 echo HEAD: %HEAD_COMMIT%
-echo Branch: see "%OUT_DIR%\branch.txt"
-echo Измененных путей: %WORKTREE_FILES%
-echo Untracked файлов: %UNTRACKED_FILES%
-echo Размер patch: %DIFF_BYTES% bytes
-echo Размер ZIP: %ARCHIVE_BYTES% bytes
-echo Папка с диагностикой: %OUT_DIR%
-echo Полное дерево путей: WORKTREE_TREE.md (внутри diff.zip)
+echo %L_CAPTURE_BRANCH% "%OUT_DIR%\branch.txt"
+echo %L_CAPTURE_CHANGED% %WORKTREE_FILES%
+echo %L_CAPTURE_UNTRACKED% %UNTRACKED_FILES%
+echo %L_CAPTURE_PATCH_SIZE% %DIFF_BYTES% %L_CAPTURE_BYTES%
+echo %L_CAPTURE_ZIP_SIZE% %ARCHIVE_BYTES% %L_CAPTURE_BYTES%
+echo %L_CAPTURE_DIAG% %OUT_DIR%
+echo %L_CAPTURE_TREE_PATH%
 rem PowerShell already required for archiving; Write-Host highlights the handoff artifact on Windows.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Write-Host ('Архив для отправки: ' + $env:LATEST_ARCHIVE) -ForegroundColor Green"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Write-Host (($env:L_CAPTURE_SHARE + ' ') + $env:LATEST_ARCHIVE) -ForegroundColor Green"
 if "%CHECK_RESULT%"=="0" (
     echo git diff --check: PASS
 ) else (
     if "%CHECK_WHITESPACE%"=="1" (
-        echo [WARN] git diff --check: обнаружены пробелы или другие whitespace-ошибки:
+        echo [WARN] %L_CAPTURE_WHITESPACE%
         powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Content -LiteralPath (Join-Path $env:OUT_DIR 'diff-check.txt') -TotalCount 10 | ForEach-Object { Write-Host ('  ' + $_) }"
-        echo [INFO] Все замечания: "%OUT_DIR%\diff-check.txt"
+        echo [INFO] %L_CAPTURE_NOTES% "%OUT_DIR%\diff-check.txt"
     )
-    if "%CHECK_COMMAND_ERROR%"=="1" echo [WARN] Один из вызовов git diff --check завершился ошибкой.
+    if "%CHECK_COMMAND_ERROR%"=="1" echo [WARN] %L_CAPTURE_CHECK_FAILED%
 )
-for %%W in ("%GIT_WARNINGS%") do if %%~zW GTR 0 echo [WARN] Git warnings: "%GIT_WARNINGS%"
+for %%W in ("%GIT_WARNINGS%") do if %%~zW GTR 0 echo [WARN] %L_CAPTURE_GIT_WARN% "%GIT_WARNINGS%"
 echo.
-echo Перед отправкой diff.zip проверьте его на секреты и приватные данные.
-echo [INFO] Индекс содержит имена путей, включая приватные и generated каталоги; корневой .git исключен.
-echo Реальный Git index не изменялся.
+echo %L_CAPTURE_REVIEW%
+echo [INFO] %L_CAPTURE_PRIVATE%
+echo %L_CAPTURE_INDEX_UNCHANGED%
 exit /b 0
 
 :git_fail
 set "RESULT=%ERRORLEVEL%"
 if "%RESULT%"=="0" set "RESULT=1"
-echo [ERROR] Git-команда завершилась с кодом %RESULT%.
-echo [INFO] Частичные диагностические файлы сохранены в "%OUT_DIR%".
+echo [ERROR] %L_CAPTURE_GIT_FAILED% %RESULT%
+echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
 exit /b %RESULT%
 
 :confirm_overwrite
+rem Scope delayed expansion to the prompt, not to the captured filenames.
+setlocal EnableDelayedExpansion
+:confirm_overwrite_prompt
 rem Empty Enter keeps the default Y; only an explicit N cancels.
 set "OVERWRITE_REPLY=Y"
-set /p "OVERWRITE_REPLY=Перезаписать предыдущий diff.zip? [Y/n]: "
-if /i "%OVERWRITE_REPLY%"=="Y" exit /b 0
-if /i "%OVERWRITE_REPLY%"=="N" exit /b 1
-echo [WARN] Введите Y или N. Enter = Y.
-goto :confirm_overwrite
+set /p "OVERWRITE_REPLY=!L_CAPTURE_OVERWRITE!: "
+if /i "!OVERWRITE_REPLY!"=="Y" goto :confirm_overwrite_yes
+if /i "!OVERWRITE_REPLY!"=="N" goto :confirm_overwrite_no
+echo [WARN] !L_CAPTURE_YES_NO!
+goto :confirm_overwrite_prompt
+
+:confirm_overwrite_yes
+endlocal & exit /b 0
+:confirm_overwrite_no
+endlocal & exit /b 1

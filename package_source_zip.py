@@ -20,6 +20,10 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+from system.lang.operator import (
+    add_locale_option, configure_redirected_utf8, locale_option, text, using_locale,
+)
+
 # Prune before recursion. The six explicitly requested heavy directories are
 # included here along with generated/test/cache environments.
 EXCLUDED_DIRS = frozenset({
@@ -99,6 +103,8 @@ def _skip_dir(name: str, relative: Path, include_custom: bool) -> bool:
 
 def _skip_file(relative: Path, file_size: int, max_bytes: int) -> str | None:
     name = relative.name.casefold()
+    if name == ".git":
+        return "git_metadata"
     if name in TRASH_FILES or (len(relative.parts) == 1 and name in EXCLUDED_ROOT_FILES) or GENERATED_FILE_RE.match(name):
         return "generated"
     if relative.suffix.casefold() in ARTIFACT_SUFFIXES:
@@ -115,9 +121,9 @@ def collect_source_files(root: Path, *, include_custom: bool = False,
     """Collect files without entering excluded directories or following symlinks."""
     root = root.resolve()
     if not root.is_dir():
-        raise SourcePackagingError(f"Корень routerFW не найден: {root}")
+        raise SourcePackagingError(text("zip_root_missing", path=root))
     if max_file_mib < 1:
-        raise SourcePackagingError("--max-file-mib должен быть не меньше 1")
+        raise SourcePackagingError(text("zip_min_file_limit"))
 
     max_bytes = max_file_mib * 1024 * 1024
     files: list[Path] = []
@@ -129,7 +135,7 @@ def collect_source_files(root: Path, *, include_custom: bool = False,
             with os.scandir(directory) as handle:
                 entries = sorted(handle, key=lambda entry: (entry.name.casefold(), entry.name))
         except OSError as exc:
-            raise SourcePackagingError(f"Ошибка чтения каталога {directory}: {exc}") from exc
+            raise SourcePackagingError(text("zip_directory_error", path=directory, error=exc)) from exc
 
         child_dirs: list[Path] = []
         for entry in entries:
@@ -151,7 +157,7 @@ def collect_source_files(root: Path, *, include_custom: bool = False,
                     else:
                         files.append(path)
             except OSError as exc:
-                raise SourcePackagingError(f"Ошибка проверки файла {rel}: {exc}") from exc
+                raise SourcePackagingError(text("zip_check_error", path=rel, error=exc)) from exc
         stack.extend(reversed(child_dirs))
 
     files.sort(key=lambda p: (p.relative_to(root).as_posix().casefold(), p.relative_to(root).as_posix()))
@@ -160,18 +166,17 @@ def collect_source_files(root: Path, *, include_custom: bool = False,
 
 def _iter_full_tree(root: Path, included: set[str], temporary: Path,
                     max_entries: int):
-    """Stream all names in the project tree, including files excluded from the ZIP.
+    """Stream project paths, including excluded payload names, but never .git.
 
-    Directory entries are enumerated, but excluded file *contents* are never opened.
-    Symlinks are listed by name without following them. A finite entry limit protects
-    the export from massive .git/build trees; hitting it fails rather than silently
-    publishing an incomplete inventory.
+    Symlinks are listed by name without following them. Git metadata is pruned
+    before recursion and does not count towards the entry limit. Other excluded
+    paths are inventoried without reading their file contents.
     """
     if max_entries < 1:
-        raise SourcePackagingError("--tree-max-entries должен быть не меньше 1")
+        raise SourcePackagingError(text("zip_min_tree_limit"))
     yield "# routerFW source-tree inventory (path names only; UTF-8; relative to repository root)\n"
     yield "# DIR=directory; FILE+=bytes included; FILE-=metadata only; LINK=symlink not followed\n"
-    yield "# File names inside excluded/private trees are listed; their contents are NOT included.\n"
+    yield "# Excluded/private paths are listed except .git metadata; their contents are NOT included.\n"
     yield "# WARNING: path names can also reveal confidential information. Review before sharing.\n"
     yield "# Generated during export; this index and the output ZIP are not source files.\n"
     count = 0
@@ -184,12 +189,13 @@ def _iter_full_tree(root: Path, included: set[str], temporary: Path,
         except OSError as exc:
             rel = directory.relative_to(root).as_posix()
             raise SourcePackagingError(
-                f"Невозможно составить полное дерево, каталог недоступен: {rel}: {exc}. "
-                "Для упаковки без перечня путей используйте --no-tree"
+                text("zip_tree_read_error", path=rel, error=exc)
             ) from exc
 
         child_dirs = []
         for entry in entries:
+            if entry.name.casefold() == ".git":
+                continue
             path = Path(entry.path)
             if path == temporary:
                 # The archive currently being built is not part of the input snapshot.
@@ -197,8 +203,7 @@ def _iter_full_tree(root: Path, included: set[str], temporary: Path,
             count += 1
             if count > max_entries:
                 raise SourcePackagingError(
-                    f"Полное дерево превысило лимит {max_entries} путей. "
-                    "Увеличьте --tree-max-entries N или используйте --no-tree"
+                    text("zip_tree_limit_error", limit=max_entries)
                 )
             rel = path.relative_to(root).as_posix()
             try:
@@ -212,7 +217,7 @@ def _iter_full_tree(root: Path, included: set[str], temporary: Path,
                 else:
                     kind = "OTHER"
             except OSError as exc:
-                raise SourcePackagingError(f"Невозможно прочитать тип пути {rel}: {exc}") from exc
+                raise SourcePackagingError(text("zip_path_type_error", path=rel, error=exc)) from exc
             # JSON string escapes tabs/newlines in unusual names without losing Unicode.
             yield f"{kind}\t{json.dumps(rel, ensure_ascii=False)}\n"
         stack.extend(reversed(child_dirs))
@@ -224,21 +229,21 @@ def _verify_archive(archive: Path, expected: list[str]) -> None:
         with zipfile.ZipFile(archive, "r") as zf:
             bad = zf.testzip()
             if bad:
-                raise SourcePackagingError(f"Ошибка CRC ZIP: {bad}")
+                raise SourcePackagingError(text("zip_crc_error", path=bad))
             actual = [info.filename for info in zf.infolist()]
     except (OSError, zipfile.BadZipFile) as exc:
-        raise SourcePackagingError(f"ZIP не читается: {exc}") from exc
+        raise SourcePackagingError(text("zip_read_error", error=exc)) from exc
 
     if actual != expected or len(set(name.casefold() for name in actual)) != len(actual):
-        raise SourcePackagingError("Содержимое ZIP не совпадает со списком исходных файлов")
+        raise SourcePackagingError(text("zip_contents_error"))
     for name in actual:
         relative = Path(name)
         if name.startswith("/") or "\\" in name or ".." in relative.parts:
-            raise SourcePackagingError(f"Небезопасный путь в ZIP: {name}")
+            raise SourcePackagingError(text("zip_unsafe_member", path=name))
         if any(part.casefold() in EXCLUDED_DIRS | SECRET_DIRS for part in relative.parts[:-1]):
-            raise SourcePackagingError(f"Запрещённый каталог попал в ZIP: {name}")
+            raise SourcePackagingError(text("zip_blocked_directory", path=name))
         if _skip_file(relative, 0, 2**63) is not None:
-            raise SourcePackagingError(f"Запрещённый файл попал в ZIP: {name}")
+            raise SourcePackagingError(text("zip_blocked_file", path=name))
 
 
 def create_source_zip(root: Path, archive: Path, *, include_custom: bool = False,
@@ -250,23 +255,23 @@ def create_source_zip(root: Path, archive: Path, *, include_custom: bool = False
     archive = archive.resolve()
     files, skipped = collect_source_files(root, include_custom=include_custom, max_file_mib=max_file_mib)
     if not files:
-        raise SourcePackagingError("Исходные файлы для упаковки не найдены")
+        raise SourcePackagingError(text("zip_sources_missing"))
     expected = [path.relative_to(root).as_posix() for path in files]
     if len({name.casefold() for name in expected}) != len(expected):
-        raise SourcePackagingError("Обнаружены конфликтующие имена файлов (без учёта регистра)")
+        raise SourcePackagingError(text("zip_case_collision"))
     if include_tree and TREE_INDEX_NAME.casefold() in {name.casefold() for name in expected}:
-        raise SourcePackagingError(f"Зарезервированное имя файла: {TREE_INDEX_NAME}")
+        raise SourcePackagingError(text("zip_reserved_file", path=TREE_INDEX_NAME))
     if include_tree and tree_max_entries < 1:
-        raise SourcePackagingError("--tree-max-entries должен быть не меньше 1")
+        raise SourcePackagingError(text("zip_min_tree_limit"))
 
     archive.parent.mkdir(parents=True, exist_ok=True)
     # The temporary file MUST have .zip extension. PowerShell/ZIP integrations
     # may reject an intermediate name ending in .new.
     temporary = archive.with_name(f".{archive.stem}.{uuid.uuid4().hex}.tmp.zip")
     total = sum(p.stat().st_size for p in files)
-    print(f"[routerFW] Исходных файлов: {len(files)}, объём: {total / 1048576:.2f} MiB", flush=True)
+    print("[routerFW] " + text("zip_input_summary", count=len(files), size=total / 1048576), flush=True)
     if include_custom:
-        print("[WARN] --include-custom: проверьте пользовательские файлы на секреты перед отправкой!", flush=True)
+        print("[WARN] " + text("zip_custom_warning"), flush=True)
 
     try:
         with zipfile.ZipFile(temporary, "x", compression=zipfile.ZIP_DEFLATED,
@@ -275,7 +280,7 @@ def create_source_zip(root: Path, archive: Path, *, include_custom: bool = False
                 try:
                     zf.write(path, arcname=name)
                 except OSError as exc:
-                    raise SourcePackagingError(f"Ошибка чтения {name}: {exc}") from exc
+                    raise SourcePackagingError(text("zip_source_error", path=name, error=exc)) from exc
             if include_tree:
                 with zf.open(TREE_INDEX_NAME, "w", force_zip64=True) as index:
                     for line in _iter_full_tree(root, set(expected), temporary, tree_max_entries):
@@ -286,17 +291,14 @@ def create_source_zip(root: Path, archive: Path, *, include_custom: bool = False
         temporary.unlink(missing_ok=True)
         raise
 
-    print(f"[routerFW] ZIP CRC и список файлов: OK ({len(expected)} исходных файлов"
-          f"{' + дерево путей' if include_tree else ''})", flush=True)
+    print("[routerFW] " + text("zip_verified", count=len(expected)), flush=True)
     if include_tree:
-        print("[routerFW] SOURCE_TREE_INDEX.txt: полное дерево имён, включая исключённые файлы ",
-              "(без их содержимого)", sep="", flush=True)
-        print("[WARN] Имена приватных файлов тоже могут быть конфиденциальными; "
-              "проверьте SOURCE_TREE_INDEX.txt перед отправкой.", flush=True)
-    print("[routerFW] Пропущено: " + (", ".join(f"{k}={v}" for k, v in sorted(skipped.items())) or "нет"), flush=True)
+        print("[routerFW] " + text("zip_inventory"), flush=True)
+        print("[WARN] " + text("zip_inventory_warning"), flush=True)
+    print("[routerFW] " + text("zip_skipped", counts=", ".join(f"{k}={v}" for k, v in sorted(skipped.items()))
+                              or text("zip_skip_none")), flush=True)
     if skipped["large"]:
-        print(f"[WARN] {skipped['large']} крупных файлов пропущено (лимит {max_file_mib} MiB на файл). "
-              "При необходимости используйте --max-file-mib N.", flush=True)
+        print("[WARN] " + text("zip_large", count=skipped["large"], limit=max_file_mib), flush=True)
     return {"archive": archive, "files": len(expected), "bytes": archive.stat().st_size,
             "tree": include_tree, "skipped": dict(skipped)}
 
@@ -304,18 +306,18 @@ def create_source_zip(root: Path, archive: Path, *, include_custom: bool = False
 def _ask_overwrite(archive: Path) -> bool:
     while True:
         try:
-            answer = input(f'[WARN] Уже существует "{archive}".\nПерезаписать предыдущий ZIP? [Y/n]: ').strip().casefold()
+            answer = input("[WARN] " + text("zip_overwrite", path=archive)).strip().casefold()
         except EOFError as exc:
-            raise SourcePackagingError("Нет интерактивного ввода; используйте --yes") from exc
+            raise SourcePackagingError(text("zip_no_input")) from exc
         if answer in ("", "y", "yes", "д", "да"):
             return True
         if answer in ("n", "no", "н", "нет"):
             return False
-        print("Введите Y или N (Enter = Y).")
+        print(text("zip_overwrite_retry"))
 
 
 def _print_green_archive(archive: Path) -> None:
-    message = f"Архив для отправки: {archive}"
+    message = text("zip_archive", path=archive)
     if os.name == "nt" and sys.stdout.isatty():
         # Windows Console API supports colour even with VT sequences disabled.
         try:
@@ -359,48 +361,54 @@ def _unique_filename(root: Path) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="routerFW: ZIP с исходниками без build-артефактов")
+    with using_locale(locale_option(argv)):
+        return _run(argv)
+
+
+def _run(argv: list[str] | None) -> int:
+    parser = argparse.ArgumentParser(description=text("zip_desc"))
+    add_locale_option(parser)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent,
-                        help="Корень репозитория (по умолчанию — папка скрипта)")
-    parser.add_argument("--output", type=Path, help="Имя выходного ZIP (по умолчанию routerFW_source.zip)")
-    parser.add_argument("--unique", action="store_true", help="Уникальное имя ZIP с датой и идентификатором")
-    parser.add_argument("--menu", action="store_true", help="выбрать параметры упаковки перед запуском")
+                        help=text("zip_help_root"))
+    parser.add_argument("--output", type=Path, help=text("zip_help_output"))
+    parser.add_argument("--unique", action="store_true", help=text("zip_help_unique"))
+    parser.add_argument("--menu", action="store_true", help=text("zip_help_menu"))
     parser.add_argument("--include-custom", action="store_true",
-                        help="Явно включить custom_files/custom_packages/custom_patches/src_packages")
+                        help=text("zip_help_custom"))
     parser.add_argument("--max-file-mib", type=int, default=DEFAULT_MAX_FILE_MIB,
-                        help="Предел на один файл в MiB (по умолчанию 4)")
-    parser.add_argument("--yes", "-y", action="store_true", help="Перезаписать существующий ZIP без вопроса")
+                        help=text("zip_help_limit", limit=DEFAULT_MAX_FILE_MIB))
+    parser.add_argument("--yes", "-y", action="store_true", help=text("zip_help_yes"))
     parser.add_argument("--no-tree", action="store_true",
-                        help="Не включать полный список путей (если важна приватность имён или скорость)")
+                        help=text("zip_help_no_tree"))
     parser.add_argument("--tree-max-entries", type=int, default=DEFAULT_TREE_MAX_ENTRIES,
-                        help=f"Максимум путей в полном дереве, по умолчанию {DEFAULT_TREE_MAX_ENTRIES}")
+                        help=text("zip_help_tree_limit", limit=DEFAULT_TREE_MAX_ENTRIES))
     args = parser.parse_args(argv)
     if args.menu:
         try:
-            print("Архив исходников")
-            print("1. Создать ZIP с уникальным именем")
-            print("2. Создать ZIP с обычным именем")
-            print("0. Выход [по умолчанию]")
-            choice = input("Выбор: ").strip()
+            print(text("zip_menu_title"))
+            print(text("zip_menu_unique"))
+            print(text("zip_menu_regular"))
+            print(text("zip_menu_exit"))
+            choice = input(text("zip_menu_choice")).strip().translate(str.maketrans("۰۱۲", "012"))
             if choice in {"", "0"}:
                 return 0
             if choice not in {"1", "2"}:
-                parser.error("Неверный выбор")
+                parser.error(text("zip_menu_invalid"))
             if not args.output:
                 args.unique = choice == "1"
-            args.no_tree = args.no_tree or input("Исключить список путей? [y/N]: ").strip().lower() in {"y", "д"}
+            args.no_tree = args.no_tree or input(text("zip_menu_tree")).strip().lower() in {"y", "д"}
         except (EOFError, KeyboardInterrupt):
             return 130
     root = args.root.resolve()
     if args.output and args.unique:
-        parser.error("--output и --unique нельзя использовать вместе")
+        parser.error(text("zip_bad_combo"))
     output = args.output.resolve() if args.output else (_unique_filename(root) if args.unique else root / "routerFW_source.zip")
     if output.suffix.casefold() != ".zip":
-        parser.error("--output должен иметь расширение .zip")
+        parser.error(text("zip_bad_suffix"))
 
     try:
         if output.exists() and not args.yes and not _ask_overwrite(output):
-            print("[INFO] Отменено. Старый архив сохранён.", flush=True)
+            print("[INFO] " + text("zip_cancelled"), flush=True)
             return 0
         result = create_source_zip(root, output, include_custom=args.include_custom,
                                    max_file_mib=args.max_file_mib,
@@ -410,11 +418,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
         return 1
 
-    print(f"[routerFW] Размер ZIP: {result['bytes'] / 1048576:.2f} MiB", flush=True)
+    print("[routerFW] " + text("zip_size", size=result["bytes"] / 1048576), flush=True)
     _print_green_archive(output)
-    print("[WARN] Перед отправкой проверьте ZIP на приватные данные в профилях и документах.", flush=True)
+    print("[WARN] " + text("zip_privacy"), flush=True)
     return 0
 
 
 if __name__ == "__main__":
+    configure_redirected_utf8()
     raise SystemExit(main())

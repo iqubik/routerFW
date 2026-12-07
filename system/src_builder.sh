@@ -1,21 +1,32 @@
 #!/bin/bash
 # file: system/src_builder.sh v2.5
+
+i18n_base="${BASH_SOURCE[0]%/*}/lang"
+[ ! -r /routerfw-lang/helper.sh ] || i18n_base=/routerfw-lang
+# shellcheck source=system/lang/helper.sh
+source "$i18n_base/helper.sh" || exit 1
+hui_init "${SYS_LANG:-EN}" build || exit 1
+
 set -e
 
 # 1. Исправление прав (выполняется под root)
-echo '[INIT] Checking volume permissions...'
+echo "[INIT] $(hui Sb_Init)"
 #  OPTIMIZED PERMISSION FIX
 if [ ! -d "/home/build/openwrt/.git" ] || [ "$(stat -c %U /ccache)" != "build" ]; then
-    echo '[INIT] Setting volume permissions (this might take a while on the first run)...'
+    echo "[INIT] $(hui Sb_SetPerms)"
     chown -R build:build /home/build/openwrt /ccache 2>/dev/null || true
 else
-    echo '[INIT] Volume permissions appear correct. Skipping slow chown.'
+    echo "[INIT] $(hui Sb_PermsFine)"
 fi
 
 # 2. Основная логика от пользователя build
-sudo -E -u build bash << 'EOF'
+sudo -E -u build bash -s -- "$i18n_base" "${SYS_LANG:-EN}" << 'EOF'
 set -e
 export HOME=/home/build
+# sudo starts a new Bash: initialize its catalog as the build user too.
+source "$1/helper.sh"
+hui_init "$2" build
+shift 2
 
 snapshot_runtime() {
 python3 -B - "$@" <<'PY_ROUTERFW_SNAPSHOT'
@@ -129,7 +140,7 @@ else:
 PY_ROUTERFW_SNAPSHOT
 }
 
-[ -f /overlay_permissions.sh ] || { echo '[PERMISSIONS ERROR] Shared policy module not mounted.' >&2; exit 1; }
+[ -f /overlay_permissions.sh ] || { echo "[PERMISSIONS ERROR] $(hui Sb_PermsModule)" >&2; exit 1; }
 # shellcheck source=system/overlay_permissions.sh
 source /overlay_permissions.sh
 PROFILE_ID=$(basename "$CONF_FILE" .conf)
@@ -145,7 +156,7 @@ CYAN='\033[0;36m'
 NC='\033[0m'
 
 # 0. Подготовка конфига
-[ -f "/profiles/$CONF_FILE" ] || { echo "FATAL: Profile /profiles/$CONF_FILE not found!"; exit 1; }
+[ -f "/profiles/$CONF_FILE" ] || { echo "FATAL: $(hui Sb_Profile "$CONF_FILE")"; exit 1; }
 cat "/profiles/$CONF_FILE" | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/clean_config.env
 source /tmp/clean_config.env
 
@@ -153,17 +164,17 @@ PREBUILT_MODE=${ROUTERFW_SRC_PREBUILT:-${SRC_PREBUILT:-off}}
 PREBUILT_RESULT=source
 case "$PREBUILT_MODE" in
     off|auto|required) ;;
-    *) echo '[PREBUILT ERROR] SRC_PREBUILT must be off, auto, or required.' >&2; exit 1 ;;
+    *) printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Choose)" >&2; exit 1 ;;
 esac
 exec 9<.
-flock -n 9 || { echo '[SOURCE ERROR] This workdir is already in use.' >&2; exit 1; }
+flock -n 9 || { echo "[SOURCE ERROR] $(hui Sb_InUse)" >&2; exit 1; }
 if [[ -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
-    echo '[PREBUILT ERROR] Use a fresh workdir. Prepared state cannot be independently reverified; verified downloads remain cached.' >&2
+    printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
     exit 1
 fi
 
 #  BUILD CACHING CONFIGURATION
-echo "[CACHE] Applying build cache optimizations (Rust wrapper, 20G size limit)..."
+echo "[CACHE] $(hui Sb_CacheOptimize)"
 export RUSTC_WRAPPER="ccache"
 export CCACHE_MAXSIZE="20G"
 export CCACHE_COMPRESS="true"
@@ -171,7 +182,7 @@ export CCACHE_COMPRESS="true"
 export SRC_REPO SRC_BRANCH SRC_TARGET SRC_SUBTARGET SRC_DEVICE PROFILE_NAME SRC_PACKAGES
 
 echo "=================================================="
-echo "   OpenWrt SOURCE Builder for $PROFILE_NAME"
+echo "   $(hui Sb_Name "$PROFILE_NAME")"
 echo "=================================================="
 
 BUILD_START_MS=$(($(date +%s%N) / 1000000))
@@ -179,7 +190,7 @@ SOURCE_PHASE_ROWS=()
 TIMESTAMP=$(TZ='UTC-3' date +%d%m%y-%H%M%S)
 if [ -n "${ROUTERFW_BUILD_RUN_ID:-}" ]; then
     if [[ ! "$ROUTERFW_BUILD_RUN_ID" =~ ^[0-9a-f]{32}$ ]]; then
-        echo "[ERROR] Invalid ROUTERFW_BUILD_RUN_ID" >&2
+        printf '[ERROR] %s\n' "$(hui Ib_BuildRunId)" >&2
         exit 1
     fi
     TIMESTAMP="run-$ROUTERFW_BUILD_RUN_ID"
@@ -223,14 +234,14 @@ source_cache_report_delta() {
     local before="$1" after="$2" label="$3"
     local bc bh bm bu ac ah am au cacheable hits misses uncacheable percent
     if [[ -z "$before" || -z "$after" ]]; then
-        printf '[CACHE DELTA WARN] %s: counters unavailable.\n' "$label"
+        printf '[CACHE DELTA WARN] %s\n' "$(hui Sb_CacheUnavail "$label")"
         return 0
     fi
     read -r bc bh bm bu <<< "$before"
     read -r ac ah am au <<< "$after"
     cacheable=$((ac - bc)); hits=$((ah - bh)); misses=$((am - bm)); uncacheable=$((au - bu))
     if (( cacheable < 0 || hits < 0 || misses < 0 || uncacheable < 0 )); then
-        printf '[CACHE DELTA WARN] %s: counters reset during the measurement interval.\n' "$label"
+        printf '[CACHE DELTA WARN] %s\n' "$(hui Sb_CacheReset "$label")"
         return 0
     fi
     percent=0
@@ -241,7 +252,7 @@ source_cache_report_delta() {
 
 source_print_slowest_phases() {
     (( ${#SOURCE_PHASE_ROWS[@]} > 0 )) || return 0
-    printf '\n[PROFILE] Slowest phases (target timings are nested in make compile):\n'
+    printf '\n[PROFILE] %s\n' "$(hui Sb_ProfileSlow)"
     printf '%s\n' "${SOURCE_PHASE_ROWS[@]}" | LC_ALL=C sort -t $'\t' -k1,1nr | head -n 5 |
         while IFS=$'\t' read -r elapsed name; do printf '[TOP] %s ms | %s\n' "$elapsed" "$name"; done
 }
@@ -270,22 +281,22 @@ snapshot_runtime capture "/profiles/$CONF_FILE" "$PROFILE_ID" "$BUILD_CAPTURE" \
 source_sync_git() {
     local old_url='' target_commit=''
     if [[ -z "${SRC_REPO:-}" || -z "${SRC_BRANCH:-}" ]]; then
-        echo '[SOURCE ERROR] SRC_REPO and SRC_BRANCH must be set.' >&2
+        echo "[SOURCE ERROR] $(hui Sb_RepoRequired)" >&2
         return 1
     fi
     if ! git check-ref-format --branch "$SRC_BRANCH" >/dev/null 2>&1; then
-        echo '[SOURCE ERROR] SRC_BRANCH must be a valid branch/tag-style name.' >&2
+        echo "[SOURCE ERROR] $(hui Sb_RefInvalid)" >&2
         return 1
     fi
     if [[ -e .git && ! -d .git ]]; then
-        echo '[SOURCE SAFETY] Unexpected .git file; refusing to overwrite an existing worktree.' >&2
+        echo "[SOURCE SAFETY] $(hui Sb_UnexpectedDotGit)" >&2
         return 1
     fi
     if [[ ! -d .git ]]; then
         # The separately mounted download cache (dl/) exists even in a fresh workdir.
         # All OTHER non-Git data must be protected against accidental checkout/overwrite.
         if [[ -n "$(find . -mindepth 1 -maxdepth 1 ! -name dl -print -quit)" ]]; then
-            echo '[SOURCE SAFETY] Nonempty workdir without .git (beyond dl cache); refusing unsafe initialization.' >&2
+            echo "[SOURCE SAFETY] $(hui Sb_Nonempty)" >&2
             return 1
         fi
         # Preserve the existing Git compatibility settings for the first initialization.
@@ -299,14 +310,14 @@ source_sync_git() {
         # contains unrelated files. dl/ is an independent, persistent mount.
         if ! git rev-parse --verify HEAD >/dev/null 2>&1 &&
            [[ -n "$(find . -mindepth 1 -maxdepth 1 ! -name .git ! -name dl -print -quit)" ]]; then
-            echo '[SOURCE SAFETY] Unborn Git workdir contains unknown files; refusing checkout.' >&2
+            echo "[SOURCE SAFETY] $(hui Sb_Unborn)" >&2
             return 1
         fi
         if old_url=$(git remote get-url origin 2>/dev/null); then
             if [[ "$old_url" != "$SRC_REPO" ]]; then
                 if git rev-parse --verify HEAD >/dev/null 2>&1; then
-                    echo '[SOURCE SAFETY] SRC_REPO differs from the persistent workdir origin.' >&2
-                    echo '[SOURCE SAFETY] To avoid mixing build trees, clean only this profile src-workdir via Cleanup Wizard, then rebuild. No data was deleted.' >&2
+                    echo "[SOURCE SAFETY] $(hui Sb_OriginChanged)" >&2
+                    echo "[SOURCE SAFETY] $(hui Sb_OriginHint)" >&2
                     return 1
                 fi
                 # Only an unpopulated repository may safely acquire a new origin.
@@ -314,23 +325,23 @@ source_sync_git() {
             fi
         else
             if git rev-parse --verify HEAD >/dev/null 2>&1; then
-                echo '[SOURCE SAFETY] Existing Git workdir has no origin; refusing to guess upstream.' >&2
+                echo "[SOURCE SAFETY] $(hui Sb_NoOrigin)" >&2
                 return 1
             fi
             git remote add origin "$SRC_REPO" || return 1
         fi
     fi
 
-    echo '[GIT] Fetching selected branch/tag from configured origin...'
+    echo "[GIT] $(hui Sb_FetchRef)"
     git fetch origin "$SRC_BRANCH" || return 1
     target_commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || return 1
     git checkout --detach -f "$target_commit" || return 1
     git reset --hard "$target_commit" || return 1
     if [[ "$(git rev-parse --verify HEAD)" != "$target_commit" ]]; then
-        echo '[SOURCE ERROR] HEAD does not match selected FETCH_HEAD commit.' >&2
+        echo "[SOURCE ERROR] $(hui Sb_HeadMismatch)" >&2
         return 1
     fi
-    echo "[GIT] Verified selected commit: $target_commit"
+    echo "[GIT] $(hui Sb_RefVerified "$target_commit")"
     SOURCE_COMMIT="$target_commit"
 }
 
@@ -340,35 +351,36 @@ source_sync_feeds() {
     local age_seconds max_age_hours="${SRC_FEEDS_MAX_AGE_HOURS:-24}" refresh_reason=''
     state_file="$state_dir/.routerfw_feeds_state_v2"
     if [[ ! "$max_age_hours" =~ ^[0-9]{1,5}$ ]]; then
-        echo '[FEEDS ERROR] SRC_FEEDS_MAX_AGE_HOURS must be a nonnegative integer.' >&2
+        echo "[FEEDS ERROR] $(hui Sb_FeedsAgeInteger)" >&2
         return 1
     fi
     # Convert base-10 even when the profile uses a leading zero (bash would use octal).
     max_age_hours=$((10#$max_age_hours))
     if (( max_age_hours > 8760 )); then
-        echo '[FEEDS ERROR] SRC_FEEDS_MAX_AGE_HOURS must be at most 8760.' >&2
+        echo "[FEEDS ERROR] $(hui Sb_FeedsAgeLimit)" >&2
         return 1
     fi
     if [[ -n "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]]; then
         [ -f "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" ] || {
-            echo '[FEEDS ERROR] Acceptance feed lock file is missing.' >&2
+            echo "[FEEDS ERROR] $(hui Sb_FeedsLock)" >&2
             return 1
         }
-        python3 -B - "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" <<'PY_ROUTERFW_FEEDS_LOCK' || return 1
+        python3 -B - "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" \
+            "$(hui Sb_FeedLockArray)"  "$(hui Sb_FeedLockObject)"  "$(hui Sb_FeedLockEntry)" <<'PY_ROUTERFW_FEEDS_LOCK' || return 1
 import json, re, sys
 from pathlib import Path
 lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 if not isinstance(lock, dict) or lock.get("schema") != 1 or not isinstance(lock.get("feeds"), list) or not lock["feeds"]:
-    raise SystemExit("acceptance feeds lock must contain a non-empty feeds array")
+    raise SystemExit(sys.argv[2])
 seen, lines = set(), []
 for item in lock["feeds"]:
     if not isinstance(item, dict):
-        raise SystemExit("acceptance feed entry must be an object")
+        raise SystemExit(sys.argv[3])
     name, url, commit = item.get("name"), item.get("url"), item.get("commit")
     if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in seen or
             not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() for c in url) or
             not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit)):
-        raise SystemExit("invalid or duplicate acceptance feed lock entry")
+        raise SystemExit(sys.argv[4])
     seen.add(name)
     lines.append(f"src-git {name} {url}\n")
 Path("feeds.conf").write_text("".join(lines), encoding="utf-8")
@@ -380,42 +392,43 @@ PY_ROUTERFW_FEEDS_LOCK
     elif [[ -f feeds.conf.default ]]; then
         config_file=feeds.conf.default
     else
-        echo '[FEEDS ERROR] Neither feeds.conf nor feeds.conf.default exists.' >&2
+        echo "[FEEDS ERROR] $(hui Sb_NoFeeds)" >&2
         return 1
     fi
     feeds_config_hash=$(sha256sum -- "$config_file" | awk '{print $1}') || return 1
     fingerprint=$(printf '%s\0' "$SRC_REPO" "$SRC_BRANCH" "$SOURCE_COMMIT" "$feeds_config_hash" "$feeds_lock_hash" | sha256sum | awk '{print $1}') || return 1
     now=$(date +%s) || return 1
     if [[ ! -d feeds || -z "$(find feeds -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-        refresh_reason='feeds directory absent/empty'
+        refresh_reason=$(hui Sb_FeedsAbsent)
     elif [[ ! -f "$state_file" ]]; then
-        refresh_reason='no validated feed state'
+        refresh_reason=$(hui Sb_FeedsNoState)
     else
         IFS=' ' read -r last_version last_fingerprint last_update < "$state_file" || true
         if [[ "$last_version" != v2 || "$last_fingerprint" != "$fingerprint" ]]; then
-            refresh_reason='repository/branch/commit/feed configuration changed'
+            refresh_reason=$(hui Sb_FeedsChanged)
         elif [[ ! "$last_update" =~ ^[0-9]{1,12}$ ]]; then
-            refresh_reason='invalid feed state timestamp'
+            refresh_reason=$(hui Sb_FeedsBadStamp)
         else
             age_seconds=$((now - 10#$last_update))
             if (( age_seconds < 0 || age_seconds >= max_age_hours * 3600 )); then
-                refresh_reason='feed refresh interval expired'
+                refresh_reason=$(hui Sb_FeedsExpired)
             fi
         fi
     fi
 
     if [[ -n "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]]; then
-        refresh_reason='immutable acceptance feed lock requested'
+        refresh_reason=$(hui Sb_FeedsImmutable)
     elif [[ -z "$refresh_reason" ]]; then
-        echo "[FEEDS] Cached feeds still valid (max age: ${max_age_hours}h); skipping update/install."
+        echo "[FEEDS] $(hui Sb_CachedFeeds "${max_age_hours}")"
         return 0
     fi
-    echo "[FEEDS] Refresh required: $refresh_reason."
+    echo "[FEEDS] $(hui Sb_RefreshFeeds "$refresh_reason")"
     # Invalidate before running: failed install must not leave a 'valid' cache marker.
     rm -f -- "$state_file" || return 1
     ./scripts/feeds update -a || return 1
     if [[ -n "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]]; then
-        python3 -B - "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" <<'PY_ROUTERFW_FEEDS_PIN' || return 1
+        python3 -B - "$ROUTERFW_ACCEPTANCE_FEEDS_LOCK" \
+            "$(hui Sb_FeedLockSet)"  "$(hui Sb_FeedLockOrigin)"  "$(hui Sb_FeedLockCommit)" <<'PY_ROUTERFW_FEEDS_PIN' || return 1
 import json, re, subprocess, sys
 from pathlib import Path
 lock = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -425,18 +438,18 @@ metadata = {name + ".tmp" for name in expected}
 configured = entries & set(expected)
 unexpected = entries - set(expected) - metadata
 if configured != set(expected) or unexpected:
-    raise SystemExit(f"feed directory set differs from lock: configured={sorted(configured)} unexpected={sorted(unexpected)} locked={sorted(expected)}")
+    raise SystemExit(re.sub(r"@([1-3])@", lambda m: str(sorted((configured, unexpected, expected)[int(m[1]) - 1])), sys.argv[2]))
 def git(feed, *args):
     return subprocess.run(["git", "-C", str(Path("feeds") / feed), *args],
                           check=True, capture_output=True, text=True).stdout.strip()
 for name, item in sorted(expected.items()):
     if git(name, "remote", "get-url", "origin").removesuffix(".git") != item["url"].removesuffix(".git"):
-        raise SystemExit(f"feed {name}: origin does not match the pinned URL")
+        raise SystemExit(sys.argv[3].replace("@1@", name))
     subprocess.run(["git", "-C", str(Path("feeds") / name), "fetch", "origin", item["commit"]], check=True)
     subprocess.run(["git", "-C", str(Path("feeds") / name), "checkout", "--detach", item["commit"]], check=True)
     actual = git(name, "rev-parse", "HEAD")
     if actual != item["commit"]:
-        raise SystemExit(f"feed {name}: expected {item['commit']}, got {actual}")
+        raise SystemExit(re.sub(r"@([1-3])@", lambda m: (name, item["commit"], actual)[int(m[1]) - 1], sys.argv[4]))
     print(f"[FEEDS LOCK] {name} {actual}")
 PY_ROUTERFW_FEEDS_PIN
     fi
@@ -444,10 +457,10 @@ PY_ROUTERFW_FEEDS_PIN
     stamp_file=$(mktemp -- "$state_dir/.routerfw-feeds.XXXXXXXXXX") || return 1
     if ! printf 'v2 %s %s\n' "$fingerprint" "$now" > "$stamp_file" || ! mv -f -- "$stamp_file" "$state_file"; then
         rm -f -- "$stamp_file"
-        echo '[FEEDS ERROR] Could not persist completed feed refresh marker.' >&2
+        echo "[FEEDS ERROR] $(hui Sb_FeedsSaveFailed)" >&2
         return 1
     fi
-    echo '[FEEDS] Update/install completed; state stored.'
+    echo "[FEEDS] $(hui Sb_FeedsUpdated)"
 }
 # END SOURCE GIT AND FEEDS HELPERS
 
@@ -490,20 +503,20 @@ lifecycle_safe_path() {
 lifecycle_validate_dest() {
     local rel="$1" allow_leaf_link="${2:-no}" current='' component index
     local -a components
-    lifecycle_safe_path "$rel" || { lifecycle_error "Reserved/unsafe path: $rel"; return 1; }
+    lifecycle_safe_path "$rel" || { lifecycle_error "$(hui SbLifeUnsafe "$rel")"; return 1; }
     IFS='/' read -r -a components <<< "$rel"
     for (( index=0; index<${#components[@]}; index++ )); do
         component="${components[index]}"
         current="${current:+$current/}$component"
         if [[ -L "$current" ]] && ! { [[ "$allow_leaf_link" == yes ]] && (( index == ${#components[@]} - 1 )); }; then
-            lifecycle_error "Symlink traversal blocked: $current"; return 1
+            lifecycle_error "$(hui SbLifeSymlink "$current")"; return 1
         fi
         if (( index < ${#components[@]}-1 )) && [[ -e "$current" && ! -d "$current" ]]; then
-            lifecycle_error "Non-directory parent blocked: $current"; return 1
+            lifecycle_error "$(hui SbLifeParent "$current")"; return 1
         fi
     done
     if [[ -e "$current" && ! -f "$current" ]] && ! { [[ "$allow_leaf_link" == yes ]] && [[ -L "$current" ]]; }; then
-        lifecycle_error "Non-regular destination blocked: $current"; return 1
+        lifecycle_error "$(hui SbLifeDest "$current")"; return 1
     fi
 }
 
@@ -512,16 +525,16 @@ lifecycle_validate_dest() {
 lifecycle_validate_owned_dir() {
     local rel="$1" current='' component
     local -a components
-    [[ "$rel" == files/* ]] || { lifecycle_error "Directory outside files/ refused: $rel"; return 1; }
-    lifecycle_safe_path "$rel" || { lifecycle_error "Unsafe owned directory: $rel"; return 1; }
+    [[ "$rel" == files/* ]] || { lifecycle_error "$(hui SbLifeOutside "$rel")"; return 1; }
+    lifecycle_safe_path "$rel" || { lifecycle_error "$(hui SbLifeOwnedUnsafe "$rel")"; return 1; }
     IFS='/' read -r -a components <<< "$rel"
     for component in "${components[@]}"; do
         current="${current:+$current/}$component"
         if [[ -L "$current" ]]; then
-            lifecycle_error "Symlink traversal blocked for owned directory: $current"; return 1
+            lifecycle_error "$(hui SbLifeOwnedLink "$current")"; return 1
         fi
         if [[ -e "$current" && ! -d "$current" ]]; then
-            lifecycle_error "Non-directory in owned directory path: $current"; return 1
+            lifecycle_error "$(hui SbLifeOwnedParent "$current")"; return 1
         fi
     done
 }
@@ -531,7 +544,7 @@ lifecycle_validate_owned_dir() {
 lifecycle_validate_dirs_state() {
     local state="$1" rel
     if [[ -L "$state" || ( -e "$state" && ! -f "$state" ) ]]; then
-        lifecycle_error "Invalid directory ownership state: $state"; return 1
+        lifecycle_error "$(hui SbLifeDirState "$state")"; return 1
     fi
     [[ -f "$state" ]] || return 0
     exec 4< "$state" || return 1
@@ -540,7 +553,7 @@ lifecycle_validate_dirs_state() {
         if ! IFS= read -r -d '' rel <&4; then
             if [[ -n "$rel" ]]; then
                 exec 4<&-
-                lifecycle_error "Truncated directory ownership state: $state"; return 1
+                lifecycle_error "$(hui SbLifeDirTrunc "$state")"; return 1
             fi
             break
         fi
@@ -561,7 +574,7 @@ lifecycle_clean_owned_dirs() {
     while IFS= read -r -d '' rel; do
         lifecycle_validate_owned_dir "$rel" || return 1
         if [[ -d "$rel" ]] && [[ -z "$(find "$rel" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
-            rmdir -- "$rel" || { lifecycle_error "Cannot remove empty owned directory: $rel"; return 1; }
+            rmdir -- "$rel" || { lifecycle_error "$(hui SbLifeRmdir "$rel")"; return 1; }
         fi
     done < <(printf '%s\0' "${dirs[@]}" | LC_ALL=C sort -zr)
 }
@@ -620,7 +633,7 @@ lifecycle_tracked() { git ls-files --error-unmatch -- "$1" >/dev/null 2>&1; }
 lifecycle_clean_owned() {
     local state="$1" digest rel actual pass
     if [[ -L "$state" ]]; then
-        lifecycle_error "Refusing symlinked ownership state: $state"; return 1
+        lifecycle_error "$(hui SbLifeStateLink "$state")"; return 1
     fi
     [[ -f "$state" ]] || return 0
     # Two-pass validation: never delete one file and only then discover a conflict.
@@ -631,16 +644,16 @@ lifecycle_clean_owned() {
             if ! IFS= read -r -d '' digest <&3; then
                 if [[ -n "$digest" ]]; then
                     exec 3<&-
-                    lifecycle_error "Truncated ownership state: $state"; return 1
+                    lifecycle_error "$(hui SbLifeTrunc "$state")"; return 1
                 fi
                 break
             fi
             if ! IFS= read -r -d '' rel <&3; then
                 exec 3<&-
-                lifecycle_error "Truncated ownership state: $state"; return 1
+                lifecycle_error "$(hui SbLifeTrunc "$state")"; return 1
             fi
             [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || {
-                exec 3<&-; lifecycle_error "Invalid ownership hash: $state"; return 1;
+                exec 3<&-; lifecycle_error "$(hui SbLifeHash "$state")"; return 1;
             }
             lifecycle_validate_dest "$rel" yes || { exec 3<&-; return 1; }
             # A file previously untracked might now be part of upstream Git.
@@ -649,7 +662,7 @@ lifecycle_clean_owned() {
             actual=$(lifecycle_sha "$rel") || { exec 3<&-; return 1; }
             if [[ "$digest" != "$actual" ]]; then
                 exec 3<&-
-                lifecycle_error "Locally changed managed file: $rel (not removing). Resolve it manually or use the profile cleanup wizard."
+                lifecycle_error "$(hui SbLifeChanged "$rel")"
                 return 1
             fi
             if [[ "$pass" == remove ]]; then
@@ -665,9 +678,9 @@ lifecycle_validate_source() {
     [[ -d "$root" ]] || return 0
     while IFS= read -r -d '' file; do
         rel="${file#"$root"/}"
-        lifecycle_safe_path "$rel" || { lifecycle_error "Invalid source overlay path: $rel"; return 1; }
+        lifecycle_safe_path "$rel" || { lifecycle_error "$(hui SbLifeSource "$rel")"; return 1; }
         if [[ -L "$file" ]]; then
-            lifecycle_error "Source symlink refused (not followed): $file"; return 1
+            lifecycle_error "$(hui SbLifeSourceLink "$file")"; return 1
         fi
     done < <(find "$root" -mindepth 1 -print0)
 }
@@ -680,10 +693,10 @@ lifecycle_scan_stage() {
         lifecycle_validate_dest "$dest" || return 1
         if [[ -e "$dest" ]] && ! lifecycle_tracked "$dest"; then
             if [[ ! -e "$state" ]] && cmp -s -- "$src" "$dest"; then
-                printf '[LIFECYCLE MIGRATION] Adopting identical pre-existing overlay file: %s\n' "$dest" >&2
+                printf '[LIFECYCLE MIGRATION] %s\n' "$(hui SbLifeAdopt "$dest")" >&2
                 if [[ "$prefix" == 'files/' ]]; then lifecycle_files_adopted["$dest"]=1; fi
             else
-                lifecycle_error "Unmanaged file collision: $dest (not overwriting)."
+                lifecycle_error "$(hui SbLifeCollision "$dest")"
                 return 1
             fi
         fi
@@ -731,7 +744,7 @@ source_apply_patches() {
     lifecycle_write_state_from_stage "$LIFECYCLE_PATCH_STATE" "$stage" '' || { rm -rf -- "$stage"; return 1; }
     if ! rsync -a "$stage/" ./; then rm -rf -- "$stage"; return 1; fi
     rm -rf -- "$stage"
-    echo '[PATCH] Managed patch overlay synchronized without deleting unmanaged files.'
+    echo "[PATCH] $(hui Sb_ManagedPatches)"
 }
 
 source_prepare_files() {
@@ -760,7 +773,7 @@ source_prepare_files() {
     lifecycle_plan_files_dirs "$stage" || { rm -rf -- "$stage"; return 1; }
     if ! rsync -a "$stage/" files/; then rm -rf -- "$stage"; return 1; fi
     rm -rf -- "$stage"
-    echo '[SYNC] Firmware overlay applied before hooks (no --delete).'
+    echo "[SYNC] $(hui Sb_OverlayBeforeHooks)"
 }
 
 source_record_files() {
@@ -776,12 +789,12 @@ source_record_files() {
         if [[ -z "$before" || -n "${lifecycle_files_adopted[$rel]-}" ]]; then
             printf '%s\0%s\0' "$digest" "$rel" >> "$next" || { rm -f -- "$next"; return 1; }
         elif [[ "$before" != "$digest" ]]; then
-            printf '[LIFECYCLE WARN] Hook/overlay changed an unmanaged file: %s; it will not be auto-deleted.\n' "$rel" >&2
+            printf '[LIFECYCLE WARN] %s\n' "$(hui SbLifeUnmanaged "$rel")" >&2
         fi
     done < <(find files \( -type f -o -type l \) -print0)
     mv -f -- "$next" "$LIFECYCLE_FILES_STATE" || return 1
     lifecycle_record_files_dirs || return 1
-    echo '[SYNC] Captured overlay and hook-generated file/directory ownership.'
+    echo "[SYNC] $(hui Sb_OverlayOwnership)"
 }
 # END SOURCE OVERLAY LIFECYCLE HELPERS
 
@@ -796,7 +809,7 @@ VERMAGIC_MARKER=".last_vermagic"
 
 HOOKS_EXECUTED=0
 if [ -f "/overlay_files/hooks.sh" ]; then
-    echo "[HOOKS] Executing hooks.sh..."
+    echo "[HOOKS] $(hui Sb_RunHooks)"
     tr -d '\r' < "/overlay_files/hooks.sh" > /tmp/hooks.sh
     chmod +x /tmp/hooks.sh
     if ! /bin/bash /tmp/hooks.sh; then
@@ -806,9 +819,9 @@ if [ -f "/overlay_files/hooks.sh" ]; then
     HOOKS_EXECUTED=1
 else
     # ЛОГИКА ОТКАТА (Rollback) с детальной диагностикой
-    echo -e "${CYAN}[HOOKS] hooks.sh not found. Validating system state...${NC}"
+    echo -e "${CYAN}[HOOKS] $(hui Sb_HooksMissing)${NC}"
     echo ""
-    echo "[DEBUG] ========== STATE CHECK BEGIN =========="
+    echo "[DEBUG] ========== $(hui Sb_DebugBegin) =========="
     echo "[DEBUG] TARGET_MK = $TARGET_MK"
     echo "[DEBUG] BACKUP_MK = $BACKUP_MK"
     echo "[DEBUG] VERMAGIC_MARKER = $VERMAGIC_MARKER"
@@ -817,56 +830,56 @@ else
     NEEDS_ROLLBACK=false
     IS_PATCHED=false
 
-    echo "[DEBUG] Check 1: Is Makefile patched?"
+    echo "[DEBUG] $(hui Sb_DebugMakefile)"
     if [ -f "$TARGET_MK" ]; then
         if grep -Eq 'echo [0-9a-f]{32}' "$TARGET_MK" 2>/dev/null; then
-            echo -e "[DEBUG]   - Status: ${RED}PATCHED${NC} (Hardcoded hash found)"
+            echo -e "[DEBUG]   - $(hui Sb_DebugStatus) ${RED}$(hui Sb_DebugPatched)${NC}"
             IS_PATCHED=true
             NEEDS_ROLLBACK=true
         else
             if grep -E 'MKHASH|mkhash|md5sum' "$TARGET_MK" >/dev/null 2>&1; then
-                echo -e "[DEBUG]   - Status: ${GREEN}CLEAN${NC} (Standard logic found)"
+                echo -e "[DEBUG]   - $(hui Sb_DebugStatus) ${GREEN}$(hui Sb_DebugClean)${NC}"
             else
-                echo -e "[DEBUG]   - Status: ${YELLOW}UNKNOWN${NC} (Inconclusive syntax)"
+                echo -e "[DEBUG]   - $(hui Sb_DebugStatus) ${YELLOW}$(hui Sb_DebugUnknown)${NC}"
                 if [ -f "$BACKUP_MK" ]; then NEEDS_ROLLBACK=true; fi
             fi
         fi
     else
-        echo "[DEBUG]   - File exists: NO"
+        echo "[DEBUG]   - $(hui Sb_DebugNoFile)"
     fi
 
-    echo "[DEBUG] Check 2: Vermagic marker?"
+    echo "[DEBUG] $(hui Sb_DebugVermagic)"
     if [ -f "$VERMAGIC_MARKER" ]; then
         MARKER_CONTENT=$(cat "$VERMAGIC_MARKER")
-        echo -e "[DEBUG]   - Marker exists: ${RED}YES${NC} (content: $MARKER_CONTENT)"
+        echo -e "[DEBUG]   - ${RED}$(hui Sb_DebugMarkerPresent "$MARKER_CONTENT")${NC}"
         NEEDS_ROLLBACK=true
     else
-        echo -e "[DEBUG]   - Marker exists: ${GREEN}NO${NC}"
+        echo -e "[DEBUG]   - ${GREEN}$(hui Sb_DebugMarkerAbsent)${NC}"
     fi
 
-    echo "[DEBUG] Check 3: Backup exists?"
+    echo "[DEBUG] $(hui Sb_DebugBackup)"
     if [ -f "$BACKUP_MK" ]; then
-        echo -e "[DEBUG]   - Backup: ${RED}YES${NC}"
+        echo -e "[DEBUG]   - ${RED}$(hui Sb_DebugBackupPresent)${NC}"
         NEEDS_ROLLBACK=true
     else
-        echo -e "[DEBUG]   - Backup exists: ${GREEN}NO${NC}"
+        echo -e "[DEBUG]   - ${GREEN}$(hui Sb_DebugBackupAbsent)${NC}"
     fi
 
     echo "[DEBUG] NEEDS_ROLLBACK = $NEEDS_ROLLBACK"
-    echo "[DEBUG] ========== STATE CHECK END =========="
+    echo "[DEBUG] ========== $(hui Sb_DebugEnd) =========="
     echo ""
 
     if [ "$NEEDS_ROLLBACK" = "false" ]; then
-        echo -e "${GREEN}[HOOKS] System is in clean state.${NC}"
+        echo -e "${GREEN}[HOOKS] $(hui Sb_HooksClean)${NC}"
     else
-        echo -e "${YELLOW}[HOOKS] Dirty state detected. Rolling back...${NC}"
+        echo -e "${YELLOW}[HOOKS] $(hui Sb_HooksRollback)${NC}"
         [ -f "$BACKUP_MK" ] && cp -f "$BACKUP_MK" "$TARGET_MK" && rm -f "$BACKUP_MK"
         rm -f "$VERMAGIC_MARKER"
         make target/linux/clean > /dev/null 2>&1 || true
         rm -rf tmp/.packageinfo tmp/.targetinfo 2>/dev/null
         find build_dir/target-* -maxdepth 1 -type d -name "linux-*" -exec rm -rf {} + 2>/dev/null || true
         [ -d "/ccache" ] && rm -rf /ccache/*
-        echo -e "${GREEN}[HOOKS] Rollback complete.${NC}"
+        echo -e "${GREEN}[HOOKS] $(hui Sb_HooksRestored)${NC}"
     fi
 fi
 
@@ -878,7 +891,7 @@ source_record_files || exit 1
 # 3. КОНФИГУРАЦИЯ (.config)
 rm -f .config
 if [ -f "/output/manual_config" ]; then
-    echo "[CONFIG] Using manual_config..."
+    echo "[CONFIG] $(hui Sb_ManualConfig)"
     cp "/output/manual_config" .config
 else
     echo "CONFIG_TARGET_${SRC_TARGET}=y" >> .config
@@ -886,7 +899,7 @@ else
     
     # FIX: Priority to SRC_EXTRA_CONFIG for Device Selection
     if echo "$SRC_EXTRA_CONFIG" | grep -q "CONFIG_TARGET_.*_DEVICE_"; then
-        echo "[CONFIG] Device selection delegated to SRC_EXTRA_CONFIG."
+        echo "[CONFIG] $(hui Sb_ExtraConfig)"
     else
         # Fallback: use TARGET_PROFILE as-is (OpenWrt Kconfig device IDs use hyphens, e.g. tplink_tl-wr1043nd-v2)
         echo "CONFIG_TARGET_${SRC_TARGET}_${SRC_SUBTARGET}_DEVICE_${TARGET_PROFILE}=y" >> .config
@@ -910,8 +923,8 @@ fi
 sed -i -e '/^CONFIG_DEVEL=/d' -e '/^# CONFIG_DEVEL is not set$/d' -e '/^CONFIG_CCACHE=/d' -e '/^# CONFIG_CCACHE is not set$/d' -e '/^CONFIG_CCACHE_DIR=/d' -e '/^# CONFIG_CCACHE_DIR is not set$/d' .config
 printf '%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' 'CONFIG_CCACHE_DIR="/ccache"' >> .config
 make defconfig
-if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then echo '[CONFIG ERROR] OpenWrt rejected persistent CCache settings after defconfig.' >&2; exit 1; fi
-echo '[CACHE] OpenWrt CCache enabled: directory=/ccache, maximum=20G.'
+if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then printf '[CONFIG ERROR] %s\n' "$(hui Sb_CcacheRejected)" >&2; exit 1; fi
+echo "[CACHE] $(hui Sb_CcacheEnabled)"
 
 source_record_phase "$(($(source_now_ms) - SOURCE_PREP_START_MS))" 'overlay/hooks/config'
 
@@ -940,14 +953,14 @@ storage_fail() {
     storage_error_code="$code"
     storage_error_path="$path"
     storage_error_detail="$detail"
-    printf '\n[BUILD INFRA] %s during %s\n' "$code" "$phase" >&2
-    printf '[BUILD INFRA] Path: %s\n' "$path" >&2
-    printf '[BUILD INFRA] Evidence: %s\n' "$detail" >&2
-    printf '[BUILD INFRA] Disk space (if available):\n' >&2
+    printf '\n[BUILD INFRA] %s\n' "$(hui Sb_StorageDuring "$code" "$phase")" >&2
+    printf '[BUILD INFRA] %s\n' "$(hui Sb_StoragePath "$path")" >&2
+    printf '[BUILD INFRA] %s\n' "$(hui Sb_StorageEvidence "$detail")" >&2
+    printf '[BUILD INFRA] %s\n' "$(hui Sb_StorageDisk)" >&2
     LC_ALL=C df -hT -- "$path" >&2 || true
-    printf '[BUILD INFRA] Inodes (if available):\n' >&2
+    printf '[BUILD INFRA] %s\n' "$(hui Sb_StorageInodes)" >&2
     LC_ALL=C df -Pi -- "$path" >&2 || true
-    printf '[BUILD INFRA] Stopping; no automatic volume cleanup or retry. Check Docker/Podman storage and host filesystem.\n' >&2
+    printf '[BUILD INFRA] %s\n' "$(hui Sb_StorageStop)" >&2
     return 1
 }
 
@@ -964,11 +977,11 @@ storage_check() {
     storage_error_detail=''
     for path in "${paths[@]}"; do
         if [[ ! -d "$path" ]]; then
-            storage_fail "$phase" "$path" STORAGE_PATH_MISSING 'Directory missing or inaccessible' || return 1
+            storage_fail "$phase" "$path" STORAGE_PATH_MISSING "$(hui Sb_StorageMissing)" || return 1
         fi
         if temp=$(LC_ALL=C mktemp -- "$path/.routerfw-health.XXXXXXXXXX" 2>&1); then
             if ! err=$(LC_ALL=C rm -- "$temp" 2>&1); then
-                storage_fail "$phase" "$path" "$(storage_classify_error "$err")" "Probe cleanup failed: $err" || return 1
+                storage_fail "$phase" "$path" "$(storage_classify_error "$err")" "$(hui Sb_StorageCleanup "$err")" || return 1
             fi
         else
             storage_fail "$phase" "$path" "$(storage_classify_error "$temp")" "$temp" || return 1
@@ -979,29 +992,29 @@ storage_check() {
         if output=$(LC_ALL=C df -Pk -- "$path" 2>&1); then
             blocks=$(printf '%s\n' "$output" | awk 'END {print $4}')
             if [[ "$blocks" == 0 ]]; then
-                storage_fail "$phase" "$path" STORAGE_NO_SPACE 'df reports 0 available 1K-blocks' || return 1
+                storage_fail "$phase" "$path" STORAGE_NO_SPACE "$(hui Sb_StorageNoBlocks)" || return 1
             fi
         else
             case "$(storage_classify_error "$output")" in
                 STORAGE_READONLY|STORAGE_NO_SPACE|STORAGE_IO_ERROR)
-                    storage_fail "$phase" "$path" "$(storage_classify_error "$output")" "df -Pk failed: $output" || return 1 ;;
+                    storage_fail "$phase" "$path" "$(storage_classify_error "$output")" "$(hui Sb_StorageDf "df -Pk" "$output")" || return 1 ;;
                 *) printf '[BUILD INFRA] WARN: df -Pk %s: %s\n' "$path" "$output" >&2 ;;
             esac
         fi
         if output=$(LC_ALL=C df -Pi -- "$path" 2>&1); then
             inodes=$(printf '%s\n' "$output" | awk 'END {print $4}')
             if [[ "$inodes" == 0 ]]; then
-                storage_fail "$phase" "$path" STORAGE_NO_SPACE 'df reports 0 free inodes' || return 1
+                storage_fail "$phase" "$path" STORAGE_NO_SPACE "$(hui Sb_StorageNoInodes)" || return 1
             fi
         else
             case "$(storage_classify_error "$output")" in
                 STORAGE_READONLY|STORAGE_NO_SPACE|STORAGE_IO_ERROR)
-                    storage_fail "$phase" "$path" "$(storage_classify_error "$output")" "df -Pi failed: $output" || return 1 ;;
+                    storage_fail "$phase" "$path" "$(storage_classify_error "$output")" "$(hui Sb_StorageDf "df -Pi" "$output")" || return 1 ;;
                 *) printf '[BUILD INFRA] WARN: df -Pi %s: %s\n' "$path" "$output" >&2 ;;
             esac
         fi
     done
-    printf '[STORAGE] %s: writable paths verified (%s).\n' "$phase" "${#paths[@]}"
+    printf '[STORAGE] %s\n' "$(hui Sb_StorageOK "$phase" "${#paths[@]}")"
     return 0
 }
 
@@ -1069,7 +1082,7 @@ source_make_capture_hash_errors() {
     local -a statuses=("${PIPESTATUS[@]}")
     if (( statuses[1] != 0 )); then
         [[ -z "$target_log" ]] || rm -f -- "$target_log"
-        echo '[DOWNLOAD REPAIR] Output capture failed; refusing success.' >&2
+        printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairCapture)" >&2
         return 1
     fi
     if [[ -n "$target_log" ]]; then
@@ -1091,7 +1104,7 @@ source_purge_bad_local_archives() {
             continue
         fi
         [[ "$line" == *'Hash of the local file '*' does not match '* ]] || {
-            echo '[DOWNLOAD REPAIR] Unrecognized checksum diagnostic; refusing blind cleanup.' >&2
+            printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairUnknown)" >&2
             return 1
         }
         rest="${line#*Hash of the local file }"
@@ -1101,12 +1114,12 @@ source_purge_bad_local_archives() {
         # OpenWrt commonly uses SHA256; older feeds can still specify MD5.
         if [[ ! "$name" =~ ^[[:alnum:]_][[:alnum:]_.+%@~-]*$ ||
               ( ! "$expected" =~ ^[[:xdigit:]]{64}$ && ! "$expected" =~ ^[[:xdigit:]]{32}$ ) ]]; then
-            printf '[DOWNLOAD REPAIR] Unsafe archive name or malformed checksum: %s\n' "$name" >&2
+            printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairUnsafe "$name")" >&2
             return 1
         fi
         path="$PWD/dl/$name"
         if [[ -L "$path" || ( -e "$path" && ! -f "$path" ) ]]; then
-            printf '[DOWNLOAD REPAIR] Refusing non-regular cache entry: %s\n' "$path" >&2
+            printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairSpecial "$path")" >&2
             return 1
         fi
         if [[ -f "$path" ]]; then
@@ -1115,15 +1128,15 @@ source_purge_bad_local_archives() {
             actual="${actual%% *}"
             if [[ "${actual,,}" != "${expected,,}" ]]; then
                 rm -- "$path" || {
-                    printf '[DOWNLOAD REPAIR] Could not remove invalid archive: %s\n' "$path" >&2
+                    printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairRemove "$path")" >&2
                     return 1
                 }
-                printf '[DOWNLOAD REPAIR] Removed checksum-invalid cache file: %s\n' "$name"
+                printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairRemoved "$name")"
             else
-                printf '[DOWNLOAD REPAIR] Cache file already has correct checksum: %s\n' "$name"
+                printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairValid "$name")"
             fi
         else
-            printf '[DOWNLOAD REPAIR] Bad cache entry already absent: %s\n' "$name"
+            printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairAbsent "$name")"
         fi
         recognized=$((recognized + 1))
     done < "$report"
@@ -1150,7 +1163,7 @@ source_make_checked() {
             return "$status"
         fi
         if (( repair_attempt >= max_repairs )); then
-            printf '[DOWNLOAD REPAIR FAILED] SHA mismatch persisted after %s retries (%s).\n' "$max_repairs" "$phase" >&2
+            printf '[DOWNLOAD REPAIR FAILED] %s\n' "$(hui Sb_RepairExhausted "$max_repairs" "$phase")" >&2
             SOURCE_HASH_REPAIR_EXHAUSTED=1
             rm -f -- "$report"
             return 1
@@ -1166,7 +1179,7 @@ source_make_checked() {
             return 1
         fi
         repair_attempt=$((repair_attempt + 1))
-        printf '[DOWNLOAD REPAIR] Retry %s/%s after SHA mismatch (%s).\n' "$repair_attempt" "$max_repairs" "$phase"
+        printf '[DOWNLOAD REPAIR] %s\n' "$(hui Sb_RepairRetry "$repair_attempt" "$max_repairs" "$phase")"
         if [[ "$phase" == compile ]]; then
             # Reacquire using the upstream download graph, not a hardcoded URL.
             if ! run_source_download; then
@@ -1179,41 +1192,41 @@ source_make_checked() {
 }
 
 run_source_download() {
-    echo '[DOWNLOAD] Starting...'
+    printf '[DOWNLOAD] %s\n' "$(hui Sb_DownloadStart)"
     if source_make_checked download download; then
         return 0
     fi
     [[ "${SOURCE_HASH_REPAIR_EXHAUSTED:-0}" != 1 ]] || return 1
     storage_check 'after make download failure' || return 1
-    echo '[DOWNLOAD] Attempt 2: make download V=s'
+    printf '[DOWNLOAD] %s\n' "$(hui Sb_DownloadRetry)"
     if source_make_checked download download V=s; then
         return 0
     fi
     [[ "${SOURCE_HASH_REPAIR_EXHAUSTED:-0}" != 1 ]] || return 1
     storage_check 'after verbose make download failure' || return 1
-    echo '[DOWNLOAD FAILED] Both download attempts failed; storage probe passed (cause not classified).' >&2
+    printf '[DOWNLOAD FAILED] %s\n' "$(hui Sb_DownloadFailed)" >&2
     return 1
 }
 
 run_source_compile() {
     local -a args=("$@")
-    echo "[BUILD] Starting build with args: ${args[*]}"
+    printf '[BUILD] %s\n' "$(hui Sb_BuildArgs "${args[*]}")"
     if source_make_checked compile "${args[@]}"; then
         return 0
     fi
     [[ "${SOURCE_HASH_REPAIR_EXHAUSTED:-0}" != 1 ]] || return 1
     storage_check 'after initial make failure' || return 1
     if [[ "${SRC_CORES:-}" == debug ]]; then
-        echo -e "\n${RED}[BUILD FAILED] Initial debug build failed; storage probe passed (cause not classified).${NC}\n" >&2
+        echo -e "\n${RED}[BUILD FAILED] $(hui Sb_BuildInitialDebugFailed)${NC}\n" >&2
         return 1
     fi
-    echo -e "\n${RED}[BUILD ERROR] Parallel build failed! Starting Attempt 2: -j1 V=s (Debug mode)...${NC}\n"
+    echo -e "\n${RED}[BUILD ERROR] $(hui Sb_BuildParallelFailed)${NC}\n"
     if source_make_checked compile -j1 V=s; then
         return 0
     fi
     [[ "${SOURCE_HASH_REPAIR_EXHAUSTED:-0}" != 1 ]] || return 1
     storage_check 'after debug make failure' || return 1
-    echo -e "\n${RED}[BUILD FAILED] Debug build failed; storage probe passed (cause not classified).${NC}\n" >&2
+    echo -e "\n${RED}[BUILD FAILED] $(hui Sb_BuildDebugFailed)${NC}\n" >&2
     return 1
 }
 # END SOURCE STORAGE HEALTH HELPERS
@@ -1227,11 +1240,11 @@ if [[ "$PREBUILT_MODE" != off ]]; then
     else
         prebuilt_status=$?
         if [[ "$prebuilt_status" == 2 || "$PREBUILT_MODE" == required || -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
-            echo '[PREBUILT ERROR] Preparation failed. See the component diagnostics above. A workdir with prior prebuilt state requires the same resolved inputs.' >&2
+            printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Failed)" >&2
             exit 1
         fi
         PREBUILT_RESULT=fallback
-        echo '[PREBUILT] Preparation failed; proceeding with internal tools.'
+        printf '[PREBUILT] %s\n' "$(hui Pb_Fallback)"
     fi
 fi
 CACHE_BEFORE_DOWNLOAD=$(source_cache_snapshot || true)
@@ -1240,7 +1253,7 @@ CACHE_AFTER_DOWNLOAD=$(source_cache_snapshot || true)
 if [[ -n "$CACHE_BEFORE_DOWNLOAD" && -n "$CACHE_AFTER_DOWNLOAD" ]]; then
     source_cache_report_delta "$CACHE_BEFORE_DOWNLOAD" "$CACHE_AFTER_DOWNLOAD" 'make download'
 else
-    echo '[CACHE DELTA INFO] make download: baseline counters unavailable; this phase does not compile code.'
+    printf '[CACHE DELTA INFO] %s\n' "$(hui Sb_CacheDownload)"
 fi
 
 SYS_CORES=$(nproc)
@@ -1249,7 +1262,7 @@ MAKE_ARGS=("-j$BUILD_JOBS")
 
 if [[ "$SRC_CORES" == "debug" ]]; then
     MAKE_ARGS=(-j1 V=s)
-    echo "[BUILD] Debug mode requested. Using: ${MAKE_ARGS[*]}"
+    printf '[BUILD] %s\n' "$(hui Sb_BuildDebug "${MAKE_ARGS[*]}")"
 elif [[ "$SRC_CORES" == "safe" ]]; then
     BUILD_JOBS=$((SYS_CORES > 1 ? SYS_CORES - 1 : 1))
     MAKE_ARGS=("-j$BUILD_JOBS")
@@ -1277,14 +1290,14 @@ source_cache_report_delta "$CACHE_BEFORE_COMPILE" "$CACHE_AFTER_COMPILE" 'make w
 if [[ -n "$CACHE_BEFORE_DOWNLOAD" ]]; then
     source_cache_report_delta "$CACHE_BEFORE_DOWNLOAD" "$CACHE_AFTER_COMPILE" 'download + compile total'
 else
-    echo '[CACHE DELTA INFO] download + compile total: pre-download baseline unavailable; compile delta starts after download.'
+    printf '[CACHE DELTA INFO] %s\n' "$(hui Sb_CacheTotal)"
 fi
 # Show measurements from the same environment as compiler invocations; running
 # `ccache -s` in a separate container shell without CCACHE_DIR/CCACHE_MAXSIZE
 # otherwise reports unrelated defaults (notably the default 5 GiB limit).
-echo '[CACHE] Compiler cache statistics (persistent /ccache):'
+echo "[CACHE] $(hui Sb_CcacheStatistics)"
 if ! ccache -s; then
-    echo '[CACHE WARN] Unable to read CCache statistics; verify the container tool installation.' >&2
+    echo "[CACHE WARN] $(hui Sb_CcacheUnreadable)" >&2
 fi
 (( COMPILE_STATUS == 0 )) || exit "$COMPILE_STATUS"
 if [[ "$PREBUILT_RESULT" == prepared ]]; then
@@ -1314,27 +1327,27 @@ source_export_artifacts() (
     local entries=0 payload=0 staged_entries=0 file_count=0
 
     [[ -d "$source_dir" && ! -L "$source_dir" && -f .config && ! -L .config ]] || {
-        echo "[EXPORT ERROR] Missing or unsafe target BIN_DIR / .config: $source_dir" >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportMissing "$source_dir")" >&2
         return 1
     }
     # Stamp is a single component, never a path supplied by a profile.
     [[ "$stamp" =~ ^[[:alnum:]_.-]+$ && "$stamp" != '.' && "$stamp" != '..' ]] || {
-        echo '[EXPORT ERROR] Unsafe output timestamp.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportTimestamp)" >&2
         return 1
     }
     [[ -d "$output_root" && ! -L "$output_root" ]] || {
-        echo "[EXPORT ERROR] Missing or unsafe output directory: $output_root" >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportOutput "$output_root")" >&2
         return 1
     }
     target="$output_root/$stamp"
     [[ ! -e "$target" && ! -L "$target" ]] || {
-        echo "[EXPORT ERROR] Refusing to overwrite existing output: $target" >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportExists "$target")" >&2
         return 1
     }
     src_root=$(realpath -e -- "$source_dir") || return 1
     out_root=$(realpath -e -- "$output_root") || return 1
     [[ "$out_root" != "$src_root" && "$out_root" != "$src_root"/* ]] || {
-        echo '[EXPORT ERROR] Output root cannot be inside the source BIN_DIR.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportNested)" >&2
         return 1
     }
     stage=$(mktemp -d "$output_root/.routerfw-export.${stamp}.XXXXXXXX") || return 1
@@ -1348,14 +1361,14 @@ source_export_artifacts() (
     # other names, regardless of their content or file extensions.
     if ! find "$source_dir" -mindepth 1 \
         -path "$source_dir/packages" -prune -o -print0 | LC_ALL=C sort -z > "$source_list"; then
-        echo '[EXPORT ERROR] Could not enumerate BIN_DIR.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportScan)" >&2
         return 1
     fi
     # Root names are reserved for routerFW metadata, but never silently replace
     # an upstream artifact. Preserve the upstream checksum under a unique name.
     if [[ -e "$source_dir/build.config" || -L "$source_dir/build.config" ||
           -e "$source_dir/.routerfw-upstream.sha256sums" || -L "$source_dir/.routerfw-upstream.sha256sums" ]]; then
-        echo '[EXPORT ERROR] BIN_DIR contains a reserved routerFW metadata filename.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportReserved)" >&2
         return 1
     fi
     # Check types and portable symlinks BEFORE copying to output. Never follow
@@ -1366,13 +1379,13 @@ source_export_artifacts() (
         entries=$((entries + 1))
         if [[ -L "$src" ]]; then
             link_src=$(readlink -- "$src") || return 1
-            [[ "$link_src" != /* ]] || { echo "[EXPORT ERROR] Absolute symlink: $rel" >&2; return 1; }
-            resolved=$(realpath -e -- "$src") || { echo "[EXPORT ERROR] Dangling symlink: $rel" >&2; return 1; }
-            [[ "$resolved" == "$src_root"/* ]] || { echo "[EXPORT ERROR] Symlink escapes BIN_DIR: $rel" >&2; return 1; }
+            [[ "$link_src" != /* ]] || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportAbsolute "$rel")" >&2; return 1; }
+            resolved=$(realpath -e -- "$src") || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportDangling "$rel")" >&2; return 1; }
+            [[ "$resolved" == "$src_root"/* ]] || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportEscape "$rel")" >&2; return 1; }
             # Upstream sha256sums is preserved under another name; symlinks
             # pointing to its former path would silently change their meaning.
             [[ "$resolved" != "$src_root/sha256sums" ]] || {
-                echo "[EXPORT ERROR] Symlink to renamed upstream checksum: $rel" >&2
+                printf '[EXPORT ERROR] %s\n' "$(hui SbExportChecksumLink "$rel")" >&2
                 return 1
             }
         elif [[ -f "$src" ]]; then
@@ -1386,19 +1399,19 @@ source_export_artifacts() (
         elif [[ -d "$src" ]]; then
             :
         else
-            echo "[EXPORT ERROR] Unsupported entry type: $rel" >&2
+            printf '[EXPORT ERROR] %s\n' "$(hui SbExportEntry "$rel")" >&2
             return 1
         fi
     done < "$source_list"
     (( entries > 0 && file_count > 0 && payload > 0 )) || {
-        echo '[EXPORT ERROR] No non-metadata firmware payload in selected BIN_DIR.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportNoFirmware)" >&2
         return 1
     }
 
     # rsync copies all selected paths without ever reading/copying packages/.
     # Exclude only the root-level name; nested firmware directories are retained.
     if ! rsync -a --exclude='/packages' -- "$source_dir/" "$stage/"; then
-        echo '[EXPORT ERROR] Snapshot copy failed.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportCopy)" >&2
         return 1
     fi
     # The source BIN_DIR may be read-only; leave it untouched, but make the
@@ -1410,31 +1423,31 @@ source_export_artifacts() (
         rel=${src#"$source_dir"/}
         dst="$stage/$rel"
         if [[ -L "$src" ]]; then
-            [[ -L "$dst" ]] || { echo "[EXPORT ERROR] Symlink missing after copy: $rel" >&2; return 1; }
+            [[ -L "$dst" ]] || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportLinkMissing "$rel")" >&2; return 1; }
             link_src=$(readlink -- "$src") || return 1
             link_dst=$(readlink -- "$dst") || return 1
-            [[ "$link_src" == "$link_dst" ]] || { echo "[EXPORT ERROR] Symlink differs: $rel" >&2; return 1; }
+            [[ "$link_src" == "$link_dst" ]] || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportLinkDiff "$rel")" >&2; return 1; }
             resolved=$(realpath -e -- "$dst") || return 1
-            [[ "$resolved" == "$stage_root"/* ]] || { echo "[EXPORT ERROR] Published symlink escapes snapshot: $rel" >&2; return 1; }
+            [[ "$resolved" == "$stage_root"/* ]] || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportStageLink "$rel")" >&2; return 1; }
         elif [[ -f "$src" ]]; then
             [[ -f "$dst" && ! -L "$dst" ]] && cmp -s -- "$src" "$dst" || {
-                echo "[EXPORT ERROR] File missing or differs after copy: $rel" >&2
+                printf '[EXPORT ERROR] %s\n' "$(hui SbExportFileDiff "$rel")" >&2
                 return 1
             }
         else
-            [[ -d "$dst" && ! -L "$dst" ]] || { echo "[EXPORT ERROR] Directory missing: $rel" >&2; return 1; }
+            [[ -d "$dst" && ! -L "$dst" ]] || { printf '[EXPORT ERROR] %s\n' "$(hui SbExportDirMissing "$rel")" >&2; return 1; }
         fi
     done < "$source_list"
     # Count output entries before adding our own metadata; no silent extras.
     staged_entries=$(find "$stage" -mindepth 1 -printf '.' | wc -c) || return 1
     (( staged_entries == entries )) || {
-        echo "[EXPORT ERROR] Snapshot entry count differs ($entries != $staged_entries)." >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportCount "$entries" "$staged_entries")" >&2
         return 1
     }
 
     if [[ -e "$stage/sha256sums" || -L "$stage/sha256sums" ]]; then
         [[ -f "$stage/sha256sums" && ! -L "$stage/sha256sums" ]] || {
-            echo '[EXPORT ERROR] Unexpected upstream sha256sums type.' >&2; return 1
+            printf '[EXPORT ERROR] %s\n' "$(hui SbExportShaType)" >&2; return 1
         }
         mv -- "$stage/sha256sums" "$stage/.routerfw-upstream.sha256sums" || return 1
     fi
@@ -1442,7 +1455,7 @@ source_export_artifacts() (
     # Hash every published regular file (firmware and metadata), including
     # the preserved upstream checksum and build.config.
     if ! (cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z) > "$checksum_list"; then
-        echo '[EXPORT ERROR] Published file enumeration failed.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportFiles)" >&2
         return 1
     fi
     (
@@ -1454,16 +1467,16 @@ source_export_artifacts() (
         done < "$checksum_list"
         sha256sum --check --status sha256sums || exit 1
     ) || {
-        echo '[EXPORT ERROR] Snapshot checksum verification failed.' >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportVerify)" >&2
         return 1
     }
     [[ ! -e "$target" && ! -L "$target" ]] || {
-        echo "[EXPORT ERROR] Target appeared during export: $target" >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportAppeared "$target")" >&2
         return 1
     }
     mv -- "$stage" "$target" || return 1
     stage=''
-    echo "[EXPORT] Published $file_count regular source files (all nested paths included), with verified bytes and SHA256; source BIN_DIR unchanged."
+    printf '[EXPORT] %s\n' "$(hui SbExportPublished "$file_count")"
 )
 # END SOURCE ARTIFACT EXPORT HELPERS
 
@@ -1471,7 +1484,7 @@ TARGET_DIR="/output/$TIMESTAMP"
 # The target and subtarget are single path components, never arbitrary paths.
 for component in "$SRC_TARGET" "$SRC_SUBTARGET"; do
     [[ "$component" =~ ^[[:alnum:]_.-]+$ && "$component" != '.' && "$component" != '..' ]] || {
-        echo "[EXPORT ERROR] Unsafe target/subtarget component: $component" >&2
+        printf '[EXPORT ERROR] %s\n' "$(hui SbExportBadComponent "$component")" >&2
         exit 1
     }
 done
@@ -1489,20 +1502,20 @@ if [ -f "$META_FILE" ]; then
     kernel_vm=$(echo "$meta_line" | sed -n 's/.*"linux_kernel":[^}]*"vermagic":"\([^"]*\)".*/\1/p')
     if [ -n "$kernel_ver" ] || [ -n "$kernel_vm" ]; then
         echo ""
-        printf '%b kernel %s  vermagic %s\n' "${CYAN}[LINUX KERNEL]${NC}" "${kernel_ver:-?}" "${kernel_vm:-?}"
+        printf '%b %s %s  vermagic %s\n' "${CYAN}[LINUX KERNEL]${NC}" "$(hui Ib_KernelName)" "${kernel_ver:-?}" "${kernel_vm:-?}"
     fi
 fi
 
 # Список: папка (метка времени подсвечена) + имена файлов с размерами в МБ
 echo ""
 base_win="sourcebuilder\\${PROFILE_ID}"
-printf '%b  firmware_output\\%s\\%b\\\n' "${CYAN}[FIRMWARE FOLDER]${NC}" "${base_win}" "${CYAN}${TIMESTAMP}${NC}"
-printf '%b\n' "${CYAN}[FILES]${NC}"
+printf '%b  firmware_output\\%s\\%b\\\n' "${CYAN}[$(hui Ib_FolderName)]${NC}" "${base_win}" "${CYAN}${TIMESTAMP}${NC}"
+printf '%b\n' "${CYAN}[$(hui Ib_FilesName)]${NC}"
 for f in "$TARGET_DIR"/*; do
     [ -e "$f" ] || continue
     name=$(basename "$f")
     if [ -d "$f" ]; then
-        printf '%s/  %b\n' "$name" "${CYAN}[directory, files preserved]${NC}"
+        printf '%s/  %b\n' "$name" "${CYAN}[$(hui SbExportDirKept)]${NC}"
         continue
     fi
     bytes=$(stat -c%s "$f" 2>/dev/null); bytes=${bytes:-0}
@@ -1519,6 +1532,6 @@ ELAPSED=$(printf '%d.%03d' "$((ELAPSED_MS / 1000))" "$((ELAPSED_MS % 1000))")
 printf '[TIME] %s ms | SB build total\n' "$ELAPSED_MS"
 source_print_slowest_phases
 SOURCE_PROFILE_SUMMARY_DONE=1
-echo -e "\n=== Build $PROFILE_NAME completed in ${ELAPSED}s. ===\n"
+echo -e "\n=== $(hui Sb_Completed "$PROFILE_NAME" "${ELAPSED}") ===\n"
 EOF
-# checksum:MD5=5636391b58652d5c6d2077e354c2224b
+# checksum:MD5=4accf2fddee24e98d44bc677ee823496

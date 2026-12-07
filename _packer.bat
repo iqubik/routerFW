@@ -7,22 +7,38 @@ chcp 65001 >nul
 :: Проверка аргумента для запуска рабочего потока (WORKER)
 if "%~1"==":WORKER" goto :WORKER
 
-if not defined ROUTERFW_TEST_MODE CALL _Builder.bat check-all
-echo =========================================
-if defined ROUTERFW_TEST_MODE (
-    echo [INFO] Ready to start packing v%PACKER_VER% TEST MODE
-) else (
-    echo [INFO] Ready to start packing v%PACKER_VER% Press any key...
-    pause
+set "PACK_MENU_WINDOW="
+if /i "%~1"=="--menu-window" set "PACK_MENU_WINDOW=1"
+set "PACK_RC=1"
+
+set "RF_LANG=!SYS_LANG!"
+if not defined RF_LANG set "RF_LANG=!ROUTERFW_LANG!"
+set "RF_CATALOG=system\lang\release.en.env"
+set "RF_ARG_LANG=EN"
+for %%L in (ru fa zh) do if /i "!RF_LANG!"=="%%L" (
+    set "RF_CATALOG=system\lang\release.%%L.env"
+    set "RF_ARG_LANG=%%L"
 )
+if not exist "!RF_CATALOG!" (
+    echo [i18n] !RF_CATALOG! 1>&2
+    goto PACK_FINISH
+)
+for /f "usebackq eol=# tokens=1,* delims==" %%K in ("!RF_CATALOG!") do set "%%K=%%L"
+if not defined ROUTERFW_TEST_MODE CALL _Builder.bat --lang=!RF_ARG_LANG! check-all
+echo =========================================
+if defined ROUTERFW_TEST_MODE goto PACK_CONFIRMED
+set "PACK_PROMPT=!Packer_Start!"
+powershell -NoProfile -Command "Write-Host -NoNewline ([string]$env:PACK_PROMPT + ' '); $r=[Console]::ReadLine(); if ($null -eq $r) { exit 2 }; $r=$r.Trim(); if ($r -eq '' -or $r -match '^(?i)y$') { exit 0 }; exit 1"
+if errorlevel 1 (
+    echo [PACKER] !Packer_Cancelled!
+    set "PACK_RC=0"
+    goto PACK_FINISH
+)
+cls
 
-:: =========================================================
-::  Упаковщик общих ресурсов (Multi-Threaded Fixed), v%PACKER_VER%
-:: =========================================================
-
-if not defined ROUTERFW_TEST_MODE cls
+:PACK_CONFIRMED
 echo ========================================
-echo  OpenWrt Universal Packer (v%PACKER_VER%)
+echo  !Packer_Title! (v%PACKER_VER% Windows)
 echo ========================================
 echo.
 
@@ -44,6 +60,7 @@ call :ADD_FILE "system/dockerfile.legacy"
 call :ADD_FILE "system/src.dockerfile"
 call :ADD_FILE "system/src.dockerfile.legacy"
 call :ADD_FILE "system/create_profile.ps1"
+call :ADD_FILE "system/cleanup_output.ps1"
 call :ADD_FILE "system/import_ipk.ps1"
 call :ADD_FILE "system/apk_scanner.ps1"
 call :ADD_FILE "system/version.env"
@@ -51,9 +68,20 @@ call :ADD_FILE "system/lang/ru.env"
 call :ADD_FILE "system/lang/en.env"
 call :ADD_FILE "system/lang/fa.env"
 call :ADD_FILE "system/lang/zh.env"
+call :ADD_FILE "system/lang/helper.en.env"
+call :ADD_FILE "system/lang/helper.ru.env"
 call :ADD_FILE "system/lang/helper.fa.env"
 call :ADD_FILE "system/lang/helper.zh.env"
+call :ADD_FILE "system/lang/build.en.env"
+call :ADD_FILE "system/lang/build.ru.env"
+call :ADD_FILE "system/lang/build.fa.env"
+call :ADD_FILE "system/lang/build.zh.env"
+call :ADD_FILE "system/lang/release.en.env"
+call :ADD_FILE "system/lang/release.ru.env"
+call :ADD_FILE "system/lang/release.fa.env"
+call :ADD_FILE "system/lang/release.zh.env"
 call :ADD_FILE "system/lang/helper.ps1"
+call :ADD_FILE "system/lang/helper.sh"
 call :ADD_FILE "scripts/show_pkgs.sh"
 call :ADD_FILE "_Builder.bat"
 :: --- Документация ---
@@ -142,7 +170,7 @@ md "%FULL_TEMP_DIR%"
 if not exist "%FULL_TEMP_DIR%" goto PACK_TEMP_ERROR
 
 :: === 2. Генерируем ШАПКУ _unpacker.bat ===
-echo [PACKER] Создание структуры распаковщика...
+echo [PACKER] !Packer_Structure!
 
 (
     echo @echo off
@@ -153,12 +181,13 @@ echo [PACKER] Создание структуры распаковщика...
     echo ::  Unpacker ^(Smart Edition v%PACKER_VER%^)
     echo :: =========================================================
     echo.
-    echo echo [UNPACKER] Resource check...
+    echo call :RFUI_LOAD
+    echo echo %%Unpack_Check%%
     echo.
     echo :: Проверка флага первоначальной настройки
     echo set "SKIP_DEFAULTS=0"
     echo if exist "profiles\personal.flag" ^(
-    echo     echo [INFO] Personal installation detected. Preserving protected files; repairing core files only when ROUTERFW_REPAIR=1.
+    echo     echo %%Unpack_Personal%%
     echo     set "SKIP_DEFAULTS=1"
     echo ^)
     echo.
@@ -166,7 +195,7 @@ echo [PACKER] Создание структуры распаковщика...
 
 :: === 3. МНОГОПОТОЧНАЯ ГЕНЕРАЦИЯ BASE64 ===
 echo.
-echo [PACKER] Запуск потоков кодирования (%IDX% файлов)...
+echo [PACKER] !Packer_Workers! %IDX%
 
 set "ACTIVE_TASKS=0"
 for /L %%i in (1,1,%IDX%) do (
@@ -174,14 +203,14 @@ for /L %%i in (1,1,%IDX%) do (
     if errorlevel 1 goto PACK_ERROR
 )
 
-echo [PACKER] Ожидание завершения потоков...
+echo [PACKER] !Packer_Wait!
 set "WAIT_SECONDS=0"
 set "WAIT_LIMIT=600"
 
 :WAIT_LOOP
 if exist "%FULL_TEMP_DIR%\*.failed" goto PACK_WORKER_FAILED
 for /f %%C in ('dir /b /a-d "%FULL_TEMP_DIR%\*.ready" 2^>nul ^| find /c /v ""') do set "DONE_COUNT=%%C"
-<nul set /p "=Progress: !DONE_COUNT! / !IDX!   " >con
+<nul set /p "=!Packer_Progress! !DONE_COUNT! / !IDX!   " >con
 <nul set /p "=                          " >con
 if !DONE_COUNT! LSS !IDX! (
     powershell -NoProfile -Command "Start-Sleep -Seconds 1" >nul 2>&1
@@ -190,7 +219,7 @@ if !DONE_COUNT! LSS !IDX! (
     goto :WAIT_LOOP
 )
 echo.
-echo [PACKER] Все потоки завершены. Финализация сборки...
+echo [PACKER] !Packer_WorkersDone!
 
 :: === 4. Сборка финального файла ===
 :: 4.1 Добавляем вызовы функций
@@ -225,17 +254,25 @@ for /L %%i in (1,1,%IDX%) do (
     echo if not exist "profiles" md "profiles" 2^>nul
     echo if not exist "profiles\personal.flag" ^(
     echo ^<nul set /p "=Initial setup done." ^> "profiles\personal.flag"
-    echo     echo [INFO] Created flag profiles\personal.flag
+    echo     echo %%Unpack_Flag%% profiles\personal.flag
     echo ^)
     echo.
-    echo echo [UNPACKER] Complete.
+    echo echo %%Unpack_Done%%
     echo echo ===================================
-    echo echo Now you will Run _Builder.bat
+    echo echo %%Unpack_Run%% _Builder.bat
     echo echo ===================================
     echo exit /b 0
     echo.
+    echo :RFUI_LOAD
+    echo set "RF_LANG=%%SYS_LANG%%"
+    echo if not defined RF_LANG set "RF_LANG=%%ROUTERFW_LANG%%"
+    echo set "RF_SELECTED=en"
+    echo for %%%%L in ^(ru fa zh^) do if /i "%%RF_LANG%%"=="%%%%L" set "RF_SELECTED=%%%%L"
+    echo for /f "tokens=3,*" %%%%K in ^('findstr /b /c:"::RFUI %%RF_SELECTED%% " "%%~f0"'^) do set "%%%%K=%%%%L"
+    echo exit /b
+    echo.
     echo :DECODE_FILE
-    echo     powershell -NoProfile -ExecutionPolicy Bypass -Command "function Md5($p){ $m=[Security.Cryptography.MD5]::Create(); $s=[IO.File]::OpenRead($p); try { $bytes=$m.ComputeHash($s) } finally { $s.Dispose(); $m.Dispose() }; $sb=New-Object Text.StringBuilder; foreach($b in $bytes){ [void]$sb.Append($b.ToString('x2')) }; $sb.ToString() }; $ext='%%~1'; $hash='%%~2'.Trim().ToLowerInvariant(); $self='%%~f0'; if(Test-Path -LiteralPath $ext){ if($hash -and $hash -ne 'unknown'){ $existing=Md5 $ext; if($existing -eq $hash){ exit 0 }; if($env:ROUTERFW_REPAIR -ne '1'){ Write-Host ('[WARN] Modified file preserved: ' + $ext); exit 0 }; Write-Host ('[WARN] Existing checksum mismatch, repairing: ' + $ext); Copy-Item -LiteralPath $ext -Destination ($ext + '.routerfw.bak') -Force -ErrorAction Stop } else { exit 0 } }; Write-Host ('[UNPACK] Recover: ' + $ext + ' - md5( ' + $hash + ' )'); $content=Get-Content -LiteralPath $self; $start=$false; $b64=''; foreach($line in $content){ if($line -eq (':: BEGIN_B64_ ' + $ext)){ $start=$true; continue }; if($line -eq (':: END_B64_ ' + $ext)){ $start=$false; break }; if($start){ $b64 += $line.Trim() } }; if(-not $b64){ Write-Error ('Missing payload: ' + $ext); exit 1 }; $tmp=[IO.Path]::GetTempFileName(); try { [IO.File]::WriteAllBytes($tmp,[Convert]::FromBase64String($b64)); if($hash -and $hash -ne 'unknown'){ $actual=Md5 $tmp; if($actual -ne $hash){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-Error ('Checksum mismatch: ' + $ext + ' expected ' + $hash + ' actual ' + $actual); exit 1 } }; $dir=Split-Path -Parent $ext; if($dir){ [void](New-Item -ItemType Directory -Force -Path $dir) }; Move-Item -LiteralPath $tmp -Destination $ext -Force; exit 0 } catch { if(Test-Path -LiteralPath $tmp){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; Write-Error $_.Exception.Message; exit 1 }"
+    echo     powershell -NoProfile -ExecutionPolicy Bypass -Command "function Md5($p){ $m=[Security.Cryptography.MD5]::Create(); $s=[IO.File]::OpenRead($p); try { $bytes=$m.ComputeHash($s) } finally { $s.Dispose(); $m.Dispose() }; $sb=New-Object Text.StringBuilder; foreach($b in $bytes){ [void]$sb.Append($b.ToString('x2')) }; $sb.ToString() }; $ext='%%~1'; $hash='%%~2'.Trim().ToLowerInvariant(); $self='%%~f0'; if(Test-Path -LiteralPath $ext){ if($hash -and $hash -ne 'unknown'){ $existing=Md5 $ext; if($existing -eq $hash){ exit 0 }; if($env:ROUTERFW_REPAIR -ne '1'){ Write-Host ($env:Unpack_Preserved + ' ' + $ext); exit 0 }; Write-Host ($env:Unpack_Repair + ' ' + $ext); Copy-Item -LiteralPath $ext -Destination ($ext + '.routerfw.bak') -Force -ErrorAction Stop } else { exit 0 } }; Write-Host ($env:Unpack_Recover + ' ' + $ext + ' - md5( ' + $hash + ' )'); $content=Get-Content -LiteralPath $self; $start=$false; $b64=''; foreach($line in $content){ if($line -eq (':: BEGIN_B64_ ' + $ext)){ $start=$true; continue }; if($line -eq (':: END_B64_ ' + $ext)){ $start=$false; break }; if($start){ $b64 += $line.Trim() } }; if(-not $b64){ Write-Error ($env:Unpack_MissingPayload + ' ' + $ext); exit 1 }; $tmp=[IO.Path]::GetTempFileName(); try { [IO.File]::WriteAllBytes($tmp,[Convert]::FromBase64String($b64)); if($hash -and $hash -ne 'unknown'){ $actual=Md5 $tmp; if($actual -ne $hash){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-Error ($env:Unpack_ChecksumMismatch + ' ' + $ext + ' ' + $env:Unpack_Expected + ' ' + $hash + ' ' + $env:Unpack_Actual + ' ' + $actual); exit 1 } }; $dir=Split-Path -Parent $ext; if($dir){ [void](New-Item -ItemType Directory -Force -Path $dir) }; Move-Item -LiteralPath $tmp -Destination $ext -Force; exit 0 } catch { if(Test-Path -LiteralPath $tmp){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; Write-Error $_.Exception.Message; exit 1 }"
     echo     if errorlevel 1 exit /b 1
     echo exit /b
     echo.
@@ -244,6 +281,12 @@ for /L %%i in (1,1,%IDX%) do (
     echo :: =========================================================
 ) >> "%NEW_UNPACKER_FILE%"
 
+for %%G in (en ru fa zh) do (
+    for /f "usebackq eol=# tokens=1,* delims==" %%K in ("system\lang\release.%%G.env") do (
+        >> "%NEW_UNPACKER_FILE%" echo ::RFUI %%G %%K %%L
+    )
+)
+
 :: 4.3 Прикрепляем данные
 for /L %%i in (1,1,%IDX%) do (
     if exist "%FULL_TEMP_DIR%\%%i.chunk" (
@@ -251,7 +294,7 @@ for /L %%i in (1,1,%IDX%) do (
     )
 )
 
-echo [PACKER] Замена итогового _unpacker.bat...
+echo [PACKER] !Packer_Replace!
 powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Move-Item -LiteralPath '%NEW_UNPACKER_FILE%' -Destination '_unpacker.bat' -Force -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }"
 if errorlevel 1 goto PACK_MOVE_ERROR
 if exist "%NEW_UNPACKER_FILE%" goto PACK_MOVE_LEFTOVER
@@ -260,62 +303,78 @@ if exist "%NEW_UNPACKER_FILE%" goto PACK_MOVE_LEFTOVER
 rd /s /q "%FULL_TEMP_DIR%"
 
 echo.
-echo [PACKER] Создание резервной копии в ZIP...
 for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "Get-Date -Format 'dd.MM.yyyy_HH-mm'"`) do set "ZIP_DATE=%%D"
 set "ZIP_NAME=routerFW_WinDockerBuilder_v!ZIP_DATE!.zip"
-powershell -NoProfile -Command "Compress-Archive -Path '_unpacker.bat' -DestinationPath '!ZIP_NAME!' -Force"
+echo [PACKER] !Packer_Archive! !ZIP_NAME!
+powershell -NoProfile -Command "Compress-Archive -Path '_unpacker.bat' -DestinationPath '!ZIP_NAME!' -Force -ErrorAction Stop"
+if errorlevel 1 (
+    echo [ERROR] !Packer_ArchiveFailed! 1>&2
+    goto PACK_FINISH
+)
 
 echo.
 echo ========================================
-echo  Файл обновлен: _unpacker.bat
-echo  Архив создан:  !ZIP_NAME!
-echo  ГОТОВО (v%PACKER_VER%)
+echo  !Packer_Updated! _unpacker.bat
+echo  !Packer_Archived!  !ZIP_NAME!
+echo  !Packer_Done! (v%PACKER_VER%)
 echo ========================================
 echo.
-exit /b
+set "PACK_RC=0"
+goto PACK_FINISH
 
 :: =========================================================
 ::  ФУНКЦИИ И РАБОЧИЕ ПОТОКИ
 :: =========================================================
 
 :PACK_STALE_NEW
-echo [ERROR] Не удалось удалить старый файл %NEW_UNPACKER_FILE%.
+echo [ERROR] !Packer_Stale! %NEW_UNPACKER_FILE%
 goto PACK_ERROR
 
 :PACK_TEMP_ERROR
-echo [ERROR] Не удалось создать временную папку %FULL_TEMP_DIR%.
+echo [ERROR] !Packer_TempFailed! %FULL_TEMP_DIR%
 goto PACK_ERROR
 
 :PACK_WORKER_START_ERROR
-echo [ERROR] Не удалось запустить worker для "%PACK_ERROR_FILE%".
+echo [ERROR] !Packer_WorkerStartFailed! "%PACK_ERROR_FILE%"
 goto PACK_ERROR
 
 :PACK_WORKER_FAILED
 echo.
-echo [ERROR] Один или несколько worker-процессов завершились с ошибкой.
+echo [ERROR] !Packer_WorkerFailed!
 goto PACK_ERROR
 
 :PACK_WORKER_TIMEOUT
 echo.
-echo [ERROR] Таймаут ожидания worker-процессов.
+echo [ERROR] !Packer_WorkerTimeout!
 goto PACK_ERROR
 
 :PACK_MOVE_ERROR
 echo.
-echo [ERROR] Не удалось заменить _unpacker.bat.
-echo [ERROR] Возможно, файл открыт, запущен, заблокирован антивирусом или защищён от записи.
+echo [ERROR] !Packer_ReplaceFailed!
+echo [ERROR] !Packer_ReplaceHint!
 goto PACK_ERROR
 
 :PACK_MOVE_LEFTOVER
-echo [ERROR] Временный файл %NEW_UNPACKER_FILE% не был перемещён.
+echo [ERROR] !Packer_Leftover! %NEW_UNPACKER_FILE%
 goto PACK_ERROR
 
 :PACK_ERROR
 echo.
-echo [ERROR] Упаковка прервана.
+echo [ERROR] !Packer_Aborted!
 if exist "%FULL_TEMP_DIR%" rd /s /q "%FULL_TEMP_DIR%" >nul 2>&1
 if exist "%NEW_UNPACKER_FILE%" del /f /q "%NEW_UNPACKER_FILE%" >nul 2>&1
-exit /b 1
+
+:PACK_FINISH
+rem Only the child window launched from Builder waits for a key.
+if not defined PACK_MENU_WINDOW exit /b !PACK_RC!
+if defined ROUTERFW_TEST_MODE exit /b !PACK_RC!
+if defined Packer_CloseWindow (
+    echo !Packer_CloseWindow!
+    pause >nul
+) else (
+    pause
+)
+exit /b !PACK_RC!
 
 :ADD_FILE
 set /a IDX+=1
@@ -326,7 +385,7 @@ exit /b
 set "CURRENT_ID=%~1"
 set "CURRENT_FILE=!FILE_%CURRENT_ID%!"
 if not exist "%CURRENT_FILE%" (
-    echo [ERROR] Обязательный файл "%CURRENT_FILE%" не найден.
+    echo [ERROR] !Packer_MissingInput! "%CURRENT_FILE%"
     > "%FULL_TEMP_DIR%\%CURRENT_ID%.failed" echo Required packer input not found: %CURRENT_FILE%
     > "%FULL_TEMP_DIR%\%CURRENT_ID%.ready" echo done
     exit /b 1
@@ -377,4 +436,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=403bdadaba23bf20871fae2f15aafe76
+:: checksum:MD5=5a90cba3b922fd6d39478dd456302d65

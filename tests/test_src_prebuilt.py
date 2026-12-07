@@ -17,6 +17,8 @@ class SourcePrebuiltTests(unittest.TestCase):
         helper = (ROOT / "system/src_prebuilt.sh").read_text(encoding="utf-8")
         fixture = r"""
 set -eu
+source system/lang/helper.sh
+hui_init EN build
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -29,7 +31,7 @@ python3() {
         previous = os.environ.get("ROUTERFW_TEST_PYTHON3")
         os.environ["ROUTERFW_TEST_PYTHON3"] = sys.executable
         try:
-            result = run_bash_fixture(helper + fixture + script, capture_output=True, text=True, timeout=timeout)
+            result = run_bash_fixture(helper + fixture + script, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
         finally:
             if previous is None:
                 os.environ.pop("ROUTERFW_TEST_PYTHON3", None)

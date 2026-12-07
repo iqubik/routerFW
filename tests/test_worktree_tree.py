@@ -1,6 +1,7 @@
 """Diff-bundle tree inventory regressions (Windows PowerShell runtime where available)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 import temp_support
+from prompt_support import run_prompt
 SCRIPT = REPO / "scripts" / "write_worktree_tree.ps1"
 BATCH = REPO / "capture_worktree_diff.bat"
 SHELL = None
@@ -29,8 +31,17 @@ class DiffTreeWiringTests(unittest.TestCase):
         self.assertIn('WORKTREE_TREE.md: full path-only tree', batch)
         self.assertIn('except root .git', batch)
         self.assertLess(batch.index('write_worktree_tree.ps1'), batch.index('Compress-Archive'))
-        self.assertIn('Write-Host (\'Архив для отправки:', batch)
-        self.assertIn('Перезаписать предыдущий diff.zip? [Y/n]:', batch)
+        self.assertIn("$env:L_CAPTURE_SHARE", batch)
+        self.assertIn('set /p "OVERWRITE_REPLY=!L_CAPTURE_OVERWRITE!: "', batch)
+        self.assertIn('set "OVERWRITE_REPLY=Y"', batch)
+        self.assertLess(batch.index("$archive.GetEntry('WORKTREE_TREE.md')"), batch.index("move /y"))
+        for locale in ("en", "ru", "fa", "zh"):
+            value = next(line for line in (REPO / f"system/lang/{locale}.env").read_text(
+                encoding="utf-8").splitlines() if line.startswith("L_CAPTURE_OVERWRITE="))
+            self.assertIn("Enter", value)
+            self.assertIn("N", value)
+            self.assertIn("diff.zip", value)
+            self.assertIn("Y", value)
 
     def test_inventory_never_reads_file_payloads_or_follows_links(self):
         ps = SCRIPT.read_text(encoding="utf-8-sig")
@@ -41,6 +52,33 @@ class DiffTreeWiringTests(unittest.TestCase):
         self.assertNotIn('Get-Content', ps)
         self.assertNotIn('ReadAllBytes', ps)
         self.assertIn('exit 1', ps)
+
+
+@unittest.skipUnless(sys.platform == "win32", "requires native cmd.exe")
+class DiffOverwritePromptTests(unittest.TestCase):
+    def test_localized_prompt_accepts_enter_and_y_and_respects_n(self):
+        batch = BATCH.read_text(encoding="utf-8-sig")
+        prompt = ":confirm_overwrite\n" + batch.split("\n:confirm_overwrite\n", 1)[1]
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "fixture.bat"
+            content = "@echo off\nchcp 65001 >nul\ngoto :confirm_overwrite\n" + prompt
+            script.write_bytes(content.replace("\n", "\r\n").encode())
+            for locale in ("en", "ru", "fa", "zh"):
+                catalog = (REPO / f"system/lang/{locale}.env").read_text(
+                    encoding="utf-8").splitlines()
+                values = dict(line.split("=", 1) for line in catalog if line.startswith("L_CAPTURE_"))
+                message = values["L_CAPTURE_OVERWRITE"].encode()
+                for answers, expected in (((b"",), 0), ((b"Y",), 0), ((b"N",), 1),
+                                          ((b"MAYBE", b"N"), 1)):
+                    with self.subTest(locale=locale, answers=answers):
+                        result = run_prompt(
+                            ["cmd.exe", "/d", "/c", script.name], cwd=directory,
+                            env=os.environ | values,
+                            exchanges=[(message + b": ", answer + b"\r\n") for answer in answers],
+                            timeout=15,
+                        )
+                        self.assertEqual(result.returncode, expected, result.stdout)
+                        self.assertEqual(result.stdout.count(message), len(answers))
 
 
 @unittest.skipUnless(SHELL, "Windows PowerShell is unavailable (the integration test runs on Windows CI)")

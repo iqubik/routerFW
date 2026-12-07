@@ -55,6 +55,15 @@ class HelperDialogues(unittest.TestCase):
                     self.assertIn(expected, out)
                 self.assertEqual(old.read_bytes(), payload)
                 self.assertFalse(new.exists())
+                rc, out = run("apk_scanner", b"unexpected\n")
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(old.read_bytes(), payload)
+                new.write_bytes(b"already present")
+                rc, out = run("apk_scanner", b"\n")
+                self.assertEqual(rc, 1, out)
+                self.assertEqual(old.read_bytes(), payload)
+                self.assertEqual(new.read_bytes(), b"already present")
+                new.unlink()
                 rc, out = run("apk_scanner", b"\n")
                 self.assertEqual(rc, 0, out)
                 self.assertFalse(old.exists())
@@ -73,6 +82,20 @@ class HelperDialogues(unittest.TestCase):
                 self.assertIn(compatibility, out)
                 self.assertNotIn(replace_all, out)
                 self.assertEqual(previous.read_text(encoding="utf-8"), "existing package")
+                rc, out = run("import_ipk", b"Y\nA\n")
+                self.assertEqual(rc, 0, out)
+                self.assertIn(replace_all, out)
+                self.assertFalse(previous.exists(), out)
+                self.assertEqual((previous.parent / "data.apk").read_bytes(), payload)
+                # An absent architecture must not be reported as a verified "all".
+                shutil.rmtree(previous.parent)
+                fake.write_text(METADATA.replace(" '  arch: mips_24kc'", ""), encoding="utf-8")
+                rc, out = run("import_ipk", b"\n")
+                self.assertEqual(rc, 0, out)
+                self.assertFalse(previous.parent.exists(), out)
+                rc, out = run("import_ipk", b"Y\n")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual((previous.parent / "data.apk").read_bytes(), payload)
 
     @unittest.skipUnless(all(shutil.which(x) for x in ("curl", "jq", "tar", "ar")),
                          "Bash importer dependencies unavailable")
@@ -122,6 +145,17 @@ esac
                 conf = (profiles / "kept_old.conf").read_text(encoding="utf-8")
                 self.assertIn('mirrors.pku.edu.cn/immortalwrt/releases/24.10.2/targets/mediatek/filogic/', conf)
                 self.assertIn('COMMON_LIST="base-files luci"', conf)
+
+    def test_wizard_selection_uses_a_value_not_the_bash_exit_code(self):
+        wizard = (ROOT / "system/create_profile.sh").read_text(encoding="utf-8")
+        function = "read_selection() {" + wizard.split("read_selection() {", 1)[1]
+        function = function.split("\nsource_details() {", 1)[0]
+        result = subprocess.run(
+            ["bash", "-c", function + '\nread_selection 300; printf "\nselection=%s\n" "$WIZARD_SELECTION"'],
+            input=b"0256\n", capture_output=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"selection=256", result.stdout)
 
     @unittest.skipUnless(PWSH, "Portable PowerShell not installed")
     def test_powershell_prompts_and_defaults(self):

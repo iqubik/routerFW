@@ -8,7 +8,7 @@ import copy
 from collections import Counter
 from datetime import datetime, timezone
 import fnmatch
-from functools import lru_cache
+from functools import lru_cache, partial
 import hashlib
 import json
 import lzma
@@ -30,6 +30,11 @@ sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+from system.lang.operator import add_locale_option, locale_option, text, using_locale
+
+tr = partial(text, domain="audit")
+
 from firmware_audit.rootfs_inventory import validate_inventory
 SCENARIOS = ROOT / "tests" / "acceptance" / "representative.json"
 IMAGE_SUFFIXES = {".itb", ".bin", ".img", ".gz", ".fip", ".ubi", ".trx", ".chk", ".tar", ".zst", ".squashfs"}
@@ -1109,6 +1114,7 @@ def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_req
         (ROOT / "system" / ("src_builder.sh" if builder == "sourcebuilder" else "ib_builder.sh"),
          "/src_builder.sh" if builder == "sourcebuilder" else "/ib_builder.sh", "ro"),
         (ROOT / "system" / "overlay_permissions.sh", "/overlay_permissions.sh", "ro"),
+        (ROOT / "system" / "lang", "/routerfw-lang", "ro"),
     ]
     if builder == "sourcebuilder":
         mounts.insert(2, (stage / "patches", "/patches", "ro"))
@@ -2399,7 +2405,14 @@ def prior_build_source_is_bound(scenario, log_text, snapshot=None):
     lock = scenario.get("imagebuilder_lock") or {}
     url = lock.get("url")
     pinned_sha256 = lock.get("sha256")
-    log_confirms_bytes = "Image Builder archive SHA256 matches the pinned value." in log_text
+    # New runs emit a stable evidence record regardless of UI language.
+    # Retain compatibility with saved English logs from older releases.
+    without_color = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log_text)
+    log_confirms_bytes = bool(re.search(
+        r"(?m)^(?:[^| \t\r\n]+[ \t]+\|[ \t]*)?"
+        r"\[ROUTERFW_EVIDENCE\] IMAGEBUILDER_SHA256_VERIFIED[ \t\r]*$",
+        without_color,
+    )) or "Image Builder archive SHA256 matches the pinned value." in log_text
     imagebuilder = snapshot.get("imagebuilder") if isinstance(snapshot, dict) else None
     snapshot_binds_input = (isinstance(imagebuilder, dict) and
                             imagebuilder.get("url") == url and
@@ -2990,11 +3003,18 @@ def routerfw_build_provenance(root=None):
         "system/dockerfile", "system/dockerfile.legacy", "system/src.dockerfile",
         "system/src.dockerfile.legacy", "system/openssl.cnf",
         "system/ib_builder.sh", "system/src_builder.sh", "system/src_prebuilt.sh",
-        "system/overlay_permissions.sh",
+        "system/overlay_permissions.sh", "system/lang/helper.sh",
+        "system/lang/build.en.env", "system/lang/build.ru.env",
+        "system/lang/build.fa.env", "system/lang/build.zh.env",
     )
     audit_inputs = (
         "scripts/acceptance.py",
         "scripts/audit_firmware.py", "scripts/validate_build.py",
+        "system/lang/operator.py",
+        "system/lang/cli.en.env", "system/lang/cli.ru.env",
+        "system/lang/cli.fa.env", "system/lang/cli.zh.env",
+        "system/lang/audit.en.env", "system/lang/audit.ru.env",
+        "system/lang/audit.fa.env", "system/lang/audit.zh.env",
         "tests/acceptance/representative.json",
     ) + tuple(sorted(path.relative_to(root).as_posix()
                      for path in (root / "scripts/firmware_audit").rglob("*")
@@ -3222,60 +3242,68 @@ def interactive_args():
     from audit_firmware import choose
 
     actions = {
-        "Выход": None,
-        "Итоговая матрица по сохранённым отчётам": "matrix-report",
-        "Инвентаризация артефактов": "plan",
-        "Проверка готовности сценария": "preflight",
-        "Аудит имеющихся образов в Docker": "smoke",
-        "Отчёт сохранённого запуска": "report",
-        "Сборка одного сценария": "run",
+        tr("exit"): None,
+        tr("accept_matrix"): "matrix-report",
+        tr("accept_plan"): "plan",
+        tr("accept_preflight"): "preflight",
+        tr("accept_smoke"): "smoke",
+        tr("accept_report"): "report",
+        tr("accept_run"): "run",
     }
-    command = actions[choose("Приёмка прошивок", list(actions))]
+    command = actions[choose(tr("accept_pick_action"), list(actions))]
     if command is None:
         return None
     argv = [command]
     if command in {"preflight", "run"}:
         scenarios = {f"{entry['id']}  {entry['profile']}": entry["id"]
                      for entry in load_scenarios()["scenarios"]}
-        argv.append(scenarios[choose("Сценарий", list(scenarios))])
-    if command == "preflight" and choose("Режим проверки", ["Офлайн", "С проверкой upstream"]) == "Офлайн":
+        argv.append(scenarios[choose(tr("accept_pick_scenario"), list(scenarios))])
+    if command == "preflight" and choose(tr("accept_pick_connectivity"), [tr("accept_offline"), tr("accept_online")]) == tr("accept_offline"):
         argv.append("--offline")
     if command == "report":
         runs = sorted(path.parent.name for path in (ROOT / "artifacts/acceptance").glob("*/run.json"))
-        argv.append(choose("Сохранённый запуск", runs))
-    if command in {"run", "smoke"} and choose("Запустить?", ["Отмена", "Запустить"]) == "Отмена":
-        return None
+        argv.append(choose(tr("accept_pick_report"), runs))
+    if command in {"run", "smoke"}:
+        title = tr("accept_confirm_run", scenario=argv[1]) if command == "run" else tr("accept_confirm_smoke")
+        if choose(title, [tr("cancel"), tr("start")]) == tr("cancel"):
+            return None
     if command == "run":
-        reference = input("Путь к отчёту для зависимого сценария (Enter — пропустить): ").strip()
+        reference = input(tr("accept_reference_path")).strip()
         if reference:
             argv.extend(["--reference-report", reference])
     return argv
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    with using_locale(locale_option(argv)):
+        return _main(argv)
+
+
+def _main(argv):
+    parser = argparse.ArgumentParser(description=tr("accept_desc"))
+    add_locale_option(parser)
     subparsers = parser.add_subparsers(dest="command", required=True)
-    plan_parser = subparsers.add_parser("plan", help="inventory outputs and emit coverage_plan.json")
+    plan_parser = subparsers.add_parser("plan", help=tr("accept_plan"))
     plan_parser.add_argument("--output", type=Path, default=Path("artifacts/acceptance/coverage_plan.json"))
-    preflight_parser = subparsers.add_parser("preflight", help="resolve and validate one scenario without building")
-    preflight_parser.add_argument("scenario", help="scenario ID such as R01")
-    preflight_parser.add_argument("--offline", action="store_true", help="do not query upstream git refs")
+    preflight_parser = subparsers.add_parser("preflight", help=tr("accept_preflight"))
+    preflight_parser.add_argument("scenario", help=tr("accept_help_scenario"))
+    preflight_parser.add_argument("--offline", action="store_true", help=tr("accept_help_offline"))
     preflight_parser.add_argument("--output", type=Path)
-    smoke_parser = subparsers.add_parser("smoke", help="run bounded audits of the selected existing-image smoke set")
+    smoke_parser = subparsers.add_parser("smoke", help=tr("accept_smoke"))
     smoke_parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("smoke-%Y%m%dT%H%M%SZ"))
-    run_parser = subparsers.add_parser("run", help="run one preflight-approved acceptance scenario")
-    run_parser.add_argument("scenario", help="scenario ID or representative")
+    run_parser = subparsers.add_parser("run", help=tr("accept_run"))
+    run_parser.add_argument("scenario", help=tr("accept_help_run_scenario"))
     run_parser.add_argument("--frontend", choices=("compose", "sh", "bat"), default="compose",
-                            help="launch builds through Compose or the selected builder CLI")
+                            help=tr("accept_help_frontend"))
     run_parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("run-%Y%m%dT%H%M%SZ"))
     run_parser.add_argument("--output", type=Path)
     run_parser.add_argument("--reference-report", type=Path,
-                            help="verified postcondition recheck for a required earlier scenario")
+                            help=tr("accept_help_reference"))
     run_parser.add_argument("--resume-from",
-                            help="reuse verified SH build outputs from an interrupted representative run")
-    report_parser = subparsers.add_parser("report", help="summarize a stored acceptance run")
+                            help=tr("accept_help_resume"))
+    report_parser = subparsers.add_parser("report", help=tr("accept_report"))
     report_parser.add_argument("run_id")
-    matrix_parser = subparsers.add_parser("matrix-report", help="finalize saved representative evidence without building")
+    matrix_parser = subparsers.add_parser("matrix-report", help=tr("accept_matrix"))
     matrix_parser.add_argument("--frontend", choices=("compose", "sh", "bat"), default="compose")
     matrix_parser.add_argument("--output", type=Path)
     if argv is None and len(sys.argv) == 1 and sys.stdin.isatty():

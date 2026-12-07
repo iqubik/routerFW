@@ -13,6 +13,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import audit_firmware
+from audit_firmware import tr, add_locale_option, locale_option, using_locale
+from system.lang.operator import language
 
 
 def require_docker():
@@ -43,7 +45,7 @@ def build_and_audit(mode, profile, image, *, interactive=False):
     collection = output / f"run-{run_id}"
     launcher = (["cmd.exe", "/d", "/c", "_Builder.bat"] if os.name == "nt"
                 else ["bash", "./_Builder.sh"])
-    result = subprocess.run([*launcher, mode, "build", profile], cwd=root,
+    result = subprocess.run([*launcher, f"--lang={language()}", mode, "build", profile], cwd=root,
                             env={**os.environ, "ROUTERFW_BUILD_RUN_ID": run_id})
     if result.returncode:
         return result.returncode
@@ -55,7 +57,7 @@ def build_and_audit(mode, profile, image, *, interactive=False):
         candidates = audit_firmware.image_candidates(collection, prefer_sysupgrade=not interactive)
         if interactive and len(candidates) > 1:
             names = [path.name for path in candidates]
-            selected = collection / audit_firmware.choose("Образ для аудита", names)
+            selected = collection / audit_firmware.choose(tr("audit_choose_image"), names)
         elif len(candidates) == 1:
             selected = candidates[0]
         else:
@@ -64,31 +66,37 @@ def build_and_audit(mode, profile, image, *, interactive=False):
     return audit_firmware.run(collection, selected, profile, docker_cli=docker_cli)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, epilog="Requires a running Docker daemon for the audit.")
-    parser.add_argument("mode", choices=("ib", "src"))
-    parser.add_argument("profile", help="profile filename stem")
-    parser.add_argument("--image", type=Path, help="image filename within the new collection")
-    interactive = len(sys.argv) == 1 and sys.stdin.isatty()
+def main(argv=None):
+    with using_locale(locale_option(argv)):
+        return _main(argv)
+
+
+def _main(argv):
+    parser = argparse.ArgumentParser(description=tr("build_desc"), epilog=tr("build_epilog"))
+    add_locale_option(parser)
+    parser.add_argument("mode", choices=("ib", "src"), help=tr("build_help_mode"))
+    parser.add_argument("profile", help=tr("build_help_profile"))
+    parser.add_argument("--image", type=Path, help=tr("build_help_image"))
+    interactive = argv is None and len(sys.argv) == 1 and sys.stdin.isatty()
     try:
         if interactive:
-            action = audit_firmware.choose("Сборка и аудит", ["Выход", "Image Builder", "Source Builder"])
-            if action == "Выход":
+            action = audit_firmware.choose(tr("build_pick_mode"), [tr("exit"), "Image Builder", "Source Builder"])
+            if action == tr("exit"):
                 return 0
-            profile = audit_firmware.choose("Профиль для сборки", audit_firmware.profile_ids())
+            profile = audit_firmware.choose(tr("build_pick_profile"), audit_firmware.profile_ids())
             mode = "ib" if action == "Image Builder" else "src"
-            print(f"Будет запущена сборка {mode.upper()} профиля {profile}.")
-            if audit_firmware.choose("Запустить сборку?", ["Отмена", "Запустить"]) == "Отмена":
+            if audit_firmware.choose(tr("build_confirm", mode=mode.upper(), profile=profile),
+                                     [tr("cancel"), tr("start")]) == tr("cancel"):
                 return 0
             args = parser.parse_args([mode, profile])
         else:
-            args = parser.parse_args()
+            args = parser.parse_args(argv)
     except (EOFError, KeyboardInterrupt):
         return 130
     except ValueError as error:
         parser.exit(2, f"ERROR | build and audit | {error}\n")
     if args.image and (args.image.name != str(args.image) or args.image.name in {".", ".."}):
-        parser.error("--image must be a filename")
+        parser.error(tr("build_image_filename"))
     try:
         return build_and_audit(args.mode, args.profile, args.image, interactive=interactive)
     except (EOFError, KeyboardInterrupt):

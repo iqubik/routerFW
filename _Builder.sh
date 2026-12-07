@@ -19,7 +19,7 @@ cleanup_runtime() {
 }
 
 cleanup_interrupt() {
-    echo -e "\n${C_ERR}[INTERRUPT]${C_RST} Cleaning up running containers..."
+    echo -e "\n${C_ERR}[INTERRUPT]${C_RST} ${L_INT_CLEAN:-[INTERRUPT]}"
     if [[ "${RUNTIME_READY:-0}" == "1" ]] && declare -F release_locks >/dev/null 2>&1; then
         release_locks "ALL"
     fi
@@ -220,14 +220,14 @@ select_language_dictionary() {
 }
 
 select_language_dictionary
-[ -n "${CLI_LANG_ERROR:-}" ] && echo -e "${L_CLI_ERR_LANG:-[CLI] Invalid or missing language. Use RU, EN, FA, or ZH.}" && exit 1
+[ -n "${CLI_LANG_ERROR:-}" ] && echo -e "${L_CLI_ERR_LANG}" && exit 1
 if [ -n "${CLI_RUNTIME_ERROR:-}" ]; then
-    printf '%s[CLI] %s%s\n' "$C_ERR" "${L_CLI_ERR_RUNTIME:-Invalid --runtime value. Use auto, docker, or podman.}" "$C_RST"
+    printf '%s[CLI] %s%s\n' "$C_ERR" "${L_CLI_ERR_RUNTIME}" "$C_RST"
     exit 1
 fi
 
-# Language detector output — технический вывод детектора, хардкод допустим
-echo -e "${C_LBL}[INIT]${C_RST} Language detector (Weighted Detection)..."
+
+echo -e "${C_LBL}[INIT]${C_RST} $L_DETECT_TITLE"
 echo -e "  ${C_GRY}-${C_RST} ${L_CHK_ENV}${L_CHK_ENV_RES}"
 if [ -n "$L_CHK_LOCALE_RES" ]; then
     echo -e "  ${C_GRY}-${C_RST} ${L_CHK_LOCALE}${L_CHK_LOCALE_RES}"
@@ -239,10 +239,9 @@ fi
 
 # Финальный вердикт языка
 if [ "$FORCE_LANG" == "AUTO" ]; then
-    echo -e "${C_LBL}[INIT]${C_RST} ${L_VERDICT} ${C_OK}${L_LANG_NAME}${C_RST} (Score ${ru_score}/10)"
+    echo -e "${C_LBL}[INIT]${C_RST} ${L_VERDICT} ${C_OK}${L_LANG_NAME}${C_RST} ($L_DETECT_SCORE ${ru_score}/10)"
 else
-    # Bootstrap — хардкод "Lang set: FORCE" допустим (информационное сообщение детектора)
-    echo -e "${C_LBL}[INIT]${C_RST} Lang set: ${C_VAL}FORCE ${SYS_LANG}${C_RST}"
+    echo -e "${C_LBL}[INIT]${C_RST} $L_DETECT_FORCED ${C_VAL}${SYS_LANG}${C_RST}"
 fi
 echo ""
 
@@ -275,6 +274,7 @@ is_wsl_environment() {
 write_compose_env_file() {
     local env_file="$1"
     {
+        printf 'SYS_LANG=%s\n' "${SYS_LANG:-EN}"
         printf 'SELECTED_CONF=%s\n' "${SELECTED_CONF:-}"
         printf 'HOST_OUTPUT_DIR=%s\n' "${HOST_OUTPUT_DIR:-}"
         printf 'HOST_PKGS_DIR=%s\n' "${HOST_PKGS_DIR:-}"
@@ -377,7 +377,7 @@ run_compose() {
                 && [ "$compose_attempt" -lt "$compose_max_attempts" ] \
                 && grep -q "UtilAcceptVsock" "$compose_output_file" 2>/dev/null; then
                 rm -f -- "$compose_output_file"
-                echo -e "${C_KEY}[WARN]${C_RST} WSL Docker bridge hiccup, retrying compose (${compose_attempt}/${compose_max_attempts})..."
+                echo -e "${C_KEY}[WARN]${C_RST} $L_COMPOSE_RETRY (${compose_attempt}/${compose_max_attempts})..."
                 sleep $((compose_attempt * 2))
                 compose_attempt=$((compose_attempt + 1))
                 continue
@@ -403,7 +403,7 @@ run_compose_interactive() {
     elif ( : <>/dev/tty ) 2>/dev/null; then
         run_compose "$base" "$@" </dev/tty >/dev/tty
     else
-        printf '[ERROR] %s\n' "${L_TERM_REQUIRED:-Interactive container requires a terminal. Run routerFW in a terminal, not through a pipe or headless runner.}" >&2
+        printf '[ERROR] %s\n' "${L_TERM_REQUIRED}" >&2
         return 1
     fi
 }
@@ -527,18 +527,18 @@ runtime_auto_prompt_allowed() {
 
 prompt_runtime_choice() {
     local choice
-    local prompt="${L_RUNTIME_SELECT_PROMPT:-Runtime [D/p]:}"
+    local prompt="${L_RUNTIME_SELECT_PROMPT}"
     RUNTIME_MENU_CHOICE=""
     echo
-    echo -e "${L_RUNTIME_SELECT_TITLE:-Both Docker and Podman are available. Select runtime:}"
-    echo -e "  ${C_KEY}[D]${C_RST} ${L_RUNTIME_SELECT_DOCKER:-Docker}"
-    echo -e "  ${C_KEY}[P]${C_RST} ${L_RUNTIME_SELECT_PODMAN:-Podman}"
+    echo -e "${L_RUNTIME_SELECT_TITLE}"
+    echo -e "  ${C_KEY}[D]${C_RST} ${L_RUNTIME_SELECT_DOCKER}"
+    echo -e "  ${C_KEY}[P]${C_RST} ${L_RUNTIME_SELECT_PODMAN}"
     while true; do
         read -r -p "$(printf '%b ' "$prompt")" choice || choice="D"
         case "${choice^^}" in
             ""|D|DOCKER) RUNTIME_MENU_CHOICE="docker"; return 0 ;;
             P|PODMAN) RUNTIME_MENU_CHOICE="podman"; return 0 ;;
-            *) echo -e "${L_RUNTIME_SELECT_INVALID:-Invalid choice.}" ;;
+            *) echo -e "${L_RUNTIME_SELECT_INVALID}" ;;
         esac
     done
 }
@@ -635,12 +635,12 @@ resolve_runtime() {
             RUNTIME_STRICT_PROBE=1 try_runtime_candidate "$ROUTERFW_RUNTIME" && return 0
             ;;
         *)
-            printf '%s\n' "${C_ERR}[CLI] ${L_CLI_ERR_RUNTIME:-Invalid --runtime value. Use auto, docker, or podman.} [${ROUTERFW_RUNTIME}]${C_RST}"
+            printf '%s\n' "${C_ERR}[CLI] ${L_CLI_ERR_RUNTIME} [${ROUTERFW_RUNTIME}]${C_RST}"
             exit 1
             ;;
     esac
     print_runtime_errors
-    echo -e "${C_ERR}[RUNTIME] Unable to initialize runtime '${ROUTERFW_RUNTIME}'.${C_RST}"
+    echo -e "${C_ERR}[RUNTIME] ${L_RUNTIME_INIT_FAILED} ${ROUTERFW_RUNTIME}${C_RST}"
     exit 1
 }
 
@@ -772,7 +772,7 @@ if [[ -z "${ROUTERFW_TEST_MODE:-}" ]] && [ "$NEED_UNPACKER" -eq 1 ] && [ -f "_un
 fi
 # Do not trigger an old unpacker just to look for a new optional dictionary.
 if [[ "$REQUESTED_LANG" =~ ^(FA|ZH)$ && "$SYS_LANG" != "$REQUESTED_LANG" ]]; then
-    printf '[WARN] Missing locale dictionary for %s; using EN.\n' "$REQUESTED_LANG" >&2
+    printf '[WARN] %s\n' "${L_MISSING_LOCALE//\{LANG\}/$REQUESTED_LANG}" >&2
 fi
 
 # === 1. ИНИЦИАЛИЗАЦИЯ ПАПОК ===
@@ -848,7 +848,7 @@ build_routine() {
     
     local target_val
     target_val=$(source_profile_value "$target_var" "profiles/$conf_file")
-    [ -z "$target_val" ] && { echo -e "${C_ERR}[SKIP] $target_var not found${C_RST}"; return 1; }
+    [ -z "$target_val" ] && { echo -e "${C_ERR}[SKIP] $target_var ${L_ERR_VAR_NF}${C_RST}"; return 1; }
 
     # Строгая проверка Legacy, как в BAT файле
     local is_legacy=0
@@ -905,15 +905,15 @@ build_routine() {
     # === APK SCANNER (только IB, только если есть .apk) ===
     if [ "$BUILD_MODE" == "IMAGE" ]; then
         if [ -d "$HOST_PKGS_DIR" ] && ls "$HOST_PKGS_DIR"/*.apk 1>/dev/null 2>&1; then
-            echo -e "${C_CYAN}[*] ${L_APK_FOUND:-APK files detected. Running scanner...}${C_RST}"
+            echo -e "${C_CYAN}[*] ${L_APK_FOUND}${C_RST}"
             # Извлекаем SRC_ARCH из конфига (как в ручном режиме)
             local pkg_arch=$(grep "SRC_ARCH=" "profiles/$conf_file" | sed 's/SRC_ARCH=//;s/"//g' | tr -d '\r')
             export APK_SCANNER_LANG="$SYS_LANG"
             ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$p_id" "$pkg_arch" || {
-                echo -e "${C_YEL}[!] ${L_APK_ISSUES:-Scanner found issues. Continue anyway? [Y/n]}: ${C_RST}"
+                echo -e "${C_YEL}[!] ${L_APK_ISSUES}: ${C_RST}"
                 read -r scan_choice
                 if [[ "$scan_choice" =~ ^[Nn]$ ]]; then
-                    echo -e "${C_YEL}${L_APK_CANCELLED:-Build cancelled.}${C_RST}"
+                    echo -e "${C_YEL}${L_APK_CANCELLED}${C_RST}"
                     return 1
                 fi
             }
@@ -946,7 +946,7 @@ build_routine() {
         fix_output_ownership "$HOST_OUTPUT_DIR" "$comp_file" "$proj_name" "$service" "$container_output_dir"
         local ownership_status=$?
         if [ "$ownership_status" -ne 0 ]; then
-            echo -e "${C_ERR}[ERROR] Failed to restore output ownership for ${HOST_OUTPUT_DIR}.${C_RST}"
+            echo -e "${C_ERR}[ERROR] $L_OUTPUT_OWNER ${HOST_OUTPUT_DIR}${C_RST}"
             build_status=$ownership_status
         fi
     fi
@@ -971,8 +971,8 @@ build_routine() {
                 ib_archive="${ib_archive#./}"
                 echo ""
                 echo -e "${C_KEY}${L_IB_UPDATE_ASK}${C_RST}"
-                printf '  %s: %s\n' "${L_IB_UPDATE_ARCHIVE:-Archive}" "$ib_archive"
-                printf '  %s: profiles/%s\n' "${L_IB_UPDATE_PROFILE:-Profile}" "$conf_file"
+                printf '  %s: %s\n' "${L_IB_UPDATE_ARCHIVE}" "$ib_archive"
+                printf '  %s: profiles/%s\n' "${L_IB_UPDATE_PROFILE}" "$conf_file"
                 if [ -z "$CLI_CMD" ]; then
                     echo -e "${C_LBL}${L_IB_UPDATE_PROMPT}${C_RST} "
                     read -r ib_upd_choice
@@ -1071,7 +1071,7 @@ run_build_all() {
     declare -A start_time_map
     local max_jobs="${ROUTERFW_JOBS:-6}"
     if ! [[ "$max_jobs" =~ ^[1-9][0-9]*$ ]]; then
-        echo -e "${C_ERR}[ERROR] Invalid ROUTERFW_JOBS: ${max_jobs}${C_RST}"
+        echo -e "${C_ERR}[ERROR] $L_INVALID_JOBS ${max_jobs}${C_RST}"
         return 1
     fi
 
@@ -1106,7 +1106,7 @@ run_build_all() {
 
     printf "    %-65s | %s\n" "${C_GRY}${L_LOG_HEAD_PROF}" "${L_LOG_HEAD_FILE}${C_RST}"
     printf "    %s\n" "${C_GRY}--------------------------------------------------------------------------------------------------------------------${C_RST}"
-    echo -e "    ${C_GRY}Jobs limit: ${max_jobs}${C_RST}"
+    echo -e "    ${C_GRY}${L_JOBS_LIMIT} ${max_jobs}${C_RST}"
 
     for p in "${profiles[@]}"; do
         while [ ${#pids[@]} -ge "$max_jobs" ]; do
@@ -1152,7 +1152,7 @@ run_build_all() {
     if [ "$overall_status" -eq 0 ]; then
         echo -e "${C_OK}${L_ALL_BUILDS_DONE}${C_RST}"
     else
-        echo -e "${L_BUILD_FATAL} ${L_EXIT_CODE_LABEL:-Exit code:} 1"
+        echo -e "${L_BUILD_FATAL} ${L_EXIT_CODE_LABEL} 1"
     fi
     [ "$interactive_mode" = "1" ] && read -p "$L_DONE_MENU"
     return "$overall_status"
@@ -1167,7 +1167,7 @@ checksum_comment_prefix() {
 
 add_checksum_to_file() {
     local file="$1"
-    [ ! -f "$file" ] && { echo -e "${C_ERR}[SKIP] $file not found${C_RST}"; return 1; }
+    [ ! -f "$file" ] && { echo -e "${C_ERR}[SKIP] ${L_CHKSUM_ERR_FILE} $file${C_RST}"; return 1; }
     
     WAS_CHANGED=0
     
@@ -1271,7 +1271,7 @@ do_checksum_profile() {
 
 remove_checksum_from_file() {
     local file="$1"
-    [ ! -f "$file" ] && { echo -e "${C_ERR}[SKIP] $file not found${C_RST}"; return 1; }
+    [ ! -f "$file" ] && { echo -e "${C_ERR}[SKIP] ${L_CHKSUM_ERR_FILE} $file${C_RST}"; return 1; }
     local staged
     staged=$(mktemp)
     
@@ -1316,7 +1316,7 @@ do_checksum_clear() {
             return 1
         fi
 
-        echo -e "${C_LBL}[CHECKSUM CLEAR]${C_RST} Starting global hash clearance..."
+        echo -e "${C_LBL}[CHECKSUM CLEAR]${C_RST} ${L_CHKSUM_CLEAR_START}"
         local n=0
         
         # 1. Очищаем сам распаковщик, если он есть
@@ -1333,7 +1333,7 @@ do_checksum_clear() {
             fi
         done
         
-        echo -e "${C_OK}Global clearance done! Processed files: $n${C_RST}"
+        echo -e "${C_OK}${L_CHKSUM_CLEAR_DONE} $n${C_RST}"
         return 0
     fi
 
@@ -1354,12 +1354,12 @@ confirm_saved_menuconfig() {
     local existing="./firmware_output/sourcebuilder/$profile/manual_config"
     [ -f "$existing" ] || return 0
     local answer
-    printf '%s %s\n' "${L_K_WARN_EX:-Saved configuration found:}" "$existing"
+    printf '%s %s\n' "${L_K_WARN_EX}" "$existing"
     printf '  %s\n  %s\n' "$L_K_WARN_L1" "$L_K_WARN_L2"
-    printf '%s ' "${L_K_CONT:-Open it in Menuconfig? [y/N]}"
+    printf '%s ' "${L_K_CONT}"
     read -r answer || answer=
     if [[ "${answer^^}" != Y ]]; then
-        printf '%s\n' "${L_K_CANCELLED:-Cancelled.}"
+        printf '%s\n' "${L_K_CANCELLED}"
         return 1
     fi
 }
@@ -1390,7 +1390,7 @@ run_menuconfig() {
 
     # Quote localized strings as shell data before writing the runner.
     local text_key
-    for text_key in L_K_SAVE L_K_SAVED L_K_STR L_K_EMPTY_DIFF L_K_FINAL L_K_STAY L_K_SHELL_H1 L_K_SHELL_H2 L_K_SHELL_H3; do
+    for text_key in L_K_SAVE L_K_SAVED L_K_STR L_K_EMPTY_DIFF L_K_FINAL L_K_STAY L_K_SHELL_H1 L_K_SHELL_H2 L_K_SHELL_H3 L_MC_READ_PROFILE L_MC_INIT_GIT L_MC_CUSTOM_PACKAGES L_MC_PREPARE L_MC_RESTORE L_MC_FROM_PROFILE L_MC_EXPLICIT_DEVICE L_MC_CCACHE_FAILED L_MC_LAUNCH; do
         declare "q_$text_key"
         printf -v "q_$text_key" '%q' "${!text_key}"
     done
@@ -1420,13 +1420,13 @@ restore_menuconfig_config() {
 trap restore_menuconfig_config EXIT
 
 # --- 1. Load Environment ---
-echo "[INIT] Loading profile vars from: \$CONF_FILE"
+printf '[INIT] %s %s\n' $q_L_MC_READ_PROFILE "\$CONF_FILE"
 cat "/profiles/\$CONF_FILE" | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/env.sh
 source /tmp/env.sh
 
 # --- 2. Check Git State ---
 if [ ! -f "Makefile" ]; then
-    echo "[GIT] Makefile missing. Initializing repo..."
+    printf '[GIT] %s\n' $q_L_MC_INIT_GIT
     rm -rf .git
     git init
     git remote add origin "\$SRC_REPO"
@@ -1439,7 +1439,7 @@ fi
 
 # --- 2.5 Inject Custom Packages ---
 if [ -d "/input_packages" ] && [ -n "\$(ls -A /input_packages 2>/dev/null)" ]; then
-    echo "[PKG] Injecting custom sources..."
+    printf '[PKG] %s\n' $q_L_MC_CUSTOM_PACKAGES
     mkdir -p package/custom-imports
     cp -rf /input_packages/* package/custom-imports/
     rm -rf tmp/.packageinfo tmp/.targetinfo
@@ -1447,20 +1447,20 @@ if [ -d "/input_packages" ] && [ -n "\$(ls -A /input_packages 2>/dev/null)" ]; t
 fi
 
 # --- 3. Prepare Configuration ---
-echo "[CONFIG] Preparing .config..."
+printf '[CONFIG] %s\n' $q_L_MC_PREPARE
 rm -f .config
 if [ -f "/output/manual_config" ]; then
-    echo "[CONFIG] Found manual_config. Restoring..."
+    printf '[CONFIG] %s\n' $q_L_MC_RESTORE
     cp /output/manual_config .config
 else
-    echo "[CONFIG] Generating from profile..."
+    printf '[CONFIG] %s\n' $q_L_MC_FROM_PROFILE
     echo "CONFIG_TARGET_\${SRC_TARGET}=y" > .config
     echo "CONFIG_TARGET_\${SRC_TARGET}_\${SRC_SUBTARGET}=y" >> .config
     
     # [NEW] Smart Device Detection (Sync with Bat v4.32)
     # Check if DEVICE is already set in SRC_EXTRA_CONFIG to avoid conflict
     if echo "\$SRC_EXTRA_CONFIG" | grep -q "CONFIG_TARGET_.*_DEVICE_"; then
-        echo "[CONFIG] Device explicitly set in EXTRA_CONFIG. Skipping auto-detection."
+        printf '[CONFIG] %s\n' $q_L_MC_EXPLICIT_DEVICE
     else
         # Use TARGET_PROFILE as-is: OpenWrt Kconfig device IDs use hyphens (e.g. tplink_tl-wr1043nd-v2)
         echo "CONFIG_TARGET_\${SRC_TARGET}_\${SRC_SUBTARGET}_DEVICE_\$TARGET_PROFILE=y" >> .config
@@ -1487,10 +1487,10 @@ fi
 sed -i -e '/^CONFIG_DEVEL=/d' -e '/^# CONFIG_DEVEL is not set$/d' -e '/^CONFIG_CCACHE=/d' -e '/^# CONFIG_CCACHE is not set$/d' -e '/^CONFIG_CCACHE_DIR=/d' -e '/^# CONFIG_CCACHE_DIR is not set$/d' .config
 printf '%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' 'CONFIG_CCACHE_DIR="/ccache"' >> .config
 make defconfig
-if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then echo '[CONFIG ERROR] OpenWrt rejected persistent CCache settings after defconfig.' >&2; exit 1; fi
+if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then printf '[CONFIG ERROR] %s\n' $q_L_MC_CCACHE_FAILED >&2; exit 1; fi
 
 # --- 4. Menuconfig ---
-echo "[START] Launching Menuconfig UI..."
+printf '[START] %s\n' $q_L_MC_LAUNCH
 make menuconfig
 
 # --- 5. Save ---
@@ -1530,7 +1530,7 @@ EOF
     run_compose_interactive "system/docker-compose-src.yaml" -p "srcbuild_$p_id" run --rm -it "$service" /bin/bash -c "$run_cmd" || menuconfig_status=$?
     if [ "$menuconfig_status" -ne 0 ]; then
         rm -f -- "$out_path/_menuconfig_runner.sh"
-        echo "[ERROR] Menuconfig container exited with status $menuconfig_status; existing manual_config was not applied." >&2
+        echo "[ERROR] $L_MENUCONFIG_EXIT $menuconfig_status" >&2
         return "$menuconfig_status"
     fi
     
@@ -1542,7 +1542,7 @@ EOF
         # Генерация метки времени
         ts=$(date +"%Y%m%d_%H%M%S")
         
-        printf '%s %s\n' "${L_K_ARCHIVE_BOTH:-Either choice archives the result in:}" "$out_path"
+        printf '%s %s\n' "${L_K_ARCHIVE_BOTH}" "$out_path"
         printf '%s ' "$L_K_MOVE_ASK"
         read -r m_apply || m_apply=
         
@@ -1638,6 +1638,51 @@ cleanup_logic() {
     fi
 }
 
+# Validate the selected output and its parents before touching containers/volumes.
+# A symlink in the selection is refused instead of following it outside this tree.
+validate_full_reset_output() {
+    local output_root="firmware_output/$1" target="$2" item
+    [[ "$1" == sourcebuilder || "$1" == imagebuilder ]] || return 1
+    if [[ "$target" != ALL ]]; then
+        is_safe_profile_token "$target" && [[ "$target" != . && "$target" != *. ]] || return 1
+    fi
+    for item in firmware_output "$output_root"; do
+        [[ ! -L "$item" ]] || return 1
+        [[ ! -e "$item" || -d "$item" ]] || return 1
+    done
+    local -a entries=()
+    if [[ "$target" == ALL ]]; then
+        for item in "$output_root"/*; do
+            [[ -e "$item" || -L "$item" ]] && entries+=("$item")
+        done
+    else
+        item="$output_root/$target"
+        [[ ! -L "$item" && ( ! -e "$item" || -d "$item" ) ]] || return 1
+        [[ ! -d "$item" ]] || entries+=("$item")
+    fi
+    for item in "${entries[@]}"; do
+        local link
+        link=$(find -P "$item" -type l -print -quit) || return 1
+        [[ -z "$link" ]] || return 1
+    done
+    return 0
+}
+
+remove_full_reset_output() {
+    local mode="$1" target="$2" output_root="firmware_output/$1"
+    if ! validate_full_reset_output "$mode" "$target"; then
+        printf '%s: %s/%s\n' "$L_CLEAN_OUTPUT_FAILED" "$output_root" "$target" >&2
+        return 1
+    fi
+    if [[ "$target" == ALL ]]; then
+        rm -rf -- "$output_root"/* && return 0
+    else
+        rm -rf -- "$output_root/$target" && return 0
+    fi
+    printf '%s: %s/%s\n' "$L_CLEAN_OUTPUT_FAILED" "$output_root" "$target" >&2
+    return 1
+}
+
 # Общая логика очистки по типу и цели (используется и интерактивным меню, и CLI).
 # Возвращает 0 при успехе, 1 если тип недопустим или для SOURCE 1/5 при target_id=ALL.
 do_cleanup_by_type() {
@@ -1668,7 +1713,7 @@ do_cleanup_by_type() {
                 cleanup_logic "src-workdir" "$target_id"
                 cleanup_logic "src-dl-cache" "$target_id"
                 cleanup_logic "src-ccache" "$target_id"
-                [ "$target_id" == "ALL" ] && rm -rf firmware_output/sourcebuilder/* 2>/dev/null || rm -rf "firmware_output/sourcebuilder/$target_id" 2>/dev/null
+                remove_full_reset_output sourcebuilder "$target_id" || return 1
                 echo -e "${L_CLEAN_FULL_DONE}"
                 ;;
             *) return 1 ;;
@@ -1680,7 +1725,7 @@ do_cleanup_by_type() {
             3)
                 cleanup_logic "imagebuilder-cache" "$target_id"
                 cleanup_logic "ipk-cache" "$target_id"
-                [ "$target_id" == "ALL" ] && rm -rf firmware_output/imagebuilder/* 2>/dev/null || rm -rf "firmware_output/imagebuilder/$target_id" 2>/dev/null
+                remove_full_reset_output imagebuilder "$target_id" || return 1
                 echo -e "${L_CLEAN_FULL_DONE}"
                 ;;
             *) return 1 ;;
@@ -1694,7 +1739,7 @@ cleanup_wizard_cli() {
     local c_choice="$1"
     local t_choice="$2"
     if [ "$c_choice" == "9" ]; then
-        echo -e "\n${C_ERR}[CLI] Global Docker prune is disabled in non-interactive mode.${C_RST}"
+        echo -e "\n${C_ERR}[CLI] $L_GLOBAL_PRUNE_CLI${C_RST}"
         return 1
     fi
     local target_id="ALL"
@@ -1708,12 +1753,34 @@ cleanup_wizard_cli() {
             target_id=$(echo "$target_id" | tr -d '\r')
         fi
     fi
-    release_locks "$target_id"
+    local reset_mode=""
     if [ "$BUILD_MODE" == "SOURCE" ]; then
-        case $c_choice in 1|2|3|4|5|6) ;; *) echo -e "${L_CLI_ERR_INVALID_CLEAN_TYPE}${c_choice}${C_RST}${L_CLI_ERR_CLEAN_TYPE_HINT}"; return 1 ;; esac
+        case $c_choice in
+            6) reset_mode=sourcebuilder ;;
+            1|2|3|4|5) ;;
+            *) echo -e "${L_CLI_ERR_INVALID_CLEAN_TYPE}${c_choice}${C_RST}${L_CLI_ERR_CLEAN_TYPE_HINT}"; return 1 ;;
+        esac
     else
-        case $c_choice in 1|2|3) ;; *) echo -e "${L_CLI_ERR_INVALID_CLEAN_TYPE}${c_choice}${C_RST}${L_CLI_ERR_CLEAN_TYPE_HINT}"; return 1 ;; esac
+        case $c_choice in
+            3) reset_mode=imagebuilder ;;
+            1|2) ;;
+            *) echo -e "${L_CLI_ERR_INVALID_CLEAN_TYPE}${c_choice}${C_RST}${L_CLI_ERR_CLEAN_TYPE_HINT}"; return 1 ;;
+        esac
     fi
+    if [[ "$target_id" == ALL && -n "$t_choice" && "${t_choice^^}" != A ]]; then
+        printf '%s: %s\n' "$L_ERR_PROF_IDX" "$target_id" >&2
+        return 1
+    fi
+    if [[ -n "$reset_mode" ]]; then
+        local output_target="$target_id"
+        [[ "$output_target" != ALL ]] || output_target='*'
+        printf '%s: firmware_output/%s/%s\n' "$L_CLEAN_OUTPUT" "$reset_mode" "$output_target"
+        if ! validate_full_reset_output "$reset_mode" "$target_id"; then
+            printf '%s\n' "$L_CLEAN_OUTPUT_FAILED" >&2
+            return 1
+        fi
+    fi
+    release_locks "$target_id"
     do_cleanup_by_type "$c_choice" "$target_id"
 }
 
@@ -1739,7 +1806,7 @@ cleanup_wizard() {
     case "$c_choice" in
         ''|0) return 0 ;;
         9)
-            echo -e "\n${C_ERR}[WARN] Global Docker prune has been disabled for safety.${C_RST}"
+            echo -e "\n${C_ERR}[WARN] $L_GLOBAL_PRUNE_SAFE${C_RST}"
             read -r -p "$L_PRESS_ENTER" || true
             return 0 ;;
         [1-6]) [ "$c_choice" -lt "${#options[@]}" ] || return 0 ;;
@@ -1772,6 +1839,10 @@ cleanup_wizard() {
             fi
             target_id="${profiles[$t_choice]%.conf}"
             target_id="${target_id//$'\r'/}"
+            if [[ "$target_id" == ALL ]]; then
+                printf '%s: %s\n' "$L_ERR_PROF_IDX" "$target_id" >&2
+                return 0
+            fi
             target_label="$target_id" ;;
     esac
 
@@ -1785,6 +1856,9 @@ cleanup_wizard() {
         local output_target="$target_id"
         [ "$output_target" != ALL ] || output_target='*'
         printf '%s: %s/%s\n' "$L_CLEAN_OUTPUT" "$output_root" "$output_target"
+        if [[ "$BUILD_MODE" == SOURCE ]]; then
+            printf '%s\n' "$L_CLEAN_OUTPUT_SOURCE_NOTE"
+        fi
     fi
     printf '%s\n' "$L_CLEAN_PRESERVED"
     if [ "$target_id" == ALL ]; then
@@ -1799,7 +1873,12 @@ cleanup_wizard() {
             return 0
         fi
     fi
-    # Confirm before stopping containers or deleting artifacts.
+    # Confirm and validate before stopping containers or deleting artifacts.
+    if (( full_reset )) && ! validate_full_reset_output "${output_root##*/}" "$target_id"; then
+        printf '%s\n' "$L_CLEAN_OUTPUT_FAILED" >&2
+        read -r -p "$L_PRESS_ENTER" || true
+        return 0
+    fi
     release_locks "$target_id"
     do_cleanup_by_type "$c_choice" "$target_id" || true
     echo
@@ -2123,7 +2202,7 @@ dispatch_cli() {
             if [ "$build_status" -eq 0 ]; then
                 echo -e "$L_FINISHED"
             else
-                echo -e "${L_BUILD_FATAL} ${L_EXIT_CODE_LABEL:-Exit code:} $build_status"
+                echo -e "${L_BUILD_FATAL} ${L_EXIT_CODE_LABEL} $build_status"
             fi
             exit "$build_status"
             ;;
@@ -2139,7 +2218,7 @@ dispatch_cli() {
                 echo ""
                 echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
                 echo ""
-                if ! read -r -p "  ID: " e_choice; then
+                if ! read -r -p "  ${L_PROFILE_NUMBER}: " e_choice; then
                     echo -e "$L_CLI_ERR_PROFILE_REQUIRED"
                     exit 1
                 fi
@@ -2276,7 +2355,7 @@ while true; do
         # Очищаем имя от возможных невидимых символов Windows (\r)
         p_id=$(echo "${p_name%.conf}" | tr -d '\r')
         if ! is_safe_profile_token "$p_id"; then
-            echo -e "${C_ERR}[WARN] Skipping unsafe profile filename: ${p_name}${C_RST}"
+            echo -e "${C_ERR}[WARN] $L_UNSAFE_PROFILE ${p_name}${C_RST}"
             continue
         fi
         ((count++))
@@ -2370,7 +2449,7 @@ while true; do
         printf "    ${C_LBL}[${C_KEY}K${C_LBL}] %s   ${C_LBL}[${C_KEY}I${C_LBL}] %s${C_RST}\n" "${L_BTN_MENUCONFIG}" "${L_BTN_IPK}"
     fi
     if [ "$BUILD_MODE" != "SOURCE" ]; then
-        printf "    ${C_LBL}[${C_KEY}S${C_LBL}] %s${C_RST}\n" "${L_APK_MENU:-APK Scanner}"
+        printf "    ${C_LBL}[${C_KEY}S${C_LBL}] %s${C_RST}\n" "${L_APK_MENU}"
     fi
     echo ""
 
@@ -2393,7 +2472,7 @@ while true; do
             if [ "$BUILD_MODE" == "SOURCE" ]; then continue; fi
             clear
             echo -e "${C_CYAN}==========================================================${C_RST}"
-            printf '  %s\n' "${L_APK_SELECT_PROFILE:-APK Scanner: Select Profile}"
+            printf '  %s\n' "${L_APK_SELECT_PROFILE}"
             echo -e "${C_CYAN}==========================================================${C_RST}"
             echo ""
             for ((i=1; i<=count; i++)); do
@@ -2403,7 +2482,7 @@ while true; do
             echo ""
             echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
             echo ""
-            read -r -p "  ${L_APK_PROFILE_ID:-Profile ID}: " s_choice
+            read -r -p "  ${L_APK_PROFILE_ID}: " s_choice
             if [[ "$s_choice" =~ ^[0-9]+$ ]] && [ "$s_choice" -le "$count" ] && [ "$s_choice" -gt 0 ]; then
                 sel_conf="${profiles[$s_choice]}"
                 sel_id="${sel_conf%.conf}"
@@ -2430,7 +2509,7 @@ while true; do
             echo ""
             echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
             echo ""
-            read -p "  ID: " e_choice
+            read -r -p "  ${L_PROFILE_NUMBER}: " e_choice
             
             if [[ "$e_choice" =~ ^[0-9]+$ ]] && [ "$e_choice" -le "$count" ] && [ "$e_choice" -gt 0 ]; then
                 sel_conf="${profiles[$e_choice]}"
@@ -2487,7 +2566,7 @@ while true; do
                 echo ""
                 
                 echo -e "${C_VAL}[${L_ACTION}]${C_RST} ${C_VAL}profiles/$sel_conf${C_RST} ${L_IN_EDITOR}"
-                echo -e "${C_LBL}[INFO]${C_RST} Press Ctrl+X to exit nano."
+                echo -e "${C_LBL}[INFO]${C_RST} $L_NANO_EXIT"
                 sleep 1
                 
                 "${EDITOR:-nano}" "profiles/$sel_conf"
@@ -2540,7 +2619,7 @@ while true; do
             if [ "$BUILD_MODE" == "SOURCE" ]; then
                 echo -e "${L_SEL_IMPORT}:"
                 for ((i=1; i<=count; i++)); do printf "  [%d] %s\n" "$i" "${profiles[$i]}"; done
-                read -p "ID: " i_id
+                read -r -p "${L_PROFILE_NUMBER}: " i_id
                 if [ -n "${profiles[$i_id]}" ]; then
                     p_id="${profiles[$i_id]%.conf}"
                     # FIX: Добавили tr -d '\r' для защиты от Windows-символов
@@ -2563,4 +2642,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=7f859a4785b0444882a577ff5cc5fbe8
+# checksum:MD5=82ee17baf86e2378fbf699a7793137c5

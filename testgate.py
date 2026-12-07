@@ -14,6 +14,10 @@ import sys
 import threading
 import time
 
+from system.lang.operator import (
+    add_locale_option, configure_redirected_utf8, language, locale_option, text, using_locale,
+)
+
 
 ROOT = Path(__file__).resolve().parent
 WSL_DISTRO = os.environ.get("ROUTERFW_TESTGATE_WSL_DISTRO", "Debian")
@@ -91,7 +95,7 @@ def wsl_repo_path() -> str:
     )
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
-        raise RuntimeError(detail or f"wslpath exited with {result.returncode}")
+        raise RuntimeError(detail or text("gate_wslpath_exit", code=result.returncode))
     return result.stdout.strip()
 
 
@@ -192,34 +196,42 @@ def format_duration(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    with using_locale(locale_option(argv)):
+        return _run(argv)
+
+
+def _run(argv: list[str] | None) -> int:
     global WSL_DISTRO
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wsl-distro", default=WSL_DISTRO)
-    parser.add_argument("--jobs", type=int, default=os.environ.get("ROUTERFW_TEST_JOBS", "4"))
-    parser.add_argument("--menu", action="store_true", help="choose settings before starting")
-    args = parser.parse_args()
+    parser = argparse.ArgumentParser(description=text("gate_desc"))
+    add_locale_option(parser)
+    parser.add_argument("--wsl-distro", default=WSL_DISTRO, help=text("gate_help_distro", default=WSL_DISTRO))
+    parser.add_argument("--jobs", type=int, default=os.environ.get("ROUTERFW_TEST_JOBS", "4"),
+                        help=text("gate_help_jobs"))
+    parser.add_argument("--menu", action="store_true", help=text("gate_help_menu"))
+    args = parser.parse_args(argv)
     if args.menu:
         try:
-            print("TestGate — BAT + WSL")
-            args.wsl_distro = input(f"WSL [{args.wsl_distro}]: ").strip() or args.wsl_distro
-            jobs = input(f"Потоки на набор [{args.jobs}]: ").strip()
+            print(text("gate_menu_title"))
+            args.wsl_distro = input(text("gate_menu_distro", distro=args.wsl_distro)).strip() or args.wsl_distro
+            jobs = input(text("gate_menu_jobs", jobs=args.jobs)).strip()
             if jobs:
                 args.jobs = int(jobs)
-            if input("Запустить? [y/N]: ").strip().lower() not in {"y", "д"}:
+            if input(text("gate_menu_confirm")).strip().lower() not in {"y", "д"}:
                 return 0
         except (EOFError, KeyboardInterrupt):
             return 130
         except ValueError:
-            parser.error("--jobs must be a positive integer")
+            parser.error(text("gate_jobs_invalid"))
     if args.jobs < 1:
-        parser.error("--jobs must be a positive integer")
+        parser.error(text("gate_jobs_invalid"))
     WSL_DISTRO = args.wsl_distro
     ansi = enable_ansi()
     artifacts = artifact_dir()
-    print(f"Testgate logs: {artifacts}", flush=True)
+    print(text("gate_logs", path=artifacts), flush=True)
     gate_started = time.perf_counter()
     suite_jobs = str(args.jobs)
+    suite_locale = language()
 
     results: dict[str, tuple[int, tuple[int, int] | None]] = {}
     elapsed = {"bat": 0.0, "wsl": 0.0}
@@ -253,15 +265,15 @@ def main() -> int:
             linux_root = wsl_repo_path()
             wsl_command = [
                 "wsl.exe", "--distribution", WSL_DISTRO, "--exec", "bash", "-lc",
-                'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" exec bash ./tester.sh',
-                "testgate", linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(), suite_jobs,
+                'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" SYS_LANG="$4" exec bash ./tester.sh',
+                "testgate", linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(), suite_jobs, suite_locale,
             ]
             launch("wsl", wsl_command)
-            print(f"{COLORS['wsl'] if ansi else ''}[WSL] Запущен tester.sh в {WSL_DISTRO}{COLORS['reset'] if ansi else ''}", flush=True)
+            emit("wsl", text("gate_wsl_start", distro=WSL_DISTRO), ansi=ansi)
         except (OSError, RuntimeError) as error:
             distro_error = str(error)
             results["wsl"] = (1, None)
-            message = f"[WSL] Не удалось запустить tester.sh: {distro_error}\n"
+            message = f"[WSL] {text('gate_wsl_failed', error=distro_error)}\n"
             log_handles["wsl"].write(message)
             log_handles["wsl"].flush()
             print(f"{COLORS['fail'] if ansi else ''}{message.rstrip()}{COLORS['reset'] if ansi else ''}", flush=True)
@@ -270,12 +282,12 @@ def main() -> int:
             launch(
                 "bat", ["cmd.exe", "/d", "/c", "call", "tester.bat"],
                 os.environ | {"ROUTERFW_TEST_LOG": str(native_logs["bat"]),
-                              "ROUTERFW_TEST_JOBS": suite_jobs},
+                              "ROUTERFW_TEST_JOBS": suite_jobs, "SYS_LANG": suite_locale},
             )
-            print(f"{COLORS['bat'] if ansi else ''}[BAT] Запущен tester.bat{COLORS['reset'] if ansi else ''}", flush=True)
+            emit("bat", text("gate_bat_start"), ansi=ansi)
         except OSError as error:
             results["bat"] = (1, None)
-            message = f"[BAT] Не удалось запустить tester.bat: {error}\n"
+            message = f"[BAT] {text('gate_bat_failed', error=error)}\n"
             log_handles["bat"].write(message)
             log_handles["bat"].flush()
             print(f"{COLORS['fail'] if ansi else ''}{message.rstrip()}{COLORS['reset'] if ansi else ''}", flush=True)
@@ -324,7 +336,7 @@ def main() -> int:
         for name, process in processes.items():
             elapsed[name] = finished.get(name, (0, time.perf_counter() - started[name]))[1]
             results[name] = (process.returncode or 1, parse_summary(tails[name]))
-        print("\n[WARN] Testgate остановлен пользователем; частичные логи сохранены.", flush=True)
+        print("\n[WARN] " + text("gate_interrupted"), flush=True)
         return_code = 130
     finally:
         for handle in log_handles.values():
@@ -343,20 +355,22 @@ def main() -> int:
         return_code = 0 if all_ok else 1
 
     if slowest:
-        print("Самые долгие проверки:", *slowest, sep="\n", flush=True)
+        print(text("gate_slowest"), *slowest, sep="\n", flush=True)
     final_lines = []
     for name in ("bat", "wsl"):
         code, summary = results.get(name, (1, None))
-        display = f"{summary[0]} OK / {summary[1]} FAIL" if summary else "сводка не найдена"
+        display = f"{summary[0]} OK / {summary[1]} FAIL" if summary else text("gate_no_summary")
         color = COLORS["ok"] if code == 0 and summary and summary[1] == 0 else COLORS["fail"]
         final_lines.append((
             color if ansi else "",
-            f"[{name.upper()}] exit={code}; {display}; время {format_duration(elapsed[name])}",
+            f"[{name.upper()}] " + text("gate_suite_result", code=code, counts=display,
+                                     duration=format_duration(elapsed[name])),
             COLORS["reset"] if ansi else "",
         ))
     final_lines.append((
         COLORS["ok"] if all_ok and ansi else (COLORS["fail"] if ansi else ""),
-        f"{'PASS' if all_ok else 'FAIL'} — общее время {format_duration(total_elapsed)}; логи: {artifacts}",
+        text("gate_result", result="PASS" if all_ok else "FAIL",
+             duration=format_duration(total_elapsed), path=artifacts),
         COLORS["reset"] if ansi else "",
     ))
     for prefix, message, suffix in final_lines:
@@ -365,4 +379,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    configure_redirected_utf8()
     raise SystemExit(main())

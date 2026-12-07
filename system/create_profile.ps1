@@ -56,64 +56,8 @@ Initialize-HelperMessages $Lang
 
 # --- СЛОВАРЬ (DICTIONARY) ---
 $L = @{}
-if ($Lang -eq "RU") {
-    $L.HeaderTitle    = "UNIVERSAL Profile Creator (v2.30 UX++)"
-    $L.StructureLabel = "СТРУКТУРА ТИПОВОГО ИМЕНИ ПРОШИВКИ:"
-    $L.PathLabel      = "ПУТЬ: "
-    $L.PromptSelect   = "Выберите номер"
-    $L.PromptBack     = "Назад"
-    $L.PromptExit     = "Выход"
-    $L.ErrInput       = "Ошибка: Некорректный ввод."
-    $L.Step1_Title    = "Шаг 1: Выбор источника прошивки"
-    $L.Step1_OW       = "OpenWrt (Официальная, стабильная)"
-    $L.Step1_IW       = "ImmortalWrt (Больше пакетов, оптимизации)"
-    $L.Step2_Title    = "Шаг 2: Выбор релиза"
-    $L.Step2_Fetch    = "Получение списка..."
-    $L.Step3_Title    = "Шаг 3: Выбор Target"
-    $L.Step4_Title    = "Шаг 4: Выбор Subtarget"
-    $L.Step5_Title    = "Шаг 5: Выбор модели устройства"
-    $L.Step5_Err      = "Ошибка загрузки profiles.json."
-    $L.Step6_Title    = "Шаг 6: Финализация"
-    $L.Step6_ErrIB    = "ОШИБКА: ImageBuilder не найден!"
-    $L.Step6_Mirror   = "Откуда скачать ImageBuilder? Меняется только сервер загрузки, не версия и не устройство:"
-    $L.Step6_DefPkgs  = "Пакеты по умолчанию:"
-    $L.Step6_AddPkgs  = "Дополнительные пакеты через пробел (Enter: добавить luci, Z: назад)"
-    $L.Step6_FileName = "Имя файла без .conf (Enter: имя в скобках, Z: назад)"
-    $L.Step6_Exists   = "[!] Профиль уже существует:"
-    $L.Step6_Overwrite= "Заменить существующий профиль? y: заменить; Enter: сохранить старый и выбрать другое имя"
-    $L.Step6_Saved    = "Конфиг успешно сохранен:"
-    $L.FinalAction    = "Enter: создать ещё один профиль; 0: выйти"
-} else {
-    $L.HeaderTitle    = "UNIVERSAL Profile Creator (v2.28 UX+)"
-    $L.StructureLabel = "TYPICAL FIRMWARE FILENAME STRUCTURE:"
-    $L.PathLabel      = "PATH: "
-    $L.PromptSelect   = "Select number"
-    $L.PromptBack     = "Back"
-    $L.PromptExit     = "Exit"
-    $L.ErrInput       = "Error: Invalid input."
-    $L.Step1_Title    = "Step 1: Firmware Source Selection"
-    $L.Step1_OW       = "OpenWrt (Official, stable)"
-    $L.Step1_IW       = "ImmortalWrt (More packages, optimized)"
-    $L.Step2_Title    = "Step 2: Release Selection"
-    $L.Step2_Fetch    = "Fetching list..."
-    $L.Step3_Title    = "Step 3: Target Selection"
-    $L.Step4_Title    = "Step 4: Subtarget Selection"
-    $L.Step5_Title    = "Step 5: Device Model Selection"
-    $L.Step5_Err      = "Error loading profiles.json."
-    $L.Step6_Title    = "Step 6: Finalization"
-    $L.Step6_ErrIB    = "ERROR: ImageBuilder not found!"
-    $L.Step6_Mirror   = "Where should ImageBuilder be downloaded from? Only the download server changes, not the release or device:"
-    $L.Step6_DefPkgs  = "Default packages:"
-    $L.Step6_AddPkgs  = "Additional package names separated by spaces (Enter: add luci; Z: go back)"
-    $L.Step6_FileName = "Profile filename without .conf (Enter: use the name in brackets; Z: go back)"
-    $L.Step6_Exists   = "[!] Profile already exists:"
-    $L.Step6_Overwrite= "Replace the existing profile? y: replace; Enter: keep it and choose a different name"
-    $L.Step6_Saved    = "Config successfully saved:"
-    $L.FinalAction    = "Enter: create another profile; 0: exit"
-}
-
-foreach ($key in @($L.Keys)) {
-    $L[$key] = Get-HelperText "Wizard_$key" $L[$key]
+foreach ($key in @('HeaderTitle', 'StructureLabel', 'PathLabel', 'PromptSelect', 'PromptBack', 'PromptExit', 'ErrInput', 'Step1_Title', 'Step1_OW', 'Step1_IW', 'Step2_Title', 'Step2_Fetch', 'Step3_Title', 'Step4_Title', 'Step5_Title', 'Step5_Err', 'Step6_Title', 'Step6_ErrIB', 'Step6_Mirror', 'Step6_DefPkgs', 'Step6_AddPkgs', 'Step6_FileName', 'Step6_Exists', 'Step6_Overwrite', 'Step6_Saved', 'FinalAction')) {
+    $L[$key] = Get-HelperText "Wizard_$key"
 }
 if (-not $L.PathLabel.EndsWith(" ")) { $L.PathLabel += " " }
 
@@ -232,17 +176,17 @@ function Get-SourceDetails($Source) {
     switch ($Source) {
         "OpenWrt" { return @{ BaseUrl = "https://downloads.openwrt.org"; RepoUrl = "https://github.com/openwrt/openwrt.git" } }
         "ImmortalWrt" { return @{ BaseUrl = "https://downloads.immortalwrt.org"; RepoUrl = "https://github.com/immortalwrt/immortalwrt.git" } }
-        default { throw (Get-HelperText Wizard_SourceUnsupported "Unsupported firmware source: $Source" @($Source)) }
+        default { throw (Get-HelperText Wizard_SourceUnsupported @($Source)) }
     }
 }
 
 function Get-ProfilePackages($Data, [string]$ModelID) {
     if (-not $Data -or -not ($Data.default_packages -is [array]) -or -not $Data.profiles -or
-        -not $Data.profiles.PSObject.Properties[$ModelID]) { throw (Get-HelperText Wizard_NoProfile "Invalid profiles.json or missing profile: $ModelID" @($ModelID)) }
+        -not $Data.profiles.PSObject.Properties[$ModelID]) { throw (Get-HelperText Wizard_NoProfile @($ModelID)) }
     $profile = $Data.profiles.PSObject.Properties[$ModelID].Value
     $devicePackages = @($profile.device_packages | Where-Object { $_ -is [string] })
     if ($profile.device_packages -and $devicePackages.Count -ne @($profile.device_packages).Count) {
-        throw (Get-HelperText Wizard_DevicePackages "Invalid device_packages for profile: $ModelID" @($ModelID))
+        throw (Get-HelperText Wizard_DevicePackages @($ModelID))
     }
     $remove = @($devicePackages | Where-Object { $_.StartsWith('-') } | ForEach-Object { $_.Substring(1) })
     $add = @($devicePackages | Where-Object { -not $_.StartsWith('-') })
@@ -284,13 +228,13 @@ function Get-TargetArch([string]$Target, [string]$Subtarget) {
         '*64*' { 'aarch64_generic' }
         default { $null }
     }
-    if ([string]::IsNullOrWhiteSpace($arch)) { throw (Get-HelperText Wizard_TargetUnsupported "Unsupported target architecture: $Target/$Subtarget" @($Target, $Subtarget)) }
+    if ([string]::IsNullOrWhiteSpace($arch)) { throw (Get-HelperText Wizard_TargetUnsupported @($Target, $Subtarget)) }
     return $arch
 }
 
 function Get-ImageBuilderUrl([string]$Source, [string]$FinalUrl, [string]$Html, [string]$Mirror) {
     $match = [regex]::Match($Html, 'href="((openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst))"')
-    if (-not $match.Success) { throw (Get-HelperText Wizard_NoImageBuilder "ImageBuilder archive is missing") }
+    if (-not $match.Success) { throw (Get-HelperText Wizard_NoImageBuilder) }
     $url = "$FinalUrl$($match.Groups[1].Value)"
     if ($Source -eq "ImmortalWrt") {
         switch ($Mirror) {
@@ -308,7 +252,7 @@ function Normalize-ProfileName([string]$Value, [string]$Default) {
         $Value.Trim().ToLower() -replace '[\s\-\.]+', '_' -replace '[^a-z0-9_]', ''
     }
     if ([string]::IsNullOrWhiteSpace($name) -or $name -eq '.' -or $name -eq '..') {
-        throw (Get-HelperText Wizard_BadName "Profile name must contain at least one ASCII letter, digit, or underscore")
+        throw (Get-HelperText Wizard_BadName)
     }
     return $name
 }
@@ -384,9 +328,9 @@ CONFIG_CCACHE_DIR="/ccache"'
 }
 
 function Write-ProfileSafely([string]$Path, [string]$Content, [switch]$AllowOverwrite) {
-    if ((Test-Path -LiteralPath $Path) -and -not $AllowOverwrite) { throw (Get-HelperText Wizard_OverwriteUnauthorized "Profile already exists; overwrite was not authorized") }
+    if ((Test-Path -LiteralPath $Path) -and -not $AllowOverwrite) { throw (Get-HelperText Wizard_OverwriteUnauthorized) }
     $parent = Split-Path -Parent $Path
-    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw (Get-HelperText Wizard_NoOutputDirectory "Profile output directory is missing") }
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw (Get-HelperText Wizard_NoOutputDirectory) }
     $temporaryPath = Join-Path $parent ("." + [System.IO.Path]::GetFileName($Path) + "." + [guid]::NewGuid().ToString("N") + ".tmp")
     try {
         [System.IO.File]::WriteAllText($temporaryPath, $Content, (New-Object System.Text.UTF8Encoding($false)))
@@ -452,6 +396,7 @@ $Step = 1
                 # Сброс состояния при возврате в начало
                 $GlobalState.Source = $null
                 Show-Header "$($L.Step1_Title)" 1
+                Write-Host (Get-HelperText Wizard_ExplainSource)
                 Write-Host " 1. $($L.Step1_OW)"
                 Write-Host " 2. $($L.Step1_IW)"
                 $sel = Read-Selection -MaxCount 2 -AllowBack $false
@@ -470,6 +415,7 @@ $Step = 1
             2 {
                 $GlobalState.Release = $null
                 Show-Header "$($L.Step2_Title) ($($GlobalState.Source))" 2
+                Write-Host (Get-HelperText Wizard_ExplainRelease)
                 Write-Host "$($L.Step2_Fetch)"
                 $url = "$($GlobalState.BaseUrl)/releases/"
                 $html = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
@@ -488,6 +434,7 @@ $Step = 1
             3 {
                 $GlobalState.Target = $null
                 Show-Header "$($L.Step3_Title)" 3
+                Write-Host (Get-HelperText Wizard_ExplainTarget)
                 $rel = $GlobalState.Release
                 $baseUrl = $GlobalState.BaseUrl
                 # Формируем URL в зависимости от того, релиз это или снапшот
@@ -524,6 +471,7 @@ $Step = 1
                     continue
                 } else {
                     Show-Header "$($L.Step4_Title)" 4
+                    Write-Host (Get-HelperText Wizard_ExplainSubtarget)
                     for ($i=0; $i -lt $subtargets.Count; $i++) { Write-Host (" {0,2}. {1}" -f ($i+1), $subtargets[$i]) }
                     $idx = Read-Selection -MaxCount $subtargets.Count
                     if ($idx -eq -1) { $Step--; continue }
@@ -536,6 +484,7 @@ $Step = 1
             5 {
                 $GlobalState.ModelID = $null; $GlobalState.ModelName = $null
                 Show-Header "$($L.Step5_Title)" 5
+                Write-Host (Get-HelperText Wizard_ExplainModel)
                 $finalUrl = "$($GlobalState.CurrentTargetUrl)$($GlobalState.Subtarget)/"
                 $GlobalState.FinalUrl = $finalUrl
                 try {
@@ -578,21 +527,27 @@ $Step = 1
                 if ($folderHtml -match 'href="((openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst))"') {
                     $mirror = "official"
                     if ($GlobalState.Source -eq "ImmortalWrt") {
-                        Write-Host "$($L.Step6_Mirror)`n 1. PKU (mirrors.pku.edu.cn)`n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)`n 3. $(Get-HelperText Wizard_Official Official)`n 4. KyaruCloud (CDN)" -ForegroundColor Yellow
-                        $mirrorPrompt = if ($Lang -eq 'RU') { "Выберите 1–4 (Enter: 1, PKU)" } else { "Choose 1–4 (Enter: 1, PKU)" }
-                        $mirrorSel = Read-Host "`n$(Get-HelperText Wizard_MirrorChoice $mirrorPrompt)"
+                        Write-Host "$($L.Step6_Mirror)`n 1. PKU (mirrors.pku.edu.cn)`n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)`n 3. $(Get-HelperText Wizard_Official)`n 4. KyaruCloud (CDN)" -ForegroundColor Yellow
+
+                        do {
+                            $mirrorSel = Read-Host "`n$(Get-HelperText Wizard_MirrorChoice)"
+                            if ($null -eq $mirrorSel) { exit 1 }
+                            if ($mirrorSel -eq "" -or $mirrorSel -match '^[1-4]$') { break }
+                            Write-Host (Get-HelperText Wizard_ErrInput) -ForegroundColor Red
+                        } while ($true)
                         $mirror = switch ($mirrorSel) { '2' { 'sjtu' } '3' { 'official' } '4' { 'kyaru' } default { 'pku' } }
                     }
                     $GlobalState.IBUrl = Get-ImageBuilderUrl $GlobalState.Source $GlobalState.FinalUrl $folderHtml $mirror
                 } else {
                     Write-Host "$($L.Step6_ErrIB)" -ForegroundColor Red
-                    $ibContinue = if ($Lang -eq 'RU') { "Нажмите Enter, чтобы вернуться к выбору устройства" } else { "Press Enter to return to device selection" }
-                    $null = Read-Host (Get-HelperText Wizard_ReturnDevice $ibContinue)
+
+                    $null = Read-Host (Get-HelperText Wizard_ReturnDevice)
                     $Step--; continue
                 }
 
                 # 2. Обработка пакетов (Объединяем всё в один COMMON_LIST как в образце)
                 Write-Host "$($L.Step6_DefPkgs)`n$($GlobalState.DefPkgs)`n" -ForegroundColor Gray
+                Write-Host (Get-HelperText Wizard_ExplainPackages)
                 $inputPkgs = Read-Host "$($L.Step6_AddPkgs)"
                 if ($inputPkgs.ToLower() -eq 'z') { $GlobalState.LastStep = 6; $Step--; continue }
                 
@@ -612,6 +567,7 @@ $Step = 1
                 $allowOverwrite = $false
                 do {
                     # Навигация
+                    Write-Host (Get-HelperText Wizard_ExplainFilename)
                     Write-Host "`n$($L.Step6_FileName) [$defaultName]: " -NoNewline -ForegroundColor Gray
                     $inputName = Read-Host
                     # continue MainLoop выбрасывает нас из do-while и из switch сразу к началу :MainLoop
@@ -625,6 +581,7 @@ $Step = 1
                     $candidatePath = Join-Path $ProfilesDir "$profileName.conf"
                     if (Test-Path $candidatePath) {
                         Write-Host " $($L.Step6_Exists) $candidatePath" -ForegroundColor Yellow
+                        Write-Host (Get-HelperText Wizard_OverwriteNote)
                         $ovr = Read-Host " $($L.Step6_Overwrite)"
                         if ($ovr.Trim().ToLower() -ne 'y') { continue }
                         $allowOverwrite = $true
@@ -649,12 +606,12 @@ $Step = 1
             } # <-- Закрывает Шаг 6
         } # <-- Закрывает Switch
     } catch {
-        Write-Host "`n$(Get-HelperText Wizard_Fatal "FATAL ERROR: $($_.Exception.Message)" @($_.Exception.Message))" -ForegroundColor Red
+        Write-Host "`n$(Get-HelperText Wizard_Fatal @($_.Exception.Message))" -ForegroundColor Red
         # Redirected stdin has no interactive user and reaches EOF immediately.
         # Prompting for a retry would spin forever, so fail closed instead.
         if ([Console]::IsInputRedirected) { exit 1 }
-        $retryPrompt = if ($Lang -eq 'RU') { "Нажмите Enter, чтобы повторить текущий шаг" } else { "Press Enter to retry the current step" }
-        $null = Read-Host (Get-HelperText Wizard_Retry $retryPrompt)
+
+        $null = Read-Host (Get-HelperText Wizard_Retry)
     }
 } # <-- Закрывает While
-# checksum:MD5=0d081368265b22dc13a72ae3ef981044
+# checksum:MD5=ac0210cbe1bfdcfbecb88e9128bf33c7

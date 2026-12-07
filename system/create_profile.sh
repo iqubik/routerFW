@@ -27,13 +27,13 @@ else Lang="$DetectedLang"; fi
 
 # shellcheck source=system/lang/helper.sh
 source "${BASH_SOURCE[0]%/*}/lang/helper.sh"
-hui_init "$Lang"
+hui_init "$Lang" || exit 1
 
 # --- ПРОВЕРКА ЗАВИСИМОСТЕЙ ---
 if [ "${1:-}" != --contract-test ]; then
 for cmd in curl jq; do
     if ! command -v $cmd &> /dev/null; then
-        echo -e "${C_RED}$(hui Wizard_Dependency "Error: '$cmd' not found. Install it (sudo apt install $cmd)" "$cmd")${C_RST}"
+        echo -e "${C_RED}$(hui Wizard_Dependency "$cmd")${C_RST}"
         exit 1
     fi
 done
@@ -41,63 +41,8 @@ fi
 
 # --- СЛОВАРЬ ---
 declare -A L
-if [ "$Lang" == "RU" ]; then
-    L[HeaderTitle]="UNIVERSAL Profile Creator (v2.30 UX++)"
-    L[StructureLabel]="СТРУКТУРА ТИПОВОГО ИМЕНИ ПРОШИВКИ:"
-    L[PathLabel]="ПУТЬ: "
-    L[PromptSelect]="Выберите номер"
-    L[PromptBack]="Назад"
-    L[PromptExit]="Выход"
-    L[ErrInput]="Ошибка: Некорректный ввод."
-    L[Step1_Title]="Шаг 1: Выбор источника прошивки"
-    L[Step1_OW]="OpenWrt (Официальная, стабильная)"
-    L[Step1_IW]="ImmortalWrt (Больше пакетов, оптимизации)"
-    L[Step2_Title]="Шаг 2: Выбор релиза"
-    L[Step2_Fetch]="Получение списка..."
-    L[Step3_Title]="Шаг 3: Выбор Target"
-    L[Step4_Title]="Шаг 4: Выбор Subtarget"
-    L[Step5_Title]="Шаг 5: Выбор модели устройства"
-    L[Step5_Err]="Ошибка загрузки profiles.json."
-    L[Step6_Title]="Шаг 6: Финализация"
-    L[Step6_ErrIB]="ОШИБКА: ImageBuilder не найден!"
-    L[Step6_Mirror]="Откуда скачать ImageBuilder? Меняется только сервер загрузки, не версия и не устройство:"
-    L[Step6_DefPkgs]="Пакеты по умолчанию:"
-    L[Step6_AddPkgs]="Дополнительные пакеты через пробел (Enter: добавить luci, Z: назад)"
-    L[Step6_FileName]="Имя файла без .conf (Enter: имя в скобках, Z: назад)"
-    L[Step6_Exists]="[!] Профиль уже существует:"
-    L[Step6_Overwrite]="Заменить существующий профиль? y: заменить; Enter: сохранить старый и выбрать другое имя"
-    L[Step6_Saved]="Конфиг успешно сохранен:"
-    L[FinalAction]="Enter: создать ещё один профиль; 0: выйти"
-else
-    L[HeaderTitle]="UNIVERSAL Profile Creator (v2.30 UX+)"
-    L[StructureLabel]="TYPICAL FIRMWARE FILENAME STRUCTURE:"
-    L[PathLabel]="PATH: "
-    L[PromptSelect]="Select number"
-    L[PromptBack]="Back"
-    L[PromptExit]="Exit"
-    L[ErrInput]="Error: Invalid input."
-    L[Step1_Title]="Step 1: Firmware Source Selection"
-    L[Step1_OW]="OpenWrt (Official, stable)"
-    L[Step1_IW]="ImmortalWrt (More packages, optimized)"
-    L[Step2_Title]="Step 2: Release Selection"
-    L[Step2_Fetch]="Fetching list..."
-    L[Step3_Title]="Step 3: Target Selection"
-    L[Step4_Title]="Step 4: Subtarget Selection"
-    L[Step5_Title]="Step 5: Device Model Selection"
-    L[Step5_Err]="Error loading profiles.json."
-    L[Step6_Title]="Step 6: Finalization"
-    L[Step6_ErrIB]="ERROR: ImageBuilder not found!"
-    L[Step6_Mirror]="Where should ImageBuilder be downloaded from? Only the download server changes, not the release or device:"
-    L[Step6_DefPkgs]="Default packages:"
-    L[Step6_AddPkgs]="Additional package names separated by spaces (Enter: add luci; Z: go back)"
-    L[Step6_FileName]="Profile filename without .conf (Enter: use the name in brackets; Z: go back)"
-    L[Step6_Exists]="[!] Profile already exists:"
-    L[Step6_Overwrite]="Replace the existing profile? y: replace; Enter: keep it and choose a different name"
-    L[Step6_Saved]="Config successfully saved:"
-    L[FinalAction]="Enter: create another profile; 0: exit"
-fi
-for key in "${!L[@]}"; do
-    L[$key]=$(hui "Wizard_$key" "${L[$key]}")
+for key in HeaderTitle StructureLabel PathLabel PromptSelect PromptBack PromptExit ErrInput Step1_Title Step1_OW Step1_IW Step2_Title Step2_Fetch Step3_Title Step4_Title Step5_Title Step5_Err Step6_Title Step6_ErrIB Step6_Mirror Step6_DefPkgs Step6_AddPkgs Step6_FileName Step6_Exists Step6_Overwrite Step6_Saved FinalAction; do
+    L[$key]=$(hui "Wizard_$key")
 done
 [[ "${L[PathLabel]}" == *" " ]] || L[PathLabel]+=" "
 
@@ -160,20 +105,27 @@ show_header() {
     echo -e "${C_GRY}--------------------------------------------------------------------------${C_RST}"
 }
 
+# Use an output variable for a device index. Bash status codes wrap above 255.
 read_selection() {
     local max=$1
     local allow_back=${2:-true}
+    local input_val
+    WIZARD_SELECTION=
     while true; do
         echo -ne "\n${C_YEL}${L[PromptSelect]} (1-$max)"
         [ "$allow_back" == "true" ] && echo -ne ", [Z] ${L[PromptBack]}"
         echo -ne ", [0] ${L[PromptExit]}: ${C_RST}"
-        read -r input_val
-        input_val=$(echo "$input_val" | xargs)
+        read -r input_val || exit 1
+        input_val="${input_val#"${input_val%%[![:space:]]*}"}"
+        input_val="${input_val%"${input_val##*[![:space:]]}"}"
         [ "$input_val" == "0" ] && exit 0
-        input_val_lower=$(echo "$input_val" | tr '[:upper:]' '[:lower:]')
-        [ "$allow_back" == "true" ] && [ "$input_val_lower" == "z" ] && return 255
-        if [[ "$input_val" =~ ^[0-9]+$ ]] && [ "$input_val" -ge 1 ] && [ "$input_val" -le "$max" ]; then
-            return "$input_val"
+        [ "$allow_back" == "true" ] && [[ "${input_val,,}" == z ]] && return 255
+        if [[ "$input_val" =~ ^[0-9]{1,9}$ ]]; then
+            local index_value=$((10#$input_val))
+            if (( index_value >= 1 && index_value <= max )); then
+                WIZARD_SELECTION="$index_value"
+                return 0
+            fi
         fi
         echo -e "${C_RED}${L[ErrInput]}${C_RST}"
     done
@@ -183,7 +135,7 @@ source_details() {
     case "$1" in
         OpenWrt) printf '%s\n' 'https://downloads.openwrt.org' 'https://github.com/openwrt/openwrt.git' ;;
         ImmortalWrt) printf '%s\n' 'https://downloads.immortalwrt.org' 'https://github.com/immortalwrt/immortalwrt.git' ;;
-        *) printf '%s\n' "$(hui Wizard_SourceUnsupported "Unsupported firmware source: $1" "$1")" >&2; return 2 ;;
+        *) printf '%s\n' "$(hui Wizard_SourceUnsupported "$1")" >&2; return 2 ;;
     esac
 }
 
@@ -192,7 +144,7 @@ target_arch() {
         ramips) echo mipsel_24kc ;;
         ath79|ar71xx|lantiq|realtek) echo mips_24kc ;;
         x86) [ "$2" = 64 ] && echo x86_64 || echo i386_pentium4 ;;
-        mediatek) [[ "$2" =~ mt798|mt7622|filogic ]] && echo aarch64_cortex-a53 || { [ "$2" = mt7623 ] && echo arm_cortex-a7_neon-vfpv4 || { printf '%s\n' "$(hui Wizard_TargetUnsupported "Unsupported target architecture: $1/$2" "$1" "$2")" >&2; return 2; }; } ;;
+        mediatek) [[ "$2" =~ mt798|mt7622|filogic ]] && echo aarch64_cortex-a53 || { [ "$2" = mt7623 ] && echo arm_cortex-a7_neon-vfpv4 || { printf '%s\n' "$(hui Wizard_TargetUnsupported "$1" "$2")" >&2; return 2; }; } ;;
         mvebu) [ "$2" = cortexa72 ] && echo aarch64_cortex-a72 || echo arm_cortex-a9_vfpv3-d16 ;;
         ipq40xx) echo arm_cortex-a7_neon-vfpv4 ;;
         ipq806x) echo arm_cortex-a15_neon-vfpv4 ;;
@@ -201,7 +153,7 @@ target_arch() {
         sunxi) echo arm_cortex-a7_neon-vfpv4 ;;
         layerscape) [ "$2" = 64b ] && echo aarch64_generic || echo arm_cortex-a7_neon-vfpv4 ;;
         *64*) echo aarch64_generic ;;
-        *) printf '%s\n' "$(hui Wizard_TargetUnsupported "Unsupported target architecture: $1/$2" "$1" "$2")" >&2; return 2 ;;
+        *) printf '%s\n' "$(hui Wizard_TargetUnsupported "$1" "$2")" >&2; return 2 ;;
     esac
 }
 
@@ -283,14 +235,14 @@ EOF
 
 write_profile_safely() {
     local path="$1" content="$2" allow_overwrite="${3:-no}" tmp_file
-    [ -d "$(dirname "$path")" ] || { printf '%s\n' "$(hui Wizard_NoOutputDirectory "Profile output directory is missing")" >&2; return 2; }
-    [ ! -e "$path" ] || [ "$allow_overwrite" = yes ] || { printf '%s\n' "$(hui Wizard_OverwriteUnauthorized "Profile already exists; overwrite was not authorized")" >&2; return 2; }
+    [ -d "$(dirname "$path")" ] || { printf '%s\n' "$(hui Wizard_NoOutputDirectory)" >&2; return 2; }
+    [ ! -e "$path" ] || [ "$allow_overwrite" = yes ] || { printf '%s\n' "$(hui Wizard_OverwriteUnauthorized)" >&2; return 2; }
     tmp_file=$(mktemp "${path}.tmp.XXXXXX") || return 2
     if ! printf '%s\n' "$content" >"$tmp_file"; then rm -f -- "$tmp_file"; return 2; fi
     if [ "$allow_overwrite" = yes ]; then
         mv -f -- "$tmp_file" "$path"
     else
-        if ! ln -- "$tmp_file" "$path"; then rm -f -- "$tmp_file"; printf '%s\n' "$(hui Wizard_OverwriteUnauthorized "Profile already exists; overwrite was not authorized")" >&2; return 2; fi
+        if ! ln -- "$tmp_file" "$path"; then rm -f -- "$tmp_file"; printf '%s\n' "$(hui Wizard_OverwriteUnauthorized)" >&2; return 2; fi
         rm -f -- "$tmp_file"
     fi
 }
@@ -339,8 +291,10 @@ while true; do
     case $STEP in
         1) # Выбор источника
             SOURCE=""; show_header "${L[Step1_Title]}" 1
+            printf '%s\n' "$(hui Wizard_ExplainSource)"
             echo " 1. ${L[Step1_OW]}"; echo " 2. ${L[Step1_IW]}"
-            read_selection 2 false; sel=$?
+            read_selection 2 false
+            sel=$WIZARD_SELECTION
             [ $sel -eq 1 ] && SOURCE="OpenWrt" || SOURCE="ImmortalWrt"
             mapfile -t source_data < <(source_details "$SOURCE") || exit 2
             BASE_URL="${source_data[0]}"; REPO_URL="${source_data[1]}"
@@ -348,23 +302,25 @@ while true; do
             ;;
         2) # Выбор релиза
             RELEASE=""; show_header "${L[Step2_Title]} ($SOURCE)" 2
+            printf '%s\n' "$(hui Wizard_ExplainRelease)"
             echo -e "${L[Step2_Fetch]}"
             html=$(curl -s "$BASE_URL/releases/")
             # Парсинг ссылок вида "23.05.0/" или "snapshots/"
             releases=($(echo "$html" | grep -oE 'href="([0-9]{2}\.[0-9]{2}\.[^"/]+/|snapshots/)"' | sed -E 's/href="([^"/]+)\/?"/\1/' | sort -rV | uniq))
             for i in "${!releases[@]}"; do printf " %2d. %s\n" "$((i+1))" "${releases[$i]}"; done
-            read_selection "${#releases[@]}"; idx=$?
-            if [ $idx -eq 255 ]; then ((STEP--)); continue; fi
+            if ! read_selection "${#releases[@]}"; then ((STEP--)); continue; fi
+            idx=$WIZARD_SELECTION
             RELEASE="${releases[$((idx-1))]}"; LAST_STEP=2; ((STEP++))
             ;;
         3) # Выбор Target
             TARGET=""; show_header "${L[Step3_Title]}" 3
+            printf '%s\n' "$(hui Wizard_ExplainTarget)"
             [ "$RELEASE" == "snapshots" ] && t_url="$BASE_URL/snapshots/targets/" || t_url="$BASE_URL/releases/$RELEASE/targets/"
             html=$(curl -s "$t_url")
             targets=($(echo "$html" | grep -oE 'href="([^"\./ ]+/)"' | sed 's/href="//;s/\/"//' | grep -vE 'backups|kmodindex|parent'))
             for i in "${!targets[@]}"; do printf " %2d. %s\n" "$((i+1))" "${targets[$i]}"; done
-            read_selection "${#targets[@]}"; idx=$?
-            if [ $idx -eq 255 ]; then ((STEP--)); continue; fi
+            if ! read_selection "${#targets[@]}"; then ((STEP--)); continue; fi
+            idx=$WIZARD_SELECTION
             TARGET="${targets[$((idx-1))]}"; LAST_STEP=3; ((STEP++))
             ;;
         4) # Выбор Subtarget
@@ -378,14 +334,16 @@ while true; do
                 SUBTARGET="${subtargets[0]:-generic}"; LAST_STEP=4; ((STEP++)); continue
             else
                 show_header "${L[Step4_Title]}" 4
+                printf '%s\n' "$(hui Wizard_ExplainSubtarget)"
                 for i in "${!subtargets[@]}"; do printf " %2d. %s\n" "$((i+1))" "${subtargets[$i]}"; done
-                read_selection "${#subtargets[@]}"; idx=$?
-                if [ $idx -eq 255 ]; then ((STEP--)); continue; fi
+                if ! read_selection "${#subtargets[@]}"; then ((STEP--)); continue; fi
+                idx=$WIZARD_SELECTION
                 SUBTARGET="${subtargets[$((idx-1))]}"; LAST_STEP=4; ((STEP++))
             fi
             ;;
         5) # Модель и Пакеты
             MODEL_ID=""; MODEL_NAME=""; show_header "${L[Step5_Title]}" 5
+            printf '%s\n' "$(hui Wizard_ExplainModel)"
             FINAL_URL="${FINAL_BASE_URL}${SUBTARGET}/"
             p_json=$(curl -s "${FINAL_URL}profiles.json")
             if [ -z "$p_json" ] || [ "$p_json" == "null" ]; then 
@@ -403,8 +361,8 @@ while true; do
                 printf " %3d. %s (%s)\n" "$((i+1))" "$title" "$id"
             done
             
-            read_selection "${#profile_ids[@]}"; idx=$?
-            if [ $idx -eq 255 ]; then LAST_STEP=5; ((STEP--)); continue; fi
+            if ! read_selection "${#profile_ids[@]}"; then LAST_STEP=5; ((STEP--)); continue; fi
+            idx=$WIZARD_SELECTION
             
             MODEL_ID="${profile_ids[$((idx-1))]}"
             # Повторяем логику для сохранения имени модели
@@ -428,10 +386,12 @@ while true; do
             if [ -n "$ib_file" ]; then
                 IB_URL="${FINAL_URL}${ib_file}"
                 if [ "$SOURCE" == "ImmortalWrt" ]; then
-                    echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official Official)\n 4. KyaruCloud (CDN)"
-                    mirror_prompt="Choose 1–4 (Enter: 1, PKU)"
-                    if [ "$Lang" = RU ]; then mirror_prompt="Выберите 1–4 (Enter: 1, PKU)"; fi
-                    read -r -p "$(hui Wizard_MirrorChoice "$mirror_prompt"): " m_sel
+                    echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official)\n 4. KyaruCloud (CDN)"
+                    while true; do
+                        read -r -p "$(hui Wizard_MirrorChoice): " m_sel || exit 1
+                        [[ "${m_sel:-1}" =~ ^[1-4]$ ]] && break
+                        printf '%s\n' "${L[ErrInput]}"
+                    done
                     case "${m_sel:-1}" in
                         2) IB_URL="${IB_URL/downloads.immortalwrt.org/mirrors.sjtug.sjtu.edu.cn/immortalwrt}" ;;
                         3) ;; # Official — не меняем
@@ -441,15 +401,14 @@ while true; do
                 fi
             else
                 echo -e "${C_RED}${L[Step6_ErrIB]}${C_RST}"
-                ib_continue="Press Enter to return to device selection"
-                if [ "$Lang" = RU ]; then ib_continue="Нажмите Enter, чтобы вернуться к выбору устройства"; fi
-                read -r -p "$(hui Wizard_ReturnDevice "$ib_continue") " _
+                read -r -p "$(hui Wizard_ReturnDevice) " _ || exit 1
                 ((STEP--)); continue
             fi
 
             echo -e "${C_GRY}${L[Step6_DefPkgs]}\n$DEF_PKGS\n${C_RST}"
+            printf '%s\n' "$(hui Wizard_ExplainPackages)"
             echo -ne "${C_YEL}${L[Step6_AddPkgs]}: ${C_RST}"
-            read -r input_pkgs
+            read -r input_pkgs || exit 1
             [ "$(echo "$input_pkgs" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue; }
             
             # Объединяем всё в одну строку COMMON_LIST (как в образце)
@@ -457,7 +416,7 @@ while true; do
             FINAL_COMMON_LIST=$(echo "$DEF_PKGS $extra" | xargs -n1 | sort -u | xargs)
 
             # Полный Маппинг архитектуры (Mirror PS1)
-            ARCH=$(target_arch "$TARGET" "$SUBTARGET") || { echo -e "${C_RED}$(hui Wizard_UnsupportedArch "Unsupported architecture; profile not written.")${C_RST}"; ((STEP--)); continue; }
+            ARCH=$(target_arch "$TARGET" "$SUBTARGET") || { echo -e "${C_RED}$(hui Wizard_UnsupportedArch)${C_RST}"; ((STEP--)); continue; }
 
             # Имя файла (Полное)
             ver_clean=$(echo "$RELEASE" | sed 's/\.//g;s/snapshots/snap/')
@@ -467,15 +426,17 @@ while true; do
             allow_overwrite=no
 
             while true; do
-                echo -ne "\n${C_GRY}${L[Step6_FileName]} [$def_name]: ${C_RST}"
-                read -r input_name
+                printf '\n%s\n' "$(hui Wizard_ExplainFilename)"
+                echo -ne "${C_GRY}${L[Step6_FileName]} [$def_name]: ${C_RST}"
+                read -r input_name || exit 1
                 [ "$(echo "$input_name" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue 2; }
                 [ -z "$input_name" ] && profile_name="$def_name" || profile_name=$(echo "$input_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:]\-\.]+/_/g;s/[^a-z0-9_]//g')
                 conf_path="$PROFILES_DIR/$profile_name.conf"
                 if [ -f "$conf_path" ]; then
                     echo -e " ${C_YEL}${L[Step6_Exists]} $conf_path${C_RST}"
-                    read -r -p " ${L[Step6_Overwrite]}: " ovr
-                    [[ "$ovr" == "y" ]] || continue
+                    printf '%s\n' "$(hui Wizard_OverwriteNote)"
+                    read -r -p " ${L[Step6_Overwrite]}: " ovr || exit 1
+                    [[ "${ovr,,}" == "y" ]] || continue
                     allow_overwrite=yes
                 fi
                 break
@@ -483,14 +444,14 @@ while true; do
 
             branch=$([ "$RELEASE" == "snapshots" ] && echo "master" || echo "v$RELEASE")
 
-            content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}$(hui Wizard_RenderFailed "Profile render failed")${C_RST}"; ((STEP--)); continue; }
-            write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}$(hui Wizard_SaveFailed "Profile save failed")${C_RST}"; continue; }
+            content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}$(hui Wizard_RenderFailed)${C_RST}"; ((STEP--)); continue; }
+            write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}$(hui Wizard_SaveFailed)${C_RST}"; continue; }
             echo -e "\n${C_GRN}[OK] ${L[Step6_Saved]} $conf_path${C_RST}"
             echo -e "\n${L[FinalAction]}"
-            read -r final_act
+            read -r final_act || exit 0
             [[ "$(echo "$final_act" | xargs)" == "0" ]] && exit 0
             STEP=1
             ;;
     esac
 done
-# checksum:MD5=436c3119381255399249e19474938495
+# checksum:MD5=c2df2dc892116e1c78ace438887a2f9f

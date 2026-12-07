@@ -5,10 +5,12 @@ services:
       context: ..
       dockerfile: system/dockerfile
     environment:
+      - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
       - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - HOST_OUTPUT_DIR=${HOST_OUTPUT_DIR}
     volumes:
+      - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - imagebuilder-cache:/cache
       - ipk-cache:/builder_workspace/dl
       - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-}
@@ -25,10 +27,12 @@ services:
       context: ..
       dockerfile: system/dockerfile.legacy
     environment:
+      - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
       - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - HOST_OUTPUT_DIR=${HOST_OUTPUT_DIR}
     volumes:
+      - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - imagebuilder-cache:/cache
       - ipk-cache:/builder_workspace/dl
       - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-}
@@ -43,4 +47,4 @@ services:
 volumes:
   imagebuilder-cache:
   ipk-cache:
-# checksum:MD5=9a478e326e9d62d26ae825402568cbb0
+# checksum:MD5=34decf1b4bdf5f56248ae5c4ad05fd11

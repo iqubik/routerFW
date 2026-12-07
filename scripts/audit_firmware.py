@@ -13,6 +13,11 @@ import sys
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from functools import partial
+from system.lang.operator import add_locale_option, locale_option, text, using_locale
+
+tr = partial(text, domain="audit")
 AUDIT_DIR = Path(__file__).resolve().parent / "firmware_audit"
 sys.path.insert(0, str(AUDIT_DIR))
 from common import color_enabled, paint
@@ -20,26 +25,30 @@ from common import color_enabled, paint
 IMAGE_TAG = "routerfw-firmware-audit:local"
 CHECKS = ("custom-files", "hooks", "packages", "vermagic", "tree", "runtime")
 CHECK_LABELS = {
-    "SHA256 manifest": "Контрольные суммы",
-    "profiles.json images": "Список образов сборки",
-    "package manifest": "Манифест пакетов сборки",
-    "profile packages": "Пакеты профиля",
-    "snapshot profile": "Профиль в снимке сборки",
-    "current profile": "Текущий профиль",
-    "current custom_files": "Текущие custom files",
-    "current custom_patches": "Текущие custom patches",
-    "current src_packages": "Текущие исходные пакеты",
-    "build config snapshot": "Конфигурация сборки",
-    "profile build options": "Опции сборки профиля",
-    "custom files": "Файлы overlay в прошивке",
-    "hooks": "Hooks",
-    "installed packages": "Установленные пакеты",
-    "module vermagic": "Совместимость модулей с ядром",
-    "selected firmware image": "Целостность выбранного образа",
-    "rootfs tree": "Дерево rootfs",
-    "runtime ELF dependencies": "Запуск динамических программ и библиотеки",
-    "external GCC runtime package": "Файлы runtime-пакета GCC",
+    "SHA256 manifest": "check_sha256",
+    "profiles.json images": "check_profiles_json",
+    "package manifest": "check_manifest",
+    "profile packages": "check_profile_packages",
+    "snapshot profile": "check_snapshot_profile",
+    "current profile": "check_current_profile",
+    "current custom_files": "check_current_custom",
+    "current custom_patches": "check_current_patches",
+    "current src_packages": "check_current_sources",
+    "build config snapshot": "check_build_config",
+    "profile build options": "check_profile_options",
+    "custom files": "check_image_custom",
+    "hooks": "check_hooks",
+    "installed packages": "check_image_packages",
+    "module vermagic": "check_vermagic",
+    "selected firmware image": "check_image_integrity",
+    "rootfs tree": "check_rootfs",
+    "runtime ELF dependencies": "check_runtime",
+    "external GCC runtime package": "check_gcc",
 }
+
+
+def check_label(check):
+    return tr(CHECK_LABELS[check]) if check in CHECK_LABELS else check or tr("summary_check")
 
 
 def audit_summary(report):
@@ -50,39 +59,40 @@ def audit_summary(report):
                 or (not item.get("ok") and item.get("status") not in ("warning", "unverified"))]
     status = report.get("status")
     if status == "fail" or failures:
-        outcome = "НЕ ПРОЙДЕН"
+        outcome = tr("summary_fail")
     elif status == "partial":
-        outcome = "ЧАСТИЧНО ПРОЙДЕН"
+        outcome = tr("summary_partial")
     elif warnings:
-        outcome = "ПРОЙДЕН С ЗАМЕЧАНИЕМ"
+        outcome = tr("summary_warnings")
     else:
-        outcome = "ПРОЙДЕН"
+        outcome = tr("summary_pass")
     lines = [
-        f"Результат: {outcome}",
-        f"Проверено: {len(results)}; успешно: {len(passed)}; замечаний: {len(warnings)}; ошибок: {len(failures)}",
-        f"Профиль: {report.get('profile_id', 'не указан')}",
-        f"Тип сборки: {'Source Builder' if report.get('mode') == 'sourcebuilder' else 'Image Builder' if report.get('mode') == 'imagebuilder' else 'не указан'}",
-        f"Образ: {report.get('image', 'не указан')}",
+        tr("summary_outcome", outcome=outcome),
+        tr("summary_counts", total=len(results), passed=len(passed), warnings=len(warnings), failures=len(failures)),
+        tr("summary_profile", profile=report.get("profile_id", tr("not_set"))),
+        tr("summary_mode", mode={"sourcebuilder": "Source Builder", "imagebuilder": "Image Builder"}.get(
+            report.get("mode"), tr("not_set"))),
+        tr("summary_image", image=report.get("image", tr("not_set"))),
     ]
     tree = next((item for item in results if item.get("check") == "rootfs tree"), None)
     if tree:
         count = re.search(r"(\d+) entries", tree.get("detail", ""))
         if count:
-            lines.append(f"Содержимое rootfs: {int(count.group(1)):,} объектов".replace(",", " "))
+            lines.append(tr("summary_rootfs", count=f"{int(count.group(1)):,}".replace(",", " ")))
     if warnings:
-        lines.append("Замечания:")
+        lines.append(tr("summary_warning_title"))
         for item in warnings:
-            label = CHECK_LABELS.get(item.get("check"), item.get("check", "Проверка"))
+            label = check_label(item.get("check"))
             detail = item.get("detail", "")
             if item.get("check") == "current profile" and detail.startswith("profile drift:"):
-                detail = "профиль менялся после сборки; артефакты сверены со снимком на момент сборки"
+                detail = tr("summary_profile_drift")
             elif item.get("status") == "unverified":
-                detail = f"не подтверждено: {detail}"
+                detail = tr("summary_unverified", detail=detail)
             lines.append(f"  • {label}: {detail}")
     if failures:
-        lines.append("Ошибки:")
+        lines.append(tr("summary_failure_title"))
         for item in failures:
-            label = CHECK_LABELS.get(item.get("check"), item.get("check", "Проверка"))
+            label = check_label(item.get("check"))
             lines.append(f"  • {label}: {item.get('detail', '')}")
     return lines
 
@@ -110,15 +120,16 @@ def profile_ids():
 
 def choose(title, choices, default=None):
     if not choices:
-        raise ValueError(f"Нет доступных вариантов: {title}")
+        raise ValueError(tr("choose_no_options", title=title))
     if default is None:
         default = choices[0]
     colors = color_enabled()
     print(paint(title, "cyan", colors))
     for index, value in enumerate(choices, 1):
-        suffix = " [по умолчанию]" if value == default else ""
+        suffix = tr("default") if value == default else ""
         print(f"{paint(f'{index:2}.', 'blue', colors)} {paint(value, 'green' if value == default else 'cyan', colors)}{suffix}")
-    raw = input(paint("Номер (Enter — вариант по умолчанию): ", "yellow", colors)).strip()
+    prompt = tr("choose_number" if default in choices else "choose_number_required")
+    raw = input(paint(prompt, "yellow", colors)).strip()
     if not raw and default in choices:
         return default
     try:
@@ -127,7 +138,7 @@ def choose(title, choices, default=None):
             return choices[index - 1]
     except (ValueError, IndexError):
         pass
-    raise ValueError("Неверный выбор")
+    raise ValueError(tr("bad_choice"))
 
 
 def image_candidates(collection, profile_id=None, *, prefer_sysupgrade=True):
@@ -164,9 +175,9 @@ def image_candidates(collection, profile_id=None, *, prefer_sysupgrade=True):
 
 
 def select_checks():
-    items = ["полный аудит", "custom files + hooks", "установленные пакеты", "vermagic",
-             "слепок дерева rootfs", "запуск ELF и runtime-библиотеки"]
-    selected = choose("Какие проверки выполнить?", items, items[0])
+    items = [tr(key) for key in ("audit_full", "audit_custom", "audit_packages", "audit_vermagic",
+                                 "audit_tree", "audit_runtime")]
+    selected = choose(tr("audit_choose_checks"), items, items[0])
     return {
         items[0]: CHECKS,
         items[1]: ("custom-files", "hooks", "tree"),
@@ -180,7 +191,7 @@ def select_checks():
 def interactive():
     available = collections()
     labels = [path.relative_to(ROOT).as_posix() for path in available]
-    collection = ROOT / choose("Коллекция прошивок:", labels)
+    collection = ROOT / choose(tr("audit_choose_collection"), labels)
     profiles = profile_ids()
     build_snapshot = collection / "routerfw-build-snapshot.json"
     try:
@@ -188,11 +199,11 @@ def interactive():
         preferred_profile = snapshot.get("profile_id") if isinstance(snapshot, dict) else None
     except (OSError, ValueError):
         preferred_profile = None
-    profile = choose("Профиль для проверки:", profiles, preferred_profile) if profiles else None
+    profile = choose(tr("audit_choose_profile"), profiles, preferred_profile) if profiles else None
     candidates = image_candidates(collection, profile)
     if not candidates:
-        raise ValueError("В коллекции не найден squashfs-sysupgrade образ (.itb/.bin)")
-    image = Path(choose("Образ для вскрытия:", [item.name for item in candidates], candidates[0].name))
+        raise ValueError(tr("audit_no_image"))
+    image = Path(choose(tr("audit_choose_image"), [item.name for item in candidates], candidates[0].name))
     checks = select_checks()
     return collection, image, profile, checks
 
@@ -204,25 +215,25 @@ def docker_path(path, docker_cli):
 
 
 def ensure_docker_image(docker_cli="docker"):
-    print(paint("[DOCKER]", "blue") + " Проверяю/обновляю локальный образ инструментов аудита...")
+    print(paint("[DOCKER]", "blue") + " " + tr("audit_docker_check"))
     command = [docker_cli, "build", "--quiet", "--tag", IMAGE_TAG,
                "--file", docker_path(AUDIT_DIR / "Dockerfile", docker_cli), docker_path(AUDIT_DIR, docker_cli)]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace")
     if result.returncode:
         raise subprocess.CalledProcessError(result.returncode, command, result.stdout, result.stderr)
-    print(paint("[DOCKER] Среда аудита готова.", "blue"))
+    print(paint("[DOCKER] " + tr("audit_docker_ready"), "blue"))
 
 
 def run(collection, image, profile_id=None, checks=CHECKS, report_dir=None, strict_profile=False,
         repo_root=None, package_manifest=None, *, docker_cli="docker"):
     collection, image = Path(collection).resolve(), Path(image).resolve()
     if image.parent != collection or not image.is_file():
-        raise ValueError("Выбранный образ должен быть обычным файлом внутри коллекции")
+        raise ValueError(tr("audit_invalid_image"))
     if not profile_id:
         snapshot = json.loads((collection / "routerfw-build-snapshot.json").read_text(encoding="utf-8"))
         profile_id = snapshot.get("profile_id") if isinstance(snapshot, dict) else None
     if not isinstance(profile_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", profile_id) or ".." in profile_id:
-        raise ValueError("Не удалось безопасно определить профиль; укажите --profile")
+        raise ValueError(tr("audit_invalid_profile"))
     audit_root = Path(repo_root).resolve() if repo_root else ROOT
     if repo_root and (not audit_root.is_relative_to(ROOT.resolve()) or
                       not (audit_root / "profiles" / f"{profile_id}.conf").is_file()):
@@ -288,41 +299,49 @@ def run(collection, image, profile_id=None, checks=CHECKS, report_dir=None, stri
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        print(f"{paint('Аудит не завершён: отчёт не создан или повреждён.', 'red')}")
+        print(paint(tr("audit_report_failed"), "red"))
         return result.returncode or 2
-    print(f"\n{paint('=== Итог проверки прошивки ===', 'cyan')}")
+    print("\n" + paint(tr("audit_report_title"), "cyan"))
     section_color = None
-    for line in audit_summary(report):
+    for index, line in enumerate(audit_summary(report)):
         color = None
-        if line.startswith("Результат:"):
-            color = "red" if "НЕ ПРОЙДЕН" in line else "yellow" if "ЗАМЕЧАНИЕМ" in line or "ЧАСТИЧНО" in line else "green"
-        elif line == "Замечания:":
+        if index == 0:
+            failed = tr("summary_outcome", outcome=tr("summary_fail"))
+            passed = tr("summary_outcome", outcome=tr("summary_pass"))
+            color = "red" if line == failed else "green" if line == passed else "yellow"
+        elif line == tr("summary_warning_title"):
             section_color, color = "yellow", "yellow"
-        elif line == "Ошибки:":
+        elif line == tr("summary_failure_title"):
             section_color, color = "red", "red"
         elif line.startswith("  •"):
             color = section_color
         print(paint(line, color) if color else line)
-    print(f"{paint('Подробный отчёт:', 'green')} {paint(display_path(report_path), 'cyan')}")
+    print(f"{paint(tr('audit_report_path'), 'green')} {paint(display_path(report_path), 'cyan')}")
     if "tree" in checks and report.get("rootfs_tree_sha256"):
-        print(f"{paint('Слепок rootfs:', 'green')} {paint(display_path(report_dir.resolve() / tree_name), 'cyan')}")
+        print(f"{paint(tr('audit_tree_path'), 'green')} {paint(display_path(report_dir.resolve() / tree_name), 'cyan')}")
     return result.returncode
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("collection", nargs="?", type=Path, help="каталог одной сборки из firmware_output")
-    parser.add_argument("--image", type=Path, help="конкретный образ внутри коллекции")
+def main(argv=None):
+    with using_locale(locale_option(argv)):
+        return _main(argv)
+
+
+def _main(argv):
+    parser = argparse.ArgumentParser(description=tr("audit_desc"))
+    add_locale_option(parser)
+    parser.add_argument("collection", nargs="?", type=Path, help=tr("audit_help_collection"))
+    parser.add_argument("--image", type=Path, help=tr("audit_help_image"))
     parser.add_argument("--non-interactive", action="store_true",
-                        help="вернуть ошибку, если коллекция или образ не определены однозначно")
-    parser.add_argument("--profile", help="id профиля; по умолчанию берётся из build snapshot")
+                        help=tr("audit_help_noninteractive"))
+    parser.add_argument("--profile", help=tr("audit_help_profile"))
     parser.add_argument("--strict-profile", action="store_true",
-                        help="считать drift текущего профиля ошибкой")
-    parser.add_argument("--checks", nargs="+", choices=CHECKS, default=None)
-    parser.add_argument("--report-dir", type=Path, help="куда сохранить JSON отчёт и дерево rootfs")
-    args = parser.parse_args()
+                        help=tr("audit_help_strict"))
+    parser.add_argument("--checks", nargs="+", choices=CHECKS, default=None, help=tr("audit_help_checks"))
+    parser.add_argument("--report-dir", type=Path, help=tr("audit_help_report"))
+    args = parser.parse_args(argv)
     if args.non_interactive and args.collection is None:
-        parser.error("--non-interactive требует путь к коллекции или образу")
+        parser.error(tr("audit_requires_collection"))
     try:
         if args.collection is None:
             collection, image, profile, checks = interactive()
@@ -330,7 +349,7 @@ def main():
         source = args.collection if args.collection.is_absolute() else ROOT / args.collection
         if source.is_file():
             if args.image:
-                raise ValueError("Укажите либо позиционный путь к образу, либо каталог с --image")
+                raise ValueError(tr("audit_either_image"))
             image, collection = source.resolve(), source.resolve().parent
         else:
             collection = source.resolve()
@@ -341,9 +360,9 @@ def main():
             elif len(candidates) == 1:
                 image = candidates[0]
             elif candidates and not args.non_interactive:
-                image = collection / choose("Образ для вскрытия:", [item.name for item in candidates], candidates[0].name)
+                image = collection / choose(tr("audit_choose_image"), [item.name for item in candidates], candidates[0].name)
             else:
-                raise ValueError("Не удалось однозначно выбрать образ в коллекции; укажите --image")
+                raise ValueError(tr("audit_ambiguous_image"))
         return run(collection, image, args.profile, args.checks or CHECKS, args.report_dir, args.strict_profile)
     except (EOFError, KeyboardInterrupt):
         return 130

@@ -156,7 +156,7 @@ SRC_PREBUILT_LLVM="auto"        # auto or off
 3.  **[3] 清理源码下载缓存（dl）：**删除已下载的 `.tar.gz` 包归档，释放磁盘空间。
 4.  **[4] 清空 CCACHE：**重置编译器缓存。怀疑出现编译缓存错误时可用。
 5.  **[5] 清理 tmp（包索引）：**删除源码树中的 `tmp/`。适用于依赖更新失败或更改 feeds 后。
-6.  **[6] 完全重置：**最彻底的选项。删除源码、`dl` 缓存和 `ccache`。 SH 完全重置还会删除 `firmware_output/sourcebuilder` 中所选目标的构建产物；BAT 会保留这些产物。确认清理前请核对屏幕上的操作与目标。
+6.  **[6] 完全重置：**最彻底的选项。删除源码、`dl` 缓存和 `ccache`。 SH 和 BAT 完全重置都会删除 `firmware_output/sourcebuilder` 中所选目标的构建产物，并保留 ImageBuilder 的产物。确认清理前请核对屏幕上的操作与目标。
 *   **[9] 全局清理：**菜单项不会执行任何清理。菜单和 CLI 都禁用了 Docker/Podman 全局清理，以免影响其他项目的资源。
 
 ---
@@ -209,4 +209,4 @@ make package/luci-app-samba4/compile V=s
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=c25257fdc7134b10ef4108bd5f34864c
+# checksum:MD5=b0606623a9bb507e616eecf3da7f3fe6

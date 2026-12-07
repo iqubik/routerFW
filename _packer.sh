@@ -4,13 +4,21 @@ set -o pipefail
 
 PACKER_VER="2.7MT"
 # Multi-threaded Base64 Resource Storage (checksum). Версия: PACKER_VER
-bash ./_Builder.sh check-all
-echo -e "${C_LBL}========================================${C_RST}"
+cd "$(dirname "$0")" || exit 1
+# shellcheck source=system/lang/helper.sh
+source system/lang/helper.sh || exit 1
+release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}"
+release_lang="${release_lang%%[-_.@]*}"
+case "${release_lang,,}" in en|ru|fa|zh) ;; *) release_lang=en ;; esac
+hui_init "$release_lang" release || exit 1
+bash ./_Builder.sh "--lang=${release_lang^^}" check-all
 if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
-    read -p "Press Enter to start packing (v${PACKER_VER} SH)..."
+    pack_reply=
+    if ! read -r -p "$(hui Packer_Start) " pack_reply || [[ -n "$pack_reply" && "${pack_reply^^}" != Y ]]; then
+        printf '%s\n' "$(hui Packer_Cancelled)"
+        exit 0
+    fi
 fi
-# Гарантируем работу в папке скрипта
-cd "$(dirname "$0")"
 
 # Настройка цветов
 C_LBL='\033[36m'
@@ -22,7 +30,7 @@ if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
     clear
 fi
 echo -e "${C_LBL}========================================${C_RST}"
-echo -e "  OpenWrt Packer (v${PACKER_VER} Linux)"
+echo -e "  $(hui Packer_Title) (v${PACKER_VER} Linux)"
 echo -e "${C_LBL}========================================${C_RST}"
 echo ""
 
@@ -50,8 +58,18 @@ FILES=(
     "system/lang/en.env"
     "system/lang/fa.env"
     "system/lang/zh.env"
+    "system/lang/helper.en.env"
+    "system/lang/helper.ru.env"
     "system/lang/helper.fa.env"
     "system/lang/helper.zh.env"
+    "system/lang/build.en.env"
+    "system/lang/build.ru.env"
+    "system/lang/build.fa.env"
+    "system/lang/build.zh.env"
+    "system/lang/release.en.env"
+    "system/lang/release.ru.env"
+    "system/lang/release.fa.env"
+    "system/lang/release.zh.env"
     "system/lang/helper.sh"
     "scripts/show_pkgs.sh"
     "_Builder.sh"
@@ -141,7 +159,7 @@ rm -rf "$TEMP_DIR"
 mkdir -p "$TEMP_DIR"
 
 # --- 2. Генерация шапки распаковщика ---
-echo -e "[PACKER] Создание структуры распаковщика..."
+echo -e "[PACKER] $(hui Packer_Structure)"
 
 {
     echo "#!/bin/bash"
@@ -149,18 +167,41 @@ echo -e "[PACKER] Создание структуры распаковщика..
 #  Unpacker (Smart Edition v${PACKER_VER} SH)
 # ========================================================="
     echo ""
-    echo "# Переходим в директорию скрипта"
+    cat << 'EOF'
+release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}"
+release_lang="${release_lang%%[-_.@]*}"
+declare -A RF_RELEASE
+case "${release_lang,,}" in
+EOF
+    for _lang in ru fa zh en; do
+        if [ "$_lang" = en ]; then printf '* )\n'; else printf '%s )\n' "$_lang"; fi
+        while IFS='=' read -r _key _value; do
+            [[ "$_key" == Unpack_* ]] || continue
+            printf 'RF_RELEASE[%s]=%q\n' "$_key" "$_value"
+        done < "system/lang/release.$_lang.env"
+        printf ';;\n'
+    done
+    cat << 'EOF'
+esac
+release_text() {
+    local key="$1"
+    shift
+    printf '%s' "${RF_RELEASE[$key]}"
+    if (( $# )); then printf ' %s' "$@"; fi
+    printf '\n'
+}
+EOF
 } > "$NEW_UNPACKER"
 cat << 'EOF' >> "$NEW_UNPACKER"
 set -e
 
 cd "$(dirname "$0")"
 
-echo "[UNPACKER] Resource check..."
+release_text Unpack_Check
 
 SKIP_DEFAULTS=0
 if [ -f "profiles/personal.flag" ]; then
-    echo "[INFO] Personal installation detected. Preserving protected files; repairing core files only when ROUTERFW_REPAIR=1."
+    release_text Unpack_Personal
     SKIP_DEFAULTS=1
 fi
 
@@ -178,17 +219,17 @@ decode_file() {
                 return 0
             fi
             if [ "${ROUTERFW_REPAIR:-0}" != "1" ]; then
-                echo "[WARN] Modified file preserved: $target"
+                release_text Unpack_Preserved "$target"
                 return 0
             fi
-            echo "[WARN] Existing checksum mismatch, repairing: $target"
+            release_text Unpack_Repair "$target"
             cp -p -- "$target" "${target}.routerfw.bak" 2>/dev/null || cp -- "$target" "${target}.routerfw.bak"
         else
             return 0
         fi
     fi
 
-    echo "[UNPACK] Recover: $target - md5( $hash )"
+    release_text Unpack_Recover "$target - md5( $hash )"
 
     tmp=$(mktemp) || return 1
 
@@ -198,7 +239,7 @@ decode_file() {
     if ! awk -v t="$target" '$0 == "# BEGIN_B64_ " t, $0 == "# END_B64_ " t' "$0" | \
         grep -v "BEGIN_B64_" | grep -v "END_B64_" | base64 -d > "$tmp"; then
         rm -f "$tmp"
-        echo "[ERROR] Failed to decode: $target"
+        release_text Unpack_DecodeFailed "$target" >&2
         return 1
     fi
 
@@ -207,9 +248,9 @@ decode_file() {
         actual_hash="${actual_hash,,}"
         if [ "$actual_hash" != "$hash" ]; then
             rm -f "$tmp"
-            echo "[ERROR] Checksum mismatch: $target"
-            echo "[ERROR] Expected: $hash"
-            echo "[ERROR] Actual:   $actual_hash"
+            release_text Unpack_ChecksumMismatch "$target" >&2
+            release_text Unpack_Expected "$hash" >&2
+            release_text Unpack_Actual "$actual_hash" >&2
             return 1
         fi
     fi
@@ -226,7 +267,7 @@ decode_file() {
 EOF
 
 # --- 3. Многопоточное кодирование ---
-echo -e "[PACKER] Запуск потоков кодирования (${#FILES[@]} файлов)..."
+echo -e "[PACKER] $(hui Packer_Workers) ${#FILES[@]}"
 
 # Возвращает префикс комментария для строки checksum
 checksum_comment_prefix() {
@@ -246,7 +287,7 @@ process_file() {
     local hash_out="$temp_dir/$id.md5"
 
     if [ ! -f "$file" ]; then
-        echo -e "${C_ERR}   [ERROR] Required file '$file' not found.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_MissingInput) $file${C_RST}" >&2
         return 1
     fi
 
@@ -276,7 +317,7 @@ process_file() {
             }
         }' "$file" > "$staged"; then
         rm -f "$staged"
-        echo -e "${C_ERR}   [ERROR] Failed to stage '$file'.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_StageFailed) $file${C_RST}" >&2
         return 1
     fi
 
@@ -284,7 +325,7 @@ process_file() {
     local hash
     if ! hash=$(md5sum < "$staged" | cut -d' ' -f1); then
         rm -f "$staged"
-        echo -e "${C_ERR}   [ERROR] Failed to hash '$file'.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_HashFailed) $file${C_RST}" >&2
         return 1
     fi
     hash="${hash,,}"
@@ -295,7 +336,7 @@ process_file() {
     # Дописываем новую checksum строку
     if ! printf '%s checksum:MD5=%s' "$prefix" "$hash" >> "$staged"; then
         rm -f "$staged"
-        echo -e "${C_ERR}   [ERROR] Failed to append checksum for '$file'.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_HashAppendFailed) $file${C_RST}" >&2
         return 1
     fi
 
@@ -303,13 +344,13 @@ process_file() {
     local payload_hash
     if ! payload_hash=$(md5sum < "$staged" | cut -d' ' -f1); then
         rm -f "$staged"
-        echo -e "${C_ERR}   [ERROR] Failed to hash payload for '$file'.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_PayloadHashFailed) $file${C_RST}" >&2
         return 1
     fi
     payload_hash="${payload_hash,,}"
     if ! echo "$payload_hash" > "$hash_out"; then
         rm -f "$staged"
-        echo -e "${C_ERR}   [ERROR] Failed to write payload hash for '$file'.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_PayloadHashWriteFailed) $file${C_RST}" >&2
         return 1
     fi
 
@@ -323,7 +364,7 @@ process_file() {
     rm -f "$staged"
     if [ "$rc" -ne 0 ]; then
         rm -f "$out"
-        echo -e "${C_ERR}   [ERROR] Failed to encode '$file'.${C_RST}" >&2
+        echo -e "${C_ERR}   [ERROR] $(hui Packer_EncodeFailed) $file${C_RST}" >&2
         return 1
     fi
 
@@ -347,7 +388,7 @@ done
 TOTAL=${#FILES[@]}
 while true; do
     DONE=$(ls -1 "$TEMP_DIR"/*.ready 2>/dev/null | wc -l)
-    echo -ne "\r[PACKER] Progress: $DONE / $TOTAL   "
+    echo -ne "\r[PACKER] $(hui Packer_Progress) $DONE / $TOTAL   "
     if [ "$DONE" -ge "$TOTAL" ]; then
         break
     fi
@@ -361,12 +402,12 @@ for pid in "${pids[@]}"; do
 done
 
 if [ "$worker_failed" -ne 0 ]; then
-    echo -e "${C_ERR}[ERROR] One or more packer workers failed.${C_RST}" >&2
+    echo -e "${C_ERR}[ERROR] $(hui Packer_WorkerFailed)${C_RST}" >&2
     cleanup
     exit 1
 fi
 
-echo -e "[PACKER] Все потоки завершены. Генерация логики и сборка..."
+echo -e "[PACKER] $(hui Packer_WorkersDone)"
 
 # --- 4. Финализация распаковщика ---
 
@@ -376,7 +417,7 @@ for i in "${!FILES[@]}"; do
     HASH_FILE="$TEMP_DIR/$i.md5"
     
     if [ ! -f "$HASH_FILE" ]; then
-        echo -e "${C_ERR}[ERROR] Missing worker hash: $HASH_FILE${C_RST}" >&2
+        echo -e "${C_ERR}[ERROR] $(hui Packer_MissingHash) $HASH_FILE${C_RST}" >&2
         cleanup
         exit 1
     fi
@@ -401,12 +442,12 @@ cat << 'EOF' >> "$NEW_UNPACKER"
 mkdir -p profiles
 if [ ! -f "profiles/personal.flag" ]; then
     echo "Initial setup done" > "profiles/personal.flag"
-    echo "[INFO] Created flag profiles/personal.flag"
+    release_text Unpack_Flag profiles/personal.flag
 fi
 
-echo "[UNPACKER] Complete."
+release_text Unpack_Done
 echo "==================================="
-echo "Now you will Run ./_Builder.sh"
+release_text Unpack_Run ./_Builder.sh
 echo "==================================="
 exit 0
 
@@ -420,7 +461,7 @@ for i in "${!FILES[@]}"; do
     if [ -f "$TEMP_DIR/$i.chunk" ]; then
         cat "$TEMP_DIR/$i.chunk" >> "$NEW_UNPACKER"
     else
-        echo -e "${C_ERR}[ERROR] Missing worker chunk: $TEMP_DIR/$i.chunk${C_RST}" >&2
+        echo -e "${C_ERR}[ERROR] $(hui Packer_MissingChunk) $TEMP_DIR/$i.chunk${C_RST}" >&2
         cleanup
         exit 1
     fi
@@ -436,15 +477,15 @@ cleanup
 ZIP_DATE=$(date +"%d.%m.%Y_%H-%M")
 ARCHIVE_NAME="routerFW_LinuxDockerBuilder_v$ZIP_DATE.tar.gz"
 
-echo -e "[PACKER] Создание архива $ARCHIVE_NAME..."
+echo -e "[PACKER] $(hui Packer_Archive) $ARCHIVE_NAME"
 tar -czf "$ARCHIVE_NAME" "$NEW_UNPACKER" || {
-    echo -e "${C_ERR}[ERROR] Failed to create archive: $ARCHIVE_NAME${C_RST}" >&2
+    echo -e "${C_ERR}[ERROR] $(hui Packer_ArchiveFailed) $ARCHIVE_NAME${C_RST}" >&2
     exit 1
 }
 
 echo -e "${C_OK}========================================${C_RST}"
-echo -e "  Файл обновлен: $NEW_UNPACKER"
-echo -e "  Архив создан:  $ARCHIVE_NAME"
-echo -e "  ГОТОВО (v${PACKER_VER} SH)"
+echo -e "  $(hui Packer_Updated) $NEW_UNPACKER"
+echo -e "  $(hui Packer_Archived)  $ARCHIVE_NAME"
+echo -e "  $(hui Packer_Done) (v${PACKER_VER} SH)"
 echo -e "${C_OK}========================================${C_RST}"
 # checksum:MD5=803a27bf194c38be85f6900df48fe991

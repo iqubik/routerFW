@@ -126,28 +126,36 @@ for %%P in (1 2 3 4 5 6 7 8 9) do (
 )
 set "SYS_LANG=EN"
 set /a "ru_score=0"
-:: Bootstrap — dict not yet available; hardcoded strings are intentional
-echo %C_LBL%[INIT]%C_RST% Language detector (Weighted Detection)...
+:: Collect language evidence first; render it after selecting the catalogue.
+set "LANG_DETECT_UI=EN"
+set "LANG_DETECT_INSTALL=EN"
+set "LANG_DETECT_SYSTEM=EN"
+set "LANG_DETECT_CP="
 :: 1. Проверка реестра: UI Язык (3 балла)
 reg query "HKCU\Control Panel\Desktop" /v PreferredUILanguages 2>nul | findstr /I "ru-RU" >nul
-if not errorlevel 1 set /a "ru_score+=3"
-if not errorlevel 1 echo   %C_GRY%-%C_RST% UI Language Registry  %C_VAL%RU%C_RST% [+3]
-if errorlevel 1     echo   %C_GRY%-%C_RST% UI Language Registry  %C_ERR%EN%C_RST%
+if not errorlevel 1 (
+    set /a "ru_score+=3"
+    set "LANG_DETECT_UI=RU [+3]"
+)
 :: 2. Проверка реестра: Язык дистрибутива (2 балла)
 reg query "HKLM\SYSTEM\CurrentControlSet\Control\Nls\Language" /v InstallLanguage 2>nul | findstr /I "0419" >nul
-if not errorlevel 1 set /a "ru_score+=2"
-if not errorlevel 1 echo   %C_GRY%-%C_RST% OS Install Locale     %C_VAL%RU%C_RST% [+2]
-if errorlevel 1     echo   %C_GRY%-%C_RST% OS Install Locale     %C_ERR%EN%C_RST%
+if not errorlevel 1 (
+    set /a "ru_score+=2"
+    set "LANG_DETECT_INSTALL=RU [+2]"
+)
 :: 3. Проверка PowerShell: системная локаль (4 балла) — Get-WinSystemLocale, как в sh/WSL, надёжнее чем Get-Culture+Get-WinUserLanguageList
 for /f "usebackq tokens=*" %%a in (`powershell -NoProfile -Command "(Get-WinSystemLocale).Name" 2^>nul`) do set "PS_CHECK=%%a"
 echo !PS_CHECK! | findstr /I "ru" >nul
-if not errorlevel 1 set /a "ru_score+=4"
-if not errorlevel 1 echo   %C_GRY%-%C_RST% System Locale (PS)   %C_VAL%RU%C_RST% [+4]
-if errorlevel 1     echo   %C_GRY%-%C_RST% System Locale (PS)   %C_ERR%EN%C_RST%
+if not errorlevel 1 (
+    set /a "ru_score+=4"
+    set "LANG_DETECT_SYSTEM=RU [+4]"
+)
 :: 4. Проверка кодировки консоли (1 балл)
 chcp | findstr "866" >nul
-if not errorlevel 1 set /a "ru_score+=1"
-if not errorlevel 1 echo   %C_GRY%-%C_RST% Console CP 866        %C_VAL%RU%C_RST% [+1]
+if not errorlevel 1 (
+    set /a "ru_score+=1"
+    set "LANG_DETECT_CP=RU [+1]"
+)
 :: Логика суждения
 if %ru_score% GEQ 5 set "SYS_LANG=RU"
 :: Apply the existing RU score, then explicit Persian/Simplified Chinese UI
@@ -168,7 +176,6 @@ if /i "!FORCE_LANG!"=="AUTO" (
 set "REQUESTED_LANG=!SYS_LANG!"
 call :SELECT_LANGUAGE_DICTIONARY
 if defined CLI_LANG_ERROR (
-    if not defined L_CLI_ERR_LANG set "L_CLI_ERR_LANG=[CLI] Invalid or missing language. Use RU, EN, FA, or ZH."
     echo !L_CLI_ERR_LANG!
     exit /b 1
 )
@@ -177,10 +184,17 @@ if defined CLI_RUNTIME_ERROR (
     exit /b 1
 )
 :: Финальный вывод вердикта
+if defined L_DETECT_TITLE (
+    echo !C_LBL![INIT]!C_RST! !L_DETECT_TITLE!
+    echo   !C_GRY!-!C_RST! !L_WIN_CHK_UI!: !LANG_DETECT_UI!
+    echo   !C_GRY!-!C_RST! !L_WIN_CHK_INSTALL!: !LANG_DETECT_INSTALL!
+    echo   !C_GRY!-!C_RST! !L_WIN_CHK_SYSTEM!: !LANG_DETECT_SYSTEM!
+    if defined LANG_DETECT_CP echo   !C_GRY!-!C_RST! !L_WIN_CHK_CP!: !LANG_DETECT_CP!
+)
 if /i "%FORCE_LANG%"=="AUTO" (
-    echo %C_LBL%[INIT]%C_RST% !L_VERDICT! %C_VAL%!L_LANG_NAME!%C_RST% (Score %ru_score%/10^)
+    echo %C_LBL%[INIT]%C_RST% !L_VERDICT! %C_VAL%!L_LANG_NAME!%C_RST% (!L_DETECT_SCORE! %ru_score%/10^)
 ) else (
-    echo %C_LBL%[INIT]%C_RST% Lang set: %C_VAL%FORCE !SYS_LANG!%C_RST%
+    echo %C_LBL%[INIT]%C_RST% !L_DETECT_FORCED! %C_VAL%!SYS_LANG!%C_RST%
 )
 echo.
 
@@ -252,7 +266,8 @@ if not defined ROUTERFW_TEST_MODE if "%NEED_UNPACKER%"=="1" if exist _unpacker.b
 )
 rem Do not invoke an older unpacker just because an optional locale is absent.
 for %%L in (FA ZH) do if "!REQUESTED_LANG!"=="%%L" if not "!SYS_LANG!"=="%%L" (
-    echo [WARN] Missing locale dictionary for %%L; using EN. 1>&2
+    set "MISSING_LOCALE_TEXT=!L_MISSING_LOCALE:{LANG}=%%L!"
+    echo [WARN] !MISSING_LOCALE_TEXT! 1>&2
 )
 rem remember project root
 set "PROJECT_DIR=%CD%"
@@ -427,7 +442,7 @@ for /f "usebackq delims=" %%f in (`powershell -NoProfile -Command "$files = [str
     set "SAFE_TOKEN=!p_id!"
     call :IS_SAFE_PROFILE_TOKEN
     if errorlevel 1 (
-        echo !C_ERR![WARN] Skipping unsafe profile filename: %%~nxf!C_RST!
+        echo !C_ERR![WARN] !L_UNSAFE_PROFILE! !p_id!!C_RST!
         set "SAFE_TOKEN="
     ) else (
         set /a count+=1
@@ -503,7 +518,7 @@ if /i "%choice%"=="F" (
 )
 if /i "%choice%"=="P" (
     if exist "_packer.bat" (
-        start "" "_packer.bat"
+        start "" "%ComSpec%" /d /c .\_packer.bat --menu-window
     )
     goto MENU
 )
@@ -605,8 +620,8 @@ echo.
 set "open_f=N"
 set "enter_c=N"
 echo %C_VAL%[!L_ACTION!]%C_RST% !L_OPEN_FILE! %C_VAL%!SEL_CONF!%C_RST% !L_IN_EDITOR!
-set /p open_f=%C_LBL%!L_OPEN_EXPL! [%C_KEY%y%C_LBL%/%C_KEY%N%C_LBL%]: %C_RST%
-set /p enter_c=%C_LBL%!L_ENTER_CONTAINER! !C_VAL!!SEL_ID!%C_RST%^?[%C_KEY%y%C_LBL%/%C_KEY%N%C_LBL%]: %C_RST%
+set /p "open_f=!C_LBL!!L_OPEN_EXPL!!C_RST! "
+set /p "enter_c=!C_LBL!!L_EDIT_SHELL_PROMPT!!C_RST! "
 
 
 :: 1. Открываем файл конфигурации (всегда)
@@ -660,8 +675,8 @@ if "!BUILD_MODE!"=="SOURCE" (
 )
 
 echo.
-echo !L_INFO! Entering container for %C_VAL%!PROJ_NAME!%C_RST% [%C_LBL%!SERVICE_NAME!%C_RST%]...
-echo   !C_GRY!💡 Tip: Type !C_KEY!mc!C_GRY! inside to launch Midnight Commander!C_RST!
+echo !L_ENTER_CONTAINER! !C_VAL!!PROJ_NAME!!C_RST! [!C_LBL!!SERVICE_NAME!!C_RST!]
+echo   !L_K_SHELL_H2!
 
 :: Разделяем логику входа. Для SOURCE полностью имитируем окружение из src_builder.sh
 if "!BUILD_MODE!"=="SOURCE" (
@@ -869,11 +884,11 @@ echo.
 set "clean_choice="
 set /p clean_choice="!L_CHOICE!: "
 
-if "%clean_choice%"=="" goto CLEAN_MENU
-if "%clean_choice%"=="0" goto MENU
-if "%clean_choice%"=="9" (
+if "!clean_choice!"=="" goto CLEAN_MENU
+if "!clean_choice!"=="0" goto MENU
+if "!clean_choice!"=="9" (
     echo.
-    echo [WARN] Global Docker prune has been disabled for safety.
+    echo [WARN] !L_GLOBAL_PRUNE_SAFE!
     pause
     goto CLEAN_MENU
 )
@@ -883,18 +898,18 @@ set "CLEAN_TYPE="
 set "CLEAN_DESC="
 
 if "%BUILD_MODE%"=="IMAGE" (
-    if "%clean_choice%"=="1" (set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=!L_CLEAN_IMG_SDK!")
-    if "%clean_choice%"=="2" (set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=!L_CLEAN_IMG_IPK!")
-    if "%clean_choice%"=="3" (set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
+    if "!clean_choice!"=="1" (set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=!L_CLEAN_IMG_SDK!")
+    if "!clean_choice!"=="2" (set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=!L_CLEAN_IMG_IPK!")
+    if "!clean_choice!"=="3" (set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
 )
 
 if "%BUILD_MODE%"=="SOURCE" (
-    if "%clean_choice%"=="1" (set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=!L_CLEAN_SRC_SOFT!")
-    if "%clean_choice%"=="2" (set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=!L_CLEAN_SRC_HARD!")
-    if "%clean_choice%"=="3" (set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=!L_CLEAN_SRC_DL!")
-    if "%clean_choice%"=="4" (set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=!L_CLEAN_SRC_CC!")
-    if "%clean_choice%"=="5" (set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=!L_CLEAN_SRC_TMP!")
-    if "%clean_choice%"=="6" (set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
+    if "!clean_choice!"=="1" (set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=!L_CLEAN_SRC_SOFT!")
+    if "!clean_choice!"=="2" (set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=!L_CLEAN_SRC_HARD!")
+    if "!clean_choice!"=="3" (set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=!L_CLEAN_SRC_DL!")
+    if "!clean_choice!"=="4" (set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=!L_CLEAN_SRC_CC!")
+    if "!clean_choice!"=="5" (set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=!L_CLEAN_SRC_TMP!")
+    if "!clean_choice!"=="6" (set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
 )
 
 if "%CLEAN_TYPE%"=="" goto INVALID
@@ -904,6 +919,7 @@ goto SELECT_PROFILE_FOR_CLEAN
 ::  ВЫБОР ПРОФИЛЯ ДЛЯ ОЧИСТКИ
 :: =========================================================
 :SELECT_PROFILE_FOR_CLEAN
+set "CLEAN_TARGET_ALL="
 if not defined ROUTERFW_NO_CLS cls
 set "MENU_SEP============================================================"
 echo %C_KEY%!MENU_SEP!%C_RST%
@@ -924,23 +940,25 @@ echo.
 
 set "p_choice="
 set /p p_choice="!L_CHOICE! [1-%count% / A]: "
-if "%p_choice%"=="" goto SELECT_PROFILE_FOR_CLEAN
-if /i "%p_choice%"=="0" goto CLEAN_MENU
-if /i "%p_choice%"=="A" (
+if not defined p_choice goto CLEAN_MENU
+if /i "!p_choice!"=="0" goto CLEAN_MENU
+if /i "!p_choice!"=="A" (
     if "!CLEAN_TYPE!"=="SRC_SOFT" goto CLEAN_SINGLE_PROFILE_ONLY
     if "!CLEAN_TYPE!"=="SRC_TMP" goto CLEAN_SINGLE_PROFILE_ONLY
     set "TARGET_PROFILE_ID=ALL"
     set "TARGET_PROFILE_NAME=!L_CLEAN_ALL_PROF!"
+    set "CLEAN_TARGET_ALL=1"
     goto CONFIRM_CLEAN
 )
 
-:: Проверка ввода числа
-set /a num_p_choice=%p_choice% 2>nul
-if %num_p_choice% gtr %count% goto SELECT_PROFILE_FOR_CLEAN
-if %num_p_choice% lss 1 goto SELECT_PROFILE_FOR_CLEAN
-
-set "TARGET_PROFILE_NAME=!profile[%p_choice%]!"
-set "TARGET_PROFILE_ID=!profile[%p_choice%]:.conf=!"
+rem Match only an index actually printed above. Never evaluate input as arithmetic.
+set "SELECTED_CONF="
+for /L %%i in (1,1,%count%) do if "%%i"=="!p_choice!" set "SELECTED_CONF=!profile[%%i]!"
+if not defined SELECTED_CONF goto SELECT_PROFILE_FOR_CLEAN
+call :VALIDATE_SELECTED_CONF
+if errorlevel 1 goto CLEAN_MENU
+set "TARGET_PROFILE_NAME=!SELECTED_CONF!"
+set "TARGET_PROFILE_ID=!selected_id!"
 goto CONFIRM_CLEAN
 
 :CLEAN_SINGLE_PROFILE_ONLY
@@ -950,18 +968,32 @@ pause
 goto SELECT_PROFILE_FOR_CLEAN
 
 :CONFIRM_CLEAN
+if not defined TARGET_PROFILE_ID goto CLEAN_OUTPUT_ERROR
+if /i "!TARGET_PROFILE_ID!"=="ALL" if not "!CLEAN_TARGET_ALL!"=="1" goto CLEAN_OUTPUT_ERROR
 echo.
-if "%TARGET_PROFILE_ID%"=="ALL" if not defined ROUTERFW_NO_CLS color 0C
+if "!CLEAN_TARGET_ALL!"=="1" if not defined ROUTERFW_NO_CLS color 0C
 echo !L_CLEAN_CONFIRM_SEL!: !CLEAN_DESC!
 echo !L_P_TARGET!:    !TARGET_PROFILE_NAME!
-if not defined CLI_CLEAN_YES (
-    if "!CLEAN_TYPE!"=="IMG_ALL" echo !L_CLEAN_VOLUMES!: imagebuilder-cache, ipk-cache
-    if "!CLEAN_TYPE!"=="SRC_ALL" echo !L_CLEAN_VOLUMES!: src-workdir, src-dl-cache, src-ccache
-    echo !L_CLEAN_PRESERVED!
-    echo !L_CLEAN_BAT_OUTPUT_KEPT!: firmware_output
+set "CLEAN_RESET_MODE="
+if "!CLEAN_TYPE!"=="IMG_ALL" (
+    set "CLEAN_RESET_MODE=imagebuilder"
+    echo !L_CLEAN_VOLUMES!: imagebuilder-cache, ipk-cache
 )
+if "!CLEAN_TYPE!"=="SRC_ALL" (
+    set "CLEAN_RESET_MODE=sourcebuilder"
+    echo !L_CLEAN_VOLUMES!: src-workdir, src-dl-cache, src-ccache
+)
+if defined CLEAN_RESET_MODE (
+    set "CLEAN_OUTPUT_TARGET=!TARGET_PROFILE_ID!"
+    if "!CLEAN_TARGET_ALL!"=="1" set "CLEAN_OUTPUT_TARGET=*"
+    echo !L_CLEAN_OUTPUT!: firmware_output/!CLEAN_RESET_MODE!/!CLEAN_OUTPUT_TARGET!
+    if "!CLEAN_RESET_MODE!"=="sourcebuilder" echo !L_CLEAN_OUTPUT_SOURCE_NOTE!
+) else if not defined CLI_CLEAN_YES (
+    echo !L_CLEAN_OUTPUT_KEPT!: firmware_output
+)
+if not defined CLI_CLEAN_YES echo !L_CLEAN_PRESERVED!
 echo.
-if "%TARGET_PROFILE_ID%"=="ALL" echo !C_ERR!!L_CLEAN_CONFIRM_WARN!!C_RST!
+if "!CLEAN_TARGET_ALL!"=="1" echo !C_ERR!!L_CLEAN_CONFIRM_WARN!!C_RST!
 echo.
 if defined CLI_CLEAN_YES (
     set "confirm=YES"
@@ -975,6 +1007,10 @@ if /i not "!confirm!"=="YES" (
     echo !L_CLEAN_CANCELLED!
     pause
     goto CLEAN_MENU
+)
+if defined CLEAN_RESET_MODE (
+    call :FULL_RESET_OUTPUT -CheckOnly
+    if errorlevel 1 goto CLEAN_OUTPUT_ERROR
 )
 if not defined ROUTERFW_NO_CLS color 0E
 echo.
@@ -996,6 +1032,16 @@ goto CLEAN_MENU
 ::  ИСПОЛНИТЕЛЬНЫЕ БЛОКИ (EXECUTION) - REFACTORED
 :: =========================================================
 
+:FULL_RESET_OUTPUT
+powershell -NoProfile -ExecutionPolicy Bypass -File "system\cleanup_output.ps1" %~1
+exit /b %errorlevel%
+
+:CLEAN_OUTPUT_ERROR
+echo !L_CLEAN_OUTPUT_FAILED! 1>&2
+if defined CLI_CLEAN_YES exit /b 1
+pause
+goto CLEAN_MENU
+
 :: --- ХЕЛПЕР ДЛЯ УДАЛЕНИЯ ТОМОВ (SMART & VERBOSE) ---
 :: %1 - Часть имени тома (например src-workdir) или тег
 :: %2 - Профиль (или ALL)
@@ -1007,7 +1053,7 @@ set "FOUND_ANY="
 if "%P_ID%"=="ALL" (
     echo   !L_VOL_SEARCH_ALL! !C_VAL!%V_TAG%!C_RST!
     rem Ищем по регулярному выражению в конце имени
-    for /f "tokens=*" %%v in ('%CONTAINER_EXE% volume ls -q ^| findstr /R /C:"_%V_TAG%$"') do (
+    for /f "tokens=*" %%v in ('%CONTAINER_EXE% volume ls -q ^| findstr /R /C:"^build_.*_%V_TAG%$" /C:"^srcbuild_.*_%V_TAG%$"') do (
         call :DO_DELETE_VOL "%%v"
         set "FOUND_ANY=1"
     )
@@ -1169,14 +1215,14 @@ if defined CLI_CLEAN_YES exit /b 0
 goto CLEAN_MENU
 
 :EXEC_SRC_ALL
-echo !L_CLEAN_FULL_RESET! SourceBuilder for !C_VAL!%TARGET_PROFILE_ID%!C_RST!
+echo !L_CLEAN_FULL_RESET! SourceBuilder !C_VAL!!TARGET_PROFILE_NAME!!C_RST!
 if not "%TARGET_PROFILE_ID%"=="ALL" (
     set "PROJ_NAME=srcbuild_%TARGET_PROFILE_ID%"
     set "SELECTED_CONF=dummy"
     set "HOST_FILES_DIR=./custom_files"
     set "HOST_OUTPUT_DIR=./firmware_output"
 
-    echo   !L_SRV_DOWN! (Full)...
+    echo   !L_SRV_DOWN!
     rem Показываем процесс удаления сетей и томов
     set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml"
     call :RUN_COMPOSE -p !PROJ_NAME! down -v
@@ -1188,10 +1234,12 @@ if not "%TARGET_PROFILE_ID%"=="ALL" (
 call :HELPER_DEL_VOLUME "src-workdir" "%TARGET_PROFILE_ID%"
 call :HELPER_DEL_VOLUME "src-dl-cache" "%TARGET_PROFILE_ID%"
 call :HELPER_DEL_VOLUME "src-ccache" "%TARGET_PROFILE_ID%"
+call :FULL_RESET_OUTPUT
+if errorlevel 1 goto CLEAN_OUTPUT_ERROR
 echo.
 echo !L_CLEAN_FULL_DONE!
-pause
 if defined CLI_CLEAN_YES exit /b 0
+pause
 goto CLEAN_MENU
 
 :: --- IMAGE ACTIONS ---
@@ -1212,14 +1260,14 @@ if defined CLI_CLEAN_YES exit /b 0
 goto CLEAN_MENU
 
 :EXEC_IMG_ALL
-echo !L_CLEAN_FULL_RESET! ImageBuilder for !C_VAL!%TARGET_PROFILE_ID%!C_RST!
+echo !L_CLEAN_FULL_RESET! ImageBuilder !C_VAL!!TARGET_PROFILE_NAME!!C_RST!
 if not "%TARGET_PROFILE_ID%"=="ALL" (
     set "PROJ_NAME=build_%TARGET_PROFILE_ID%"
     set "SELECTED_CONF=dummy"
     set "HOST_FILES_DIR=./custom_files"
     set "HOST_OUTPUT_DIR=./firmware_output"
 
-    echo   !L_SRV_DOWN! (Full)...
+    echo   !L_SRV_DOWN!
     set "COMPOSE_BASE_FILE=system/docker-compose.yaml"
     call :RUN_COMPOSE -p !PROJ_NAME! down -v
 ) else (
@@ -1227,10 +1275,12 @@ if not "%TARGET_PROFILE_ID%"=="ALL" (
 )
 call :HELPER_DEL_VOLUME "imagebuilder-cache" "%TARGET_PROFILE_ID%"
 call :HELPER_DEL_VOLUME "ipk-cache" "%TARGET_PROFILE_ID%"
+call :FULL_RESET_OUTPUT
+if errorlevel 1 goto CLEAN_OUTPUT_ERROR
 echo.
 echo !L_CLEAN_FULL_DONE!
-pause
 if defined CLI_CLEAN_YES exit /b 0
+pause
 goto CLEAN_MENU
 
 :WIZARD
@@ -1407,12 +1457,12 @@ if not defined CHK_HASH set "CHK_HASH=d41d8cd98f00b204e9800998ecf8427e"
 set "STATUS_MSG="
 if defined OLD_HASH (
     if not "!OLD_HASH!"=="!CHK_HASH!" (
-        set "STATUS_MSG= %C_VAL%(CHANGED)%C_RST%"
+        set "STATUS_MSG= !C_VAL!!L_CHKSUM_CHANGED_MARK!!C_RST!"
         set "WAS_CHANGED=1"
     )
 ) else (
     :: Если хэша раньше не было, считаем это изменением (или новым добавлением)
-    set "STATUS_MSG= %C_KEY%(NEW)%C_RST%"
+    set "STATUS_MSG= !C_KEY!!L_CHKSUM_NEW_MARK!!C_RST!"
     set "WAS_CHANGED=1"
 )
 
@@ -1428,7 +1478,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 copy /y "!CHK_STAGED!" "!CHK_FILE!" >nul 2>&1
 del /q "!CHK_STAGED!" 2>nul
 
-echo   %C_GRY%-%C_RST% File: %C_VAL%!CHK_FILE!%C_RST% %C_GRY%MD5=%C_KEY%!CHK_HASH!%C_RST%!STATUS_MSG!
+echo   %C_GRY%-%C_RST% !L_CHKSUM_FILE! %C_VAL%!CHK_FILE!%C_RST% %C_GRY%MD5=%C_KEY%!CHK_HASH!%C_RST%!STATUS_MSG!
 exit /b 0
 
 :CLEAR_CHECKSUM_FROM_FILE
@@ -1441,7 +1491,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 if not exist "!CHK_STAGED!" exit /b 1
 copy /y "!CHK_STAGED!" "!CHK_FILE!" >nul 2>&1
 del /q "!CHK_STAGED!" 2>nul
-echo   %C_GRY%-%C_RST% File: %C_VAL%!CHK_FILE!%C_RST% %C_GRY%MD5=%C_ERR%CLEARED%C_RST%
+echo   %C_GRY%-%C_RST% !L_CHKSUM_FILE! %C_VAL%!CHK_FILE!%C_RST% %C_GRY%MD5=%C_ERR%!L_CHKSUM_CLEARED!%C_RST%
 exit /b 0
 
 :CLI_CHECKSUM_ALL
@@ -1464,7 +1514,7 @@ for /f "tokens=*" %%F in ('findstr "BEGIN_B64_" _unpacker.bat 2^>nul') do (
         )
     )
 )
-echo !C_OK!!L_CHKSUM_DONE! !CHK_N! !C_LBL!Changed: !CHK_C!!C_RST!
+echo !C_OK!!L_CHKSUM_DONE! !CHK_N! !C_LBL!!L_CHKSUM_CHANGED! !CHK_C!!C_RST!
 exit /b 0
 
 :CLI_CHECKSUM
@@ -1500,7 +1550,7 @@ if not exist "!CHK_TARGET!" (
     exit /b 1
 )
 call :CLEAR_CHECKSUM_FROM_FILE "!CHK_TARGET!"
-echo !C_OK![CLEARED]!C_RST! !C_VAL!!CHK_TARGET!!C_RST!
+echo !C_OK!!L_CHKSUM_CLEARED!!C_RST! !C_VAL!!CHK_TARGET!!C_RST!
 exit /b 0
 
 :CLI_CHECKSUM_CLEAR_ALL
@@ -1509,7 +1559,7 @@ if not exist "_unpacker.bat" (
     exit /b 1
 )
 set "CHK_N=0"
-echo %C_LBL%[CHECKSUM CLEAR]%C_RST% Starting global hash clearance...
+echo %C_LBL%[CHECKSUM CLEAR]%C_RST% !L_CHKSUM_CLEAR_START!
 :: Очищаем сам распаковщик
 call :CLEAR_CHECKSUM_FROM_FILE "_unpacker.bat"
 set /a CHK_N+=1
@@ -1524,7 +1574,7 @@ for /f "tokens=*" %%F in ('findstr "BEGIN_B64_" _unpacker.bat 2^>nul') do (
         if not errorlevel 1 set /a CHK_N+=1
     )
 )
-echo !C_OK!Global clearance done! Processed files: !CHK_N!!C_RST!
+echo !C_OK!!L_CHKSUM_CLEAR_DONE! !CHK_N!!C_RST!
 exit /b 0
 
 :DETECT_RUNTIME
@@ -1628,12 +1678,25 @@ echo !L_RUNTIME_SELECT_TITLE!
 echo   !C_KEY![D]!C_RST! !L_RUNTIME_SELECT_DOCKER!
 echo   !C_KEY![P]!C_RST! !L_RUNTIME_SELECT_PODMAN!
 :PROMPT_RUNTIME_CHOICE_LOOP
+set "RUNTIME_MENU_CHOICE="
 set /p "RUNTIME_MENU_CHOICE=!L_RUNTIME_SELECT_PROMPT! "
 if "!RUNTIME_MENU_CHOICE!"=="" set "RUNTIME_MENU_CHOICE=docker"
-if /i "!RUNTIME_MENU_CHOICE!"=="D" set "RUNTIME_MENU_CHOICE=docker" & exit /b 0
-if /i "!RUNTIME_MENU_CHOICE!"=="DOCKER" set "RUNTIME_MENU_CHOICE=docker" & exit /b 0
-if /i "!RUNTIME_MENU_CHOICE!"=="P" set "RUNTIME_MENU_CHOICE=podman" & exit /b 0
-if /i "!RUNTIME_MENU_CHOICE!"=="PODMAN" set "RUNTIME_MENU_CHOICE=podman" & exit /b 0
+if /i "!RUNTIME_MENU_CHOICE!"=="D" (
+    set "RUNTIME_MENU_CHOICE=docker"
+    exit /b 0
+)
+if /i "!RUNTIME_MENU_CHOICE!"=="DOCKER" (
+    set "RUNTIME_MENU_CHOICE=docker"
+    exit /b 0
+)
+if /i "!RUNTIME_MENU_CHOICE!"=="P" (
+    set "RUNTIME_MENU_CHOICE=podman"
+    exit /b 0
+)
+if /i "!RUNTIME_MENU_CHOICE!"=="PODMAN" (
+    set "RUNTIME_MENU_CHOICE=podman"
+    exit /b 0
+)
 echo !L_RUNTIME_SELECT_INVALID!
 goto PROMPT_RUNTIME_CHOICE_LOOP
 
@@ -1790,7 +1853,7 @@ exit /b 0
 
 :VALIDATE_SELECTED_CONF
 if not defined SELECTED_CONF exit /b 1
-set "selected_id=!SELECTED_CONF:.conf=!"
+set "selected_id=!SELECTED_CONF:~0,-5!"
 set "SAFE_TOKEN=!selected_id!"
 call :IS_SAFE_PROFILE_TOKEN
 if errorlevel 1 (
@@ -1804,14 +1867,21 @@ exit /b 0
 
 :CLI_RESOLVE_PROFILE
 set "SELECTED_CONF="
-if "!CLI_ARG1!"=="" echo !L_CLI_ERR_PROFILE_REQUIRED! & exit /b 1
+if "!CLI_ARG1!"=="" (
+    echo !L_CLI_ERR_PROFILE_REQUIRED!
+    exit /b 1
+)
 for /f "tokens=* delims= " %%A in ("!CLI_ARG1!") do set "cli_trim=%%A"
 for /l %%# in (1,1,64) do if defined cli_trim if "!cli_trim:~-1!"==" " set "cli_trim=!cli_trim:~0,-1!"
-if "!cli_trim!"=="" echo !L_CLI_ERR_PROFILE_REQUIRED! & exit /b 1
-set "cli_n=0"
-set /a "cli_n=!cli_trim!" 2>nul
-if !cli_n! geq 1 if !cli_n! leq %count% (
-    for /L %%i in (1,1,%count%) do if %%i==!cli_n! set "SELECTED_CONF=!profile[%%i]!"
+if "!cli_trim!"=="" (
+    echo !L_CLI_ERR_PROFILE_REQUIRED!
+    exit /b 1
+)
+rem Compare text to known decimal indices, never evaluate a user argument.
+if "!cli_trim:~6!"=="" (
+    set "cli_n=!cli_trim!"
+    for /L %%z in (1,1,5) do if "!cli_n:~0,1!"=="0" if not "!cli_n:~1!"=="" set "cli_n=!cli_n:~1!"
+    for /L %%i in (1,1,%count%) do if "%%i"=="!cli_n!" set "SELECTED_CONF=!profile[%%i]!"
 )
 if defined SELECTED_CONF (
     call :VALIDATE_SELECTED_CONF
@@ -1828,7 +1898,8 @@ if not defined SELECTED_CONF (
     set "SAFE_TOKEN="
 )
 if not defined SELECTED_CONF for /L %%i in (1,1,%count%) do (
-    set "pbase=!profile[%%i]:.conf=!"
+    set "pbase=!profile[%%i]!"
+    set "pbase=!pbase:~0,-5!"
     if /i "!pbase!"=="!cli_trim!" (
         set "SELECTED_CONF=!profile[%%i]!"
         call :VALIDATE_SELECTED_CONF
@@ -1881,7 +1952,7 @@ if not "%BUILD_MODE%"=="SOURCE" (
 call :CLI_RESOLVE_PROFILE
 if not defined SELECTED_CONF exit /b 1
 call :EXEC_MENUCONFIG "!SELECTED_CONF!"
-exit /b 0
+exit /b %errorlevel%
 
 :CLI_IMPORT
 if not "%BUILD_MODE%"=="SOURCE" (
@@ -1906,38 +1977,43 @@ if exist "system/import_ipk.ps1" (
 exit /b 0
 
 :CLI_CLEAN
+set "CLEAN_TARGET_ALL="
+set "CLEAN_TYPE="
+set "CLEAN_DESC="
 if not defined CLI_ARG1 goto CLEAN_MENU
 set "clean_choice=!CLI_ARG1!"
 if "!clean_choice!"=="9" (
-    echo [CLI] Global Docker prune is disabled in non-interactive mode.
+    echo [CLI] !L_GLOBAL_PRUNE_CLI!
     exit /b 1
 )
 if not defined CLI_ARG2 goto CLEAN_MENU
 set "p_choice=!CLI_ARG2!"
 if /i "!p_choice!"=="A" (
     set "TARGET_PROFILE_ID=ALL"
-    set "TARGET_PROFILE_NAME=ALL PROFILES"
+    set "TARGET_PROFILE_NAME=!L_CLEAN_ALL_PROF!"
+    set "CLEAN_TARGET_ALL=1"
 ) else (
     set "CLI_ARG1_SAVE=!CLI_ARG1!"
     set "CLI_ARG1=!CLI_ARG2!"
     call :CLI_RESOLVE_PROFILE
+    if errorlevel 1 exit /b 1
     set "CLI_ARG1=!CLI_ARG1_SAVE!"
     if not defined SELECTED_CONF exit /b 1
     set "TARGET_PROFILE_NAME=!SELECTED_CONF!"
-    set "TARGET_PROFILE_ID=!SELECTED_CONF:.conf=!"
+    set "TARGET_PROFILE_ID=!TARGET_PROFILE_NAME:~0,-5!"
 )
 if "%BUILD_MODE%"=="IMAGE" (
-    if "!clean_choice!"=="1" (set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=ImageBuilder Cache")
-    if "!clean_choice!"=="2" (set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=IPK Cache")
-    if "!clean_choice!"=="3" (set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=FULL RESET (Image)")
+    if "!clean_choice!"=="1" (set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=!L_CLEAN_IMG_SDK!")
+    if "!clean_choice!"=="2" (set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=!L_CLEAN_IMG_IPK!")
+    if "!clean_choice!"=="3" (set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
 )
 if "%BUILD_MODE%"=="SOURCE" (
-    if "!clean_choice!"=="1" (set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=Soft Clean")
-    if "!clean_choice!"=="2" (set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=Workdir")
-    if "!clean_choice!"=="3" (set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=DL Cache")
-    if "!clean_choice!"=="4" (set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=CCache")
-    if "!clean_choice!"=="5" (set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=Package Index")
-    if "!clean_choice!"=="6" (set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=FULL RESET (Source)")
+    if "!clean_choice!"=="1" (set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=!L_CLEAN_SRC_SOFT!")
+    if "!clean_choice!"=="2" (set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=!L_CLEAN_SRC_HARD!")
+    if "!clean_choice!"=="3" (set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=!L_CLEAN_SRC_DL!")
+    if "!clean_choice!"=="4" (set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=!L_CLEAN_SRC_CC!")
+    if "!clean_choice!"=="5" (set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=!L_CLEAN_SRC_TMP!")
+    if "!clean_choice!"=="6" (set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
 )
 if not defined CLEAN_TYPE (
     echo !L_CLI_ERR_INVALID_CLEAN_TYPE!!clean_choice!!L_CLI_ERR_CLEAN_TYPE_HINT!!C_RST!
@@ -2061,29 +2137,25 @@ echo echo "[DEBUG] Dir: $(pwd)" >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 
 echo # --- 1. Load Environment --- >> "%RUNNER_SCRIPT%"
-echo echo [INIT] Loading profile vars from: $CONF_FILE >> "%RUNNER_SCRIPT%"
+echo printf '[INIT] %%s %%s\n' '!L_MC_READ_PROFILE!' "$CONF_FILE" >> "%RUNNER_SCRIPT%"
 echo sed 's/\r$//' "/profiles/$CONF_FILE" ^| sed '1s/^\xEF\xBB\xBF//' ^> /tmp/env.sh >> "%RUNNER_SCRIPT%"
 echo source /tmp/env.sh >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 
 echo # --- 2. Check Git State --- >> "%RUNNER_SCRIPT%"
 echo if [ -f "Makefile" ]; then >> "%RUNNER_SCRIPT%"
-echo     echo "[INFO] Makefile found. Skipping download." >> "%RUNNER_SCRIPT%"
+echo     echo '[GIT] Makefile' >> "%RUNNER_SCRIPT%"
 echo else >> "%RUNNER_SCRIPT%"
-echo     echo "[AUTO] Makefile missing. Cleaning up..." >> "%RUNNER_SCRIPT%"
+echo     printf '[GIT] %%s\n' '!L_MC_INIT_GIT!' >> "%RUNNER_SCRIPT%"
 echo     rm -rf .git >> "%RUNNER_SCRIPT%"
-echo     echo "Repo: $SRC_REPO" >> "%RUNNER_SCRIPT%"
-echo     echo "Branch: $SRC_BRANCH" >> "%RUNNER_SCRIPT%"
+echo     echo "[GIT] SRC_REPO=$SRC_REPO" >> "%RUNNER_SCRIPT%"
+echo     echo "[GIT] SRC_BRANCH=$SRC_BRANCH" >> "%RUNNER_SCRIPT%"
 echo     git config --global --add safe.directory /home/build/openwrt >> "%RUNNER_SCRIPT%"
-echo     echo "[GIT] Initializing..." >> "%RUNNER_SCRIPT%"
 echo     git init >> "%RUNNER_SCRIPT%"
 echo     git remote add origin "$SRC_REPO" >> "%RUNNER_SCRIPT%"
-echo     echo "[GIT] Fetching..." >> "%RUNNER_SCRIPT%"
 echo     git fetch origin "$SRC_BRANCH" >> "%RUNNER_SCRIPT%"
-echo     echo "[GIT] Resetting..." >> "%RUNNER_SCRIPT%"
 echo     git checkout -f "FETCH_HEAD" >> "%RUNNER_SCRIPT%"
 echo     git reset --hard "FETCH_HEAD" >> "%RUNNER_SCRIPT%"
-echo     echo "[FEEDS] Installing..." >> "%RUNNER_SCRIPT%"
 echo     ./scripts/feeds update -a >> "%RUNNER_SCRIPT%"
 echo     ./scripts/feeds install -a >> "%RUNNER_SCRIPT%"
 echo fi >> "%RUNNER_SCRIPT%"
@@ -2091,7 +2163,7 @@ echo. >> "%RUNNER_SCRIPT%"
 
 echo # --- 2.5 Inject Custom Packages --- >> "%RUNNER_SCRIPT%"
 echo if [ -d "/input_packages" ] ^&^& [ -n "$(ls -A /input_packages 2>/dev/null)" ]; then >> "%RUNNER_SCRIPT%"
-echo     echo "[PKG] Injecting custom sources..." >> "%RUNNER_SCRIPT%"
+echo     printf '[PKG] %%s\n' '!L_MC_CUSTOM_PACKAGES!' >> "%RUNNER_SCRIPT%"
 echo     mkdir -p package/custom-imports >> "%RUNNER_SCRIPT%"
 echo     cp -rf /input_packages/* package/custom-imports/ >> "%RUNNER_SCRIPT%"
 echo     # Глубокая очистка индексов >> "%RUNNER_SCRIPT%"
@@ -2102,22 +2174,22 @@ echo     ./scripts/feeds install -a >> "%RUNNER_SCRIPT%"
 echo fi >> "%RUNNER_SCRIPT%"
 
 echo # --- 3. Prepare Configuration --- >> "%RUNNER_SCRIPT%"
-echo echo "[CONFIG] Preparing .config..." >> "%RUNNER_SCRIPT%"
+echo printf '[CONFIG] %%s\n' '!L_MC_PREPARE!' >> "%RUNNER_SCRIPT%"
 echo rm -f .config >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo # STRATEGY: Load manual_config IF exists, ELSE generate from profile >> "%RUNNER_SCRIPT%"
 echo if [ -f "/output/manual_config" ]; then >> "%RUNNER_SCRIPT%"
-echo     echo "[CONFIG] !!! Found manual_config. Restoring previous state... !!!" >> "%RUNNER_SCRIPT%"
+echo     printf '[CONFIG] %%s\n' '!L_MC_RESTORE!' >> "%RUNNER_SCRIPT%"
 echo     cp /output/manual_config .config >> "%RUNNER_SCRIPT%"
 echo     # Force update symbols in case feeds changed >> "%RUNNER_SCRIPT%"
 echo else >> "%RUNNER_SCRIPT%"
-echo     echo "[CONFIG] No manual_config found. Generating from profile..." >> "%RUNNER_SCRIPT%"
+echo     printf '[CONFIG] %%s\n' '!L_MC_FROM_PROFILE!' >> "%RUNNER_SCRIPT%"
 echo     echo "CONFIG_TARGET_$SRC_TARGET=y" ^> .config >> "%RUNNER_SCRIPT%"
 echo     echo "CONFIG_TARGET_${SRC_TARGET}_${SRC_SUBTARGET}=y" ^>^> .config >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo     # FIX: Check if DEVICE is already set in SRC_EXTRA_CONFIG to avoid conflict >> "%RUNNER_SCRIPT%"
 echo     if echo "$SRC_EXTRA_CONFIG" ^| grep -q "CONFIG_TARGET_.*_DEVICE_"; then >> "%RUNNER_SCRIPT%"
-echo         echo "[CONFIG] Device explicitly set in EXTRA_CONFIG. Skipping auto-detection." >> "%RUNNER_SCRIPT%"
+echo         printf '[CONFIG] %%s\n' '!L_MC_EXPLICIT_DEVICE!' >> "%RUNNER_SCRIPT%"
 echo     else >> "%RUNNER_SCRIPT%"
 echo         # Use TARGET_PROFILE as-is: OpenWrt Kconfig device IDs use hyphens >> "%RUNNER_SCRIPT%"
 echo         echo "CONFIG_TARGET_${SRC_TARGET}_${SRC_SUBTARGET}_DEVICE_$TARGET_PROFILE=y" ^>^> .config >> "%RUNNER_SCRIPT%"
@@ -2143,10 +2215,10 @@ echo # Cache policy matches the Source Builder and Linux Menuconfig. >> "%RUNNER
 echo sed -i -e '/^^CONFIG_DEVEL=/d' -e '/^^# CONFIG_DEVEL is not set$/d' -e '/^^CONFIG_CCACHE=/d' -e '/^^# CONFIG_CCACHE is not set$/d' -e '/^^CONFIG_CCACHE_DIR=/d' -e '/^^# CONFIG_CCACHE_DIR is not set$/d' .config >> "%RUNNER_SCRIPT%"
 echo printf '%%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' 'CONFIG_CCACHE_DIR="/ccache"' ^>^> .config >> "%RUNNER_SCRIPT%"
 echo make defconfig >> "%RUNNER_SCRIPT%"
-echo if grep -qx 'CONFIG_DEVEL=y' .config ^&^& grep -qx 'CONFIG_CCACHE=y' .config ^&^& grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then :; else echo '[CONFIG ERROR] OpenWrt rejected persistent CCache settings after defconfig.' ^>^&2; exit 1; fi >> "%RUNNER_SCRIPT%"
+echo if grep -qx 'CONFIG_DEVEL=y' .config ^&^& grep -qx 'CONFIG_CCACHE=y' .config ^&^& grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then :; else printf '[CONFIG ERROR] %%s\n' '!L_MC_CCACHE_FAILED!' ^>^&2; exit 1; fi >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo # --- 4. Menuconfig --- >> "%RUNNER_SCRIPT%"
-echo echo [START] Launching Menuconfig UI... >> "%RUNNER_SCRIPT%"
+echo printf '[START] %%s\n' '!L_MC_LAUNCH!' >> "%RUNNER_SCRIPT%"
 echo make menuconfig >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo # --- 5. Save --- >> "%RUNNER_SCRIPT%"
@@ -2210,7 +2282,14 @@ if exist "%WIN_OUT_PATH%\manual_config" (
 
     if /i "!m_apply!"=="Y" (
         echo !L_K_SYNC!
-        powershell -NoProfile -Command "$p='profiles\%CONF_FILE%'; $m='%WIN_OUT_PATH%\manual_config'; $n=Get-Content $m | Where-Object {$_.Trim() -ne ''} | ForEach-Object { $_.Trim() -replace [char]39, ([char]39+[char]92+[char]39+[char]39) }; if ($n) { $old=Get-Content $p -Raw; $v='SRC_EXTRA_CONFIG=' + [char]39 + ($n -join [char]10) + [char]39; $q=[char]39 + '|' + [char]34; $reg='(?ms)SRC_EXTRA_CONFIG\s*=\s*(' + $q + ').*?\1'; if ($old -match $reg) { $f=$old -replace $reg, $v } elseif ($old -match 'SRC_EXTRA_CONFIG=') { $f=$old -replace '(?ms)SRC_EXTRA_CONFIG=.*', $v } else { $f=$old.Trim() + [char]13 + [char]10 + [char]13 + [char]10 + $v + [char]13 + [char]10 }; [IO.File]::WriteAllText($p, $f, [System.Text.UTF8Encoding]::new($false)) }" && echo !L_K_MOVE_OK!
+        powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $p='profiles\%CONF_FILE%'; $m='%WIN_OUT_PATH%\manual_config'; $n=Get-Content -LiteralPath $m -Encoding UTF8 | Where-Object {$_.Trim() -ne ''} | ForEach-Object { $_.Trim() -replace [char]39, ([char]39+[char]92+[char]39+[char]39) }; if ($n) { $old=Get-Content -LiteralPath $p -Encoding UTF8 -Raw; $v='SRC_EXTRA_CONFIG=' + [char]39 + ($n -join [char]10) + [char]39; $q=[char]39 + '|' + [char]34; $reg='(?ms)SRC_EXTRA_CONFIG\s*=\s*(' + $q + ').*?\1'; if ($old -match $reg) { $f=$old -replace $reg, $v } elseif ($old -match 'SRC_EXTRA_CONFIG=') { $f=$old -replace '(?ms)SRC_EXTRA_CONFIG=.*', $v } else { $f=$old.Trim() + [char]13 + [char]10 + [char]13 + [char]10 + $v + [char]13 + [char]10 }; [IO.File]::WriteAllText($p, $f, [System.Text.UTF8Encoding]::new($false)) }"
+        if errorlevel 1 (
+            echo !L_R_ERR! 1>&2
+            if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
+            if not defined CLI_CMD pause
+            exit /b 1
+        )
+        echo !L_K_MOVE_OK!
         :: Сохраняем архив примененных настроек
         set "applied_filename=applied_config_!ts!.bak"
         move /y "%WIN_OUT_PATH%\manual_config" "%WIN_OUT_PATH%\!applied_filename!" >nul
@@ -2226,8 +2305,8 @@ if exist "%WIN_OUT_PATH%\manual_config" (
 if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
 echo.
 echo !L_FINISHED!
-pause
-exit /b
+if not defined CLI_CMD pause
+exit /b 0
 
 :: =========================================================
 ::  CORE BUILDER LOGIC
@@ -2314,7 +2393,8 @@ if "%BUILD_MODE%"=="IMAGE" (
             powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; & 'system/apk_scanner.ps1' -ProfileID '%PROFILE_ID%' -TargetArch '!TMP_ARCH!' -Lang '!SYS_LANG!'"
             if !ERRORLEVEL! NEQ 0 (
                 echo.
-                echo [!] !L_APK_ISSUES!:
+                echo [!] !L_APK_ISSUES!
+                set "SCAN_CHOICE="
                 set /p "SCAN_CHOICE="
                 if /i "!SCAN_CHOICE!"=="n" (
                     echo !L_APK_CANCELLED!
@@ -2379,15 +2459,6 @@ if not exist "!LANG_FILE!" (
     set "SYS_LANG=EN"
     set "LANG_FILE=system\lang\en.env"
 )
-rem These defaults also cover an older or incomplete unpacked dictionary.
-set "L_APK_SELECT_PROFILE=APK Scanner: Select Profile"
-set "L_APK_WARN=Scanner completed with warnings."
-set "L_APK_MENU=APK Scanner"
-set "L_APK_PROFILE_ID=Profile ID"
-set "L_APK_FOUND=APK files detected. Running scanner…"
-set "L_APK_ISSUES=Scanner found issues. Continue anyway? [Y/n]"
-set "L_APK_CANCELLED=Build cancelled."
-set "L_CLI_ERR_RUNTIME=Invalid --runtime value. Use auto, docker, or podman."
 if not exist "!LANG_FILE!" exit /b 0
 for /f "usebackq eol=# tokens=1,* delims==" %%k in ("%LANG_FILE%") do (
     set "_v=%%l"
@@ -2580,4 +2651,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=888ed90986a25be6e70048978e0f03af
+:: checksum:MD5=8c36fe59680e4ef5b9a679ff8522cca1

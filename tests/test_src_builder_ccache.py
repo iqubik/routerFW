@@ -55,6 +55,8 @@ class SourceCacheContract(unittest.TestCase):
             "ROOTFS_SIZE=''", "KERNEL_SIZE=''",
         ])
         fixture = """set -e
+source system/lang/helper.sh
+hui_init EN build
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -79,7 +81,7 @@ make() {
                   + "\nSOURCE_PREP_START_MS=$(source_now_ms)\nset +e\n( set -e\n" + block
                   + "\n)\nrc=$?\nset -e\nprintf '__ROUTERFW_RC__=%s\\n' \"$rc\"\n"
                   + "if [ -f .config ]; then cat .config; fi\n")
-        p = run_bash_fixture(script, capture_output=True, text=True, timeout=20)
+        p = run_bash_fixture(script, cwd=ROOT, capture_output=True, text=True, timeout=20)
         marker = re.search(r"(?m)^__ROUTERFW_RC__=([0-9]+)\r?$", p.stdout)
         self.assertIsNotNone(marker, repr(p.stdout[-1500:]) + repr(p.stderr[-1500:]))
         before = p.stdout[:marker.start()]
@@ -114,9 +116,12 @@ make() {
             for name, value in [('SB', SRC), ('SH', SH), ('BAT', BAT)]:
                 with self.subTest(symbol=symbol, component=name):
                     self.assertIn(symbol, value)
-        self.assertIn('OpenWrt rejected persistent CCache settings', SRC)
-        self.assertIn('OpenWrt rejected persistent CCache settings', SH)
-        self.assertIn('OpenWrt rejected persistent CCache settings', BAT)
+        self.assertIn('hui Sb_CcacheRejected', SRC)
+        english = (ROOT / 'system/lang/build.en.env').read_text(encoding='utf-8-sig')
+        self.assertIn('Sb_CcacheRejected=OpenWrt rejected persistent CCache settings', english)
+        self.assertIn('$q_L_MC_CCACHE_FAILED', SH)
+        self.assertIn('!L_MC_CCACHE_FAILED!', BAT)
+        self.assertIn('L_MC_CCACHE_FAILED=OpenWrt rejected the persistent CCache settings', (ROOT / 'system/lang/en.env').read_text(encoding='utf-8'))
         # Both Menuconfig runners must restore exact prior .config on all exits.
         for s in (SH, BAT):
             self.assertIn('ORIGINAL_CONFIG_TMP', s)
@@ -130,15 +135,17 @@ make() {
         self.assertIn("--debug=b", SRC)
         self.assertIn("[CACHE DELTA]", SRC)
         self.assertIn('if [[ -n "$CACHE_BEFORE_DOWNLOAD" && -n "$CACHE_AFTER_DOWNLOAD" ]]', SRC)
-        self.assertIn("pre-download baseline unavailable; compile delta starts after download", SRC)
+        self.assertIn("hui Sb_CacheTotal", SRC)
+        english = (ROOT / "system/lang/build.en.env").read_text(encoding="utf-8-sig")
+        self.assertIn("pre-download baseline unavailable; compile delta starts after download", english)
         self.assertIn("source_print_slowest_phases", SRC)
 
         helpers = SRC.split("# BEGIN SOURCE BUILD PROFILE HELPERS", 1)[1].split(
             "# END SOURCE BUILD PROFILE HELPERS", 1)[0]
-        script = ("SOURCE_PHASE_ROWS=()\n" + helpers +
+        script = ("source system/lang/helper.sh\nhui_init EN build\nSOURCE_PHASE_ROWS=()\n" + helpers +
                   '\nsource_cache_report_delta "10 2 8 1" "20 12 8 2" test\n'
                   "source_record_phase 10 quick\nsource_record_phase 25 slow\nsource_print_slowest_phases\n")
-        result = run_bash_fixture(script, capture_output=True, text=True, timeout=15)
+        result = run_bash_fixture(script, cwd=ROOT, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("cacheable +10, hits +10, misses +0, uncacheable +1, hit rate 100.00%", result.stdout)
         self.assertLess(result.stdout.index("[TOP] 25 ms | slow"), result.stdout.index("[TOP] 10 ms | quick"))
@@ -162,7 +169,7 @@ ROUTERFW_SRC_PROFILE=1
             'source_make_capture_hash_errors "$bad" -j2',
             'rm -f -- "$bad"',
         ])
-        result = run_bash_fixture(script, capture_output=True, text=True, timeout=15)
+        result = run_bash_fixture(script, cwd=ROOT, capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r"\[TIME\] [1-9][0-9]* ms \| target/linux compile")
         self.assertIn("[TIME] 0 ms | target/linux install", result.stdout)
@@ -177,6 +184,8 @@ ROUTERFW_SRC_PROFILE=1
                     # The isolated Bash transaction is portable to Linux, WSL,
                     # and a Windows Python caller (no Win32 /tmp assumptions).
                     fixture = """set -e
+source system/lang/helper.sh
+hui_init EN build
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"

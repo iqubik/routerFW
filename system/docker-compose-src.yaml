@@ -9,6 +9,7 @@ services:
       - seccomp:unconfined
     user: "root"
     environment:
+      - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
       - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - CCACHE_DIR=/ccache
@@ -18,6 +19,7 @@ services:
       - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
       - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
     volumes:
+      - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
       - src-ccache:/ccache
@@ -41,6 +43,7 @@ services:
       - seccomp:unconfined
     user: "root"
     environment:
+      - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
       - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - CCACHE_DIR=/ccache
@@ -50,6 +53,7 @@ services:
       - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
       - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
     volumes:
+      - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
       - src-ccache:/ccache
@@ -68,4 +72,4 @@ volumes:
   src-dl-cache:
   src-workdir:
   src-ccache:
-# checksum:MD5=6850dd43675fcf528c653784d022e8f6
+# checksum:MD5=3b0a246bcdcf00c9aabeb845fc26efad

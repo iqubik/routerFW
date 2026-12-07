@@ -11,13 +11,6 @@ param (
 $ScriptVersion = "3.0"
 . (Join-Path $PSScriptRoot 'lang/helper.ps1')
 Initialize-HelperMessages $env:SYS_LANG
-if ($env:SYS_LANG -eq 'RU') {
-    $compatibilityPrompt = "Целевая архитектура в профиле не задана: совместимость пакета проверить нельзя. Y: импортировать без проверки; N или Enter: пропустить"
-    $overwritePrompt = "Y: перезаписать этот пакет; N или Enter: пропустить; A: перезаписать этот и все следующие конфликты в этом запуске"
-} else {
-    $compatibilityPrompt = "The profile has no target architecture, so package compatibility cannot be checked. Y: import without checking; N or Enter: skip"
-    $overwritePrompt = "Y: overwrite this package; N or Enter: skip; A: overwrite this and all later conflicts in this run"
-}
 
 function Test-ContainerRuntime {
     param([Parameter(Mandatory=$true)][string]$Command)
@@ -66,38 +59,38 @@ $overwriteAll = $false
 $importedCount = 0
 
 Write-Host "`n==========================================================" -ForegroundColor Cyan
-Write-Host "  $(Get-HelperText Imp_Title "IPK IMPORT WIZARD v$ScriptVersion [$TargetArch][Source Mode]" @($ScriptVersion, $TargetArch))" -ForegroundColor Cyan
+Write-Host "  $(Get-HelperText Imp_Title @($ScriptVersion, $TargetArch))" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "[$(Get-HelperText Helper_Context CONTEXT)] " -NoNewline -ForegroundColor Cyan
-Write-Host "$(Get-HelperText Imp_Profile 'Profile:') " -NoNewline -ForegroundColor Gray
-$ProfileDisplay = if ($ProfileID) { $ProfileID } else { "GLOBAL" }
+Write-Host "[$(Get-HelperText Helper_Context)] " -NoNewline -ForegroundColor Cyan
+Write-Host "$(Get-HelperText Imp_Profile) " -NoNewline -ForegroundColor Gray
+$ProfileDisplay = if ($ProfileID) { $ProfileID } else { (Get-HelperText Helper_Global) }
 Write-Host "$ProfileDisplay" -ForegroundColor White
 
-Write-Host " [$(Get-HelperText Helper_Target TARGET)]  " -NoNewline -ForegroundColor Cyan
-Write-Host "$(Get-HelperText Imp_Architecture 'Arch   :') " -NoNewline -ForegroundColor Gray
+Write-Host " [$(Get-HelperText Helper_Target)]  " -NoNewline -ForegroundColor Cyan
+Write-Host "$(Get-HelperText Imp_Architecture) " -NoNewline -ForegroundColor Gray
 if ($TargetArch) { 
     Write-Host "$TargetArch" -ForegroundColor Green 
 } else { 
-    Write-Host "$(Get-HelperText Imp_Undefined "NOT DEFINED (Validation Disabled)")" -ForegroundColor Red
+    Write-Host "$(Get-HelperText Imp_Undefined)" -ForegroundColor Red
 }
 
-Write-Host " [$(Get-HelperText Helper_Paths PATHS)]   " -NoNewline -ForegroundColor Cyan
-Write-Host "$(Get-HelperText Imp_Source 'Source :') " -NoNewline -ForegroundColor Gray
+Write-Host " [$(Get-HelperText Helper_Paths)]   " -NoNewline -ForegroundColor Cyan
+Write-Host "$(Get-HelperText Imp_Source) " -NoNewline -ForegroundColor Gray
 Write-Host "$ipkDir" -ForegroundColor Gray
-Write-Host "           $(Get-HelperText Imp_Output 'Output :') " -NoNewline -ForegroundColor Gray
+Write-Host "           $(Get-HelperText Imp_Output) " -NoNewline -ForegroundColor Gray
 Write-Host "$outDir" -ForegroundColor Gray
-Write-Host "           $(Get-HelperText Imp_Temp 'Temp   :') " -NoNewline -ForegroundColor Gray
+Write-Host "           $(Get-HelperText Imp_Temp) " -NoNewline -ForegroundColor Gray
 Write-Host "$tempDir" -ForegroundColor Gray
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # --- ПРОВЕРКИ ОКРУЖЕНИЯ ---
-if (-not (Test-Path $ipkDir)) { Write-Host "[!] $(Get-HelperText Imp_NoFolder "Folder $ipkDir not found." @($ipkDir))" -ForegroundColor Yellow; exit }
+if (-not (Test-Path $ipkDir)) { Write-Host "[!] $(Get-HelperText Imp_NoFolder @($ipkDir))" -ForegroundColor Yellow; exit }
 $ipkFiles = Get-ChildItem -Path $ipkDir | Where-Object { $_.Extension -match '\.(ipk|apk)$' }
-if ($ipkFiles.Count -eq 0) { Write-Host "[!] $(Get-HelperText Imp_NoFiles "No .ipk or .apk files found in $ipkDir" @($ipkDir))" -ForegroundColor Yellow; exit }
+if ($ipkFiles.Count -eq 0) { Write-Host "[!] $(Get-HelperText Imp_NoFiles @($ipkDir))" -ForegroundColor Yellow; exit }
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 
 foreach ($ipk in $ipkFiles) {
-    Write-Host "[+] $(Get-HelperText Imp_Processing "Processing: $($ipk.Name)..." @($ipk.Name))" -ForegroundColor Cyan
+    Write-Host "[+] $(Get-HelperText Imp_Processing @($ipk.Name))" -ForegroundColor Cyan
     
     # 1. Подготовка папок
     if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
@@ -112,13 +105,13 @@ foreach ($ipk in $ipkFiles) {
         if (-not $ContainerRuntime) {
             $ContainerRuntime = Resolve-ContainerRuntime
             if (-not $ContainerRuntime) {
-                Write-Host "[ERROR] $(Get-HelperText Imp_Runtime "Docker/Podman runtime is not available.")" -ForegroundColor Red
+                Write-Host "[ERROR] $(Get-HelperText Imp_Runtime)" -ForegroundColor Red
                 exit 1
             }
             $ContainerRuntimeName = Split-Path -Leaf $ContainerRuntime
             $IsPodmanRuntime = ($ContainerRuntimeName -match '^podman(\.exe)?$')
         }
-        Write-Host "    [*] $(Get-HelperText Imp_AdbDump "APK v3 detected. Using $ContainerRuntime 'apk adbdump'..." @($ContainerRuntime))" -ForegroundColor Cyan
+        Write-Host "    [*] $(Get-HelperText Imp_AdbDump @($ContainerRuntime))" -ForegroundColor Cyan
         
         $apkFullPath = $ipk.FullName
         $apkParentDir = $ipk.DirectoryName
@@ -130,7 +123,7 @@ foreach ($ipk in $ipkFiles) {
             $adbdumpOutputString = $adbdumpOutput -join "`n"
 
             # Если команда не вернула вывод, считаем это ошибкой
-            if (-not $adbdumpOutputString) { throw "Docker command returned no output." }
+            if (-not $adbdumpOutputString) { throw (Get-HelperText Scan_NoMetadataOutput) }
 
 #START
             # Парсинг вывода Docker (строгий построчный алгоритм, аналог awk в bash)
@@ -170,10 +163,10 @@ foreach ($ipk in $ipkFiles) {
 
             $postinst = ($postinstLines -join "`n").Trim()
             $prerm = ($prermLines -join "`n").Trim()
-            Write-Host "[+] $(Get-HelperText Imp_Metadata "Metadata extracted successfully via Docker.")" -ForegroundColor Green
+            Write-Host "[+] $(Get-HelperText Imp_Metadata)" -ForegroundColor Green
 # END            
         } catch {
-            Write-Host "    [!] $(Get-HelperText Imp_DockerError "Docker command failed. Error: $($_.Exception.Message.Split([Environment]::NewLine)[0])" @($_.Exception.Message.Split([Environment]::NewLine)[0]))" -ForegroundColor Red
+            Write-Host "    [!] $(Get-HelperText Imp_DockerError @($_.Exception.Message.Split([Environment]::NewLine)[0]))" -ForegroundColor Red
             $pkgName = $null # Позволяем сработать фоллбеку (старому методу)
         }
 
@@ -181,14 +174,14 @@ foreach ($ipk in $ipkFiles) {
         # 2b. Распаковка IPK
         tar -xf "$ipkDir\$($ipk.Name)" -C "$tempDir\unpack" 2>$null
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "    [!] $(Get-HelperText Imp_BadData "Failed to extract data from $($ipk.Name). The file might be corrupted." @($ipk.Name))" -ForegroundColor Red
+            Write-Host "    [!] $(Get-HelperText Imp_BadData @($ipk.Name))" -ForegroundColor Red
             continue
         }
         
         if (Test-Path "$tempDir\unpack\control.tar.gz") {
             tar -xf "$tempDir\unpack\control.tar.gz" -C "$tempDir\control_data" 2>$null
             if ($LASTEXITCODE -ne 0) {
-                Write-Host "    [!] $(Get-HelperText Imp_NoControl "Failed to extract control.tar.gz from $($ipk.Name)." @($ipk.Name))" -ForegroundColor Red
+                Write-Host "    [!] $(Get-HelperText Imp_NoControl @($ipk.Name))" -ForegroundColor Red
                 continue
             }
         }
@@ -231,8 +224,8 @@ foreach ($ipk in $ipkFiles) {
 
     # --- 4.5 СМАРТ-ФОЛЛБЕК (Если Windows не смог прочитать APK) ---
     if (-not $pkgName) { 
-        Write-Host "    [!] $(Get-HelperText Imp_WindowsLimit "Warning: Windows failed to extract metadata (tar format limitation).")" -ForegroundColor Yellow
-        Write-Host "    [*] $(Get-HelperText Imp_Fallback "Activating Smart Filename Fallback...")" -ForegroundColor Cyan
+        Write-Host "    [!] $(Get-HelperText Imp_WindowsLimit)" -ForegroundColor Yellow
+        Write-Host "    [*] $(Get-HelperText Imp_Fallback)" -ForegroundColor Cyan
         
         # Пытаемся вытащить имя и версию из названия файла (например fastfetch-2.59.0-r1.apk)
         if ($ipk.Name -match "^(.*?)-v?(\d.*)\.(apk|ipk)$") {
@@ -244,10 +237,7 @@ foreach ($ipk in $ipkFiles) {
             $pkgVersion = "binary"
         }
         
-        # Обходим проверку архитектуры, так как мы ее не знаем (передаем ответственность на Linux)
-        if ($TargetArch) { $pkgArch = $TargetArch } else { $pkgArch = "all" }
-        
-        Write-Host "    [+] $(Get-HelperText Imp_Guessed "Guessed Name: $pkgName | Ver: $pkgVersion" @($pkgName, $pkgVersion))" -ForegroundColor Green
+        Write-Host "    [+] $(Get-HelperText Imp_Guessed @($pkgName, $pkgVersion))" -ForegroundColor Green
     }
     if (-not $pkgVersion) { $pkgVersion = "binary" }
 
@@ -261,23 +251,26 @@ foreach ($ipk in $ipkFiles) {
     }
 
     # --- 5. УМНАЯ ВАЛИДАЦИЯ АРХИТЕКТУРЫ ---
-    if ($pkgArch -eq "all" -or $pkgArch -eq "noarch") {
-        Write-Host "    $(Get-HelperText Imp_Universal "Architecture: $pkgArch (Universal)" @($pkgArch)) - OK" -ForegroundColor Green
+    if (-not $pkgArch) {
+        $confirm = Read-Host "    $(Get-HelperText Imp_UnknownArchitecture)"
+        if ($confirm -ne "y") { continue }
+    } elseif ($pkgArch -eq "all" -or $pkgArch -eq "noarch") {
+        Write-Host "    $(Get-HelperText Imp_Universal @($pkgArch)) - OK" -ForegroundColor Green
     } elseif ($TargetArch -ne "") {
         if ($pkgArch -eq $TargetArch) {
-            Write-Host "    $(Get-HelperText Imp_Match "Architecture: $pkgArch (Match)" @($pkgArch)) - OK" -ForegroundColor Green
+            Write-Host "    $(Get-HelperText Imp_Match @($pkgArch)) - OK" -ForegroundColor Green
         } else {
             Write-Host "    ----------------------------------------------------------" -ForegroundColor Red
-            Write-Host "    $(Get-HelperText Imp_Mismatch "CRITICAL ERROR: ARCHITECTURE MISMATCH!")" -ForegroundColor Red
-            Write-Host "    $(Get-HelperText Imp_Package "Package: $pkgArch" @($pkgArch))" -ForegroundColor Yellow
-            Write-Host "    $(Get-HelperText Imp_ProfileArch "Profile: $TargetArch" @($TargetArch))" -ForegroundColor White
+            Write-Host "    $(Get-HelperText Imp_Mismatch)" -ForegroundColor Red
+            Write-Host "    $(Get-HelperText Imp_Package @($pkgArch))" -ForegroundColor Yellow
+            Write-Host "    $(Get-HelperText Imp_ProfileArch @($TargetArch))" -ForegroundColor White
             Write-Host "    ----------------------------------------------------------" -ForegroundColor Red
-            Write-Host "    [SKIP] $(Get-HelperText Imp_Brick "Import of $pkgName blocked to prevent bricking." @($pkgName))" -ForegroundColor Gray
+            Write-Host "    [SKIP] $(Get-HelperText Imp_Brick @($pkgName))" -ForegroundColor Gray
             continue
         }
     } else {
-        Write-Host "    $(Get-HelperText Imp_Unchecked "Architecture: $pkgArch (Unchecked)" @($pkgArch))" -ForegroundColor Yellow
-        $confirm = Read-Host "    $(Get-HelperText Imp_Continue $compatibilityPrompt)"
+        Write-Host "    $(Get-HelperText Imp_Unchecked @($pkgArch))" -ForegroundColor Yellow
+        $confirm = Read-Host "    $(Get-HelperText Imp_Continue)"
         if ($confirm -ne "Y" -and $confirm -ne "y") { continue }
     }
 
@@ -298,8 +291,9 @@ foreach ($ipk in $ipkFiles) {
     $targetPkgDir = "$outDir\$pkgName"
     if (Test-Path $targetPkgDir) {
         if (-not $overwriteAll) {
-            Write-Host "    [?] $(Get-HelperText Imp_Exists "Package '$pkgName' already exists." @($pkgName))" -ForegroundColor Gray
-            $choice = Read-Host "    $(Get-HelperText Imp_OverwritePrompt $overwritePrompt)"
+            Write-Host "    [?] $(Get-HelperText Imp_Exists @($pkgName))" -ForegroundColor Gray
+            Write-Host "    $(Get-HelperText Imp_ExplainOverwrite)"
+            $choice = Read-Host "    $(Get-HelperText Imp_OverwritePrompt)"
             if ($choice -eq 'A' -or $choice -eq 'a') { $overwriteAll = $true }
             elseif ($choice -ne 'Y' -and $choice -ne 'y') { continue }
         }
@@ -315,7 +309,7 @@ foreach ($ipk in $ipkFiles) {
         if (Test-Path "$tempDir\unpack\data.tar.gz") {
             Copy-Item "$tempDir\unpack\data.tar.gz" -Destination "$targetPkgDir\data.tar.gz"
         } else {
-            Write-Host "    [!] $(Get-HelperText Imp_NoData "Error: data.tar.gz not found!")" -ForegroundColor Red; continue
+            Write-Host "    [!] $(Get-HelperText Imp_NoData)" -ForegroundColor Red; continue
         }
     }
 
@@ -444,14 +438,14 @@ $(eval $(call BuildPackage,$(PKG_NAME)))
     [System.IO.File]::WriteAllText("$targetPkgDir\Makefile", $finalContent, $utf8NoBom)    
     
     $importedCount++
-    Write-Host "    [OK] $(Get-HelperText Imp_Success "Successfully imported.")`n" -ForegroundColor Green
+    Write-Host "    [OK] $(Get-HelperText Imp_Success)`n" -ForegroundColor Green
 }
 
 # Очистка
 if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  $(Get-HelperText Imp_Done "DONE: $importedCount packages imported." @($importedCount))" -ForegroundColor Cyan
-if ($ProfileID) { Write-Host "  $(Get-HelperText Imp_Location "Location: $outDir" @($outDir))" -ForegroundColor Gray }
+Write-Host "  $(Get-HelperText Imp_Done @($importedCount))" -ForegroundColor Cyan
+if ($ProfileID) { Write-Host "  $(Get-HelperText Imp_Location @($outDir))" -ForegroundColor Gray }
 Write-Host "==========================================================`n"
-# checksum:MD5=ce452ff5f599dd7a0ae3d8a6e2670f43
+# checksum:MD5=bb3f2e21714194a67f2aa8e16a240701

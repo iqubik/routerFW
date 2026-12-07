@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -133,7 +134,10 @@ class MenuconfigTty(unittest.TestCase):
 
     def test_interactive_compose_refuses_headless_stdin(self):
         with tempfile.TemporaryDirectory(prefix="routerfw-headless-") as td:
+            catalog = (ROOT / "system/lang/en.env").read_text(encoding="utf-8")
+            required = re.search(r"(?m)^L_TERM_REQUIRED=(.+)$", catalog).group(1)
             code = (HELPERS + "\n"
+                    + f"L_TERM_REQUIRED={shlex.quote(required)}\n"
                     + 'CONTAINER_RUNTIME=docker\nDOCKER_WINDOWS_BRIDGE=0\n'
                     + 'COMPOSE_CMD=(/bin/true)\n'
                     + 'run_compose_interactive system/docker-compose-src.yaml -p sample run --rm -it service /bin/bash\n')

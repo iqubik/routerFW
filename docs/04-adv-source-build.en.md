@@ -145,7 +145,7 @@ If a build fails or acts strangely, use the **[C] CLEAN** menu in `SOURCE BUILDE
 3.  **[3] Clean Source Cache (dl)**: Deletes all downloaded `.tar.gz` package archives to free up disk space.
 4.  **[4] Clear CCACHE**: Resets the compiler cache. Use if you suspect compiler errors.
 5.  **[5] Clean tmp (Package Index)**: Removes the `tmp/` folder in the source tree (package index). Use when dependency updates fail or after changing feeds.
-6.  **[6] FULL FACTORY RESET**: The "nuclear option." Deletes sources, `dl` cache, and `ccache`. A full reset in SH also removes the selected outputs from `firmware_output/sourcebuilder`; BAT keeps them. Review the action and target shown before destructive cleanup.
+6.  **[6] FULL FACTORY RESET**: The "nuclear option." Deletes sources, `dl` cache, and `ccache`. In both SH and BAT, a full reset also removes the selected outputs from `firmware_output/sourcebuilder`; ImageBuilder outputs are kept. Review the action and target shown before destructive cleanup.
 *   **[9] Global prune**: this menu item is a safe no-op. Global Docker/Podman cleanup is disabled in both the menu and CLI because it could affect resources belonging to other projects.
 
 ---
@@ -195,4 +195,4 @@ If you just want to clean cache of package, you can use:
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=c08784b0cfb84f948312f40b332442e9
+# checksum:MD5=e7b1de3ed6cf4e971cf2e4bad93e7c9f

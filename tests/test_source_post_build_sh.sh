@@ -31,6 +31,12 @@ bash -n "$TMP/production.sh"
 source "$TMP/production.sh"
 declare -F source_output_snapshot source_output_new_dir source_output_ib_archive build_routine >/dev/null
 
+# The extracted routine normally runs after loading the interface catalog.
+while IFS='=' read -r key value; do
+    [[ "$key" == L_* ]] || continue
+    printf -v "$key" '%s' "$value"
+done < "$ROOT/system/lang/en.env"
+
 # Only the host execution boundary is replaced; the builder itself is unchanged.
 check_dir() { [ -d "$1" ] || mkdir -p -- "$1"; }
 run_container() { [ "$1" = rm ] && [ "$2" = -f ]; }

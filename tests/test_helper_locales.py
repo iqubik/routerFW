@@ -17,7 +17,7 @@ HEADINGS = {
     "FA": ("گام ۱: انتخاب منبع میان‌افزار", "اسکنر APK", "دستیار وارد کردن IPK/APK"),
     "ZH": ("第 1 步：选择固件来源", "APK 扫描器", "IPK/APK 导入向导"),
     "EN": ("Step 1: Firmware Source Selection", "APK SCANNER", "IPK IMPORT WIZARD"),
-    "RU": ("Шаг 1: Выбор источника прошивки", "APK СКАНЕР", "IPK IMPORT WIZARD"),
+    "RU": ("Шаг 1: Выбор источника прошивки", "APK СКАНЕР", "МАСТЕР ИМПОРТА IPK/APK"),
 }
 HELPERS = ("create_profile", "apk_scanner", "import_ipk")
 MISSING_PROFILE = "routerfw_missing_locale_fixture"
@@ -26,7 +26,7 @@ MISSING_PROFILE = "routerfw_missing_locale_fixture"
 class HelperLocales(unittest.TestCase):
     def test_catalog_key_and_placeholder_parity(self):
         catalogs = []
-        for lang in ("fa", "zh"):
+        for lang in ("fa", "zh", "ru", "en"):
             data = {}
             raw = (LANG / f"helper.{lang}.env").read_bytes()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
@@ -37,13 +37,37 @@ class HelperLocales(unittest.TestCase):
                 self.assertRegex(key, r"^[A-Za-z_][A-Za-z0-9_]*$")
                 self.assertNotIn(key, data)
                 self.assertTrue(value.strip(), key)
-                self.assertRegex(value, r"[\u0600-\u06ff]" if lang == "fa" else r"[\u4e00-\u9fff]")
+                if lang in ("fa", "zh"):
+                    self.assertRegex(value, r"[\u0600-\u06ff]" if lang == "fa" else r"[\u4e00-\u9fff]")
                 data[key] = collections.Counter(re.findall(r"@[1-9][0-9]*@|%d|\{\d+\}", value))
             catalogs.append(data)
-        self.assertEqual(*catalogs)
+        for catalog in catalogs[1:]:
+            self.assertEqual(catalogs[0], catalog)
         self.assertEqual(catalogs[0]["Scan_DoneSh"], {"%d": 3})
         self.assertEqual(catalogs[0]["Scan_DonePs"], {"{0}": 1, "{1}": 1, "{2}": 1})
         self.assertEqual(catalogs[0]["Imp_Title"], {"@1@": 1, "@2@": 1})
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "native Bash probe")
+    def test_packed_checksum_footer_does_not_change_success_in_any_locale(self):
+        for lc in ("C", "C.UTF-8"):
+            for locale in HEADINGS:
+                with self.subTest(lc=lc, locale=locale), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    loader = root / "helper.sh"
+                    shutil.copyfile(LANG / loader.name, loader)
+                    content = (LANG / f"helper.{locale.lower()}.env").read_bytes()
+                    content = b"\n".join(line for line in content.splitlines()
+                                         if not line.startswith(b"# checksum:MD5="))
+                    # Packers may emit the footer without a terminating newline.
+                    (root / f"helper.{locale.lower()}.env").write_bytes(
+                        content + b"\n# checksum:MD5=00000000000000000000000000000000")
+                    result = subprocess.run(
+                        ["bash", "-c", 'source "$1"; hui_init "$2" && hui Scan_Title',
+                         "bash", str(loader), locale],
+                        env=dict(os.environ, LC_ALL=lc), capture_output=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(HEADINGS[locale][1], result.stdout.decode("utf-8"))
 
     def assert_entrypoints(self, powershell):
         with tempfile.TemporaryDirectory() as working_dir:

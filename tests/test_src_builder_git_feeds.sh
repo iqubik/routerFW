@@ -4,6 +4,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+source "$ROOT/system/lang/helper.sh"
+hui_init EN build
 source "$ROOT/tests/test_tmp.sh"
 export TMPDIR="$(routerfw_test_tmp "$ROOT")"
 TMP=$(mktemp -d)

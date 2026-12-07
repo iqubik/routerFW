@@ -4,9 +4,9 @@ $script:HelperMessages = @{}
 function Initialize-HelperMessages {
     param([string]$Language)
     $script:HelperMessages = @{}
-    if ($Language -notin @('FA', 'ZH')) { return }
+    if ($Language -notin @('RU', 'EN', 'FA', 'ZH')) { $Language = 'EN' }
     $path = Join-Path $PSScriptRoot ('helper.' + $Language.ToLowerInvariant() + '.env')
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "[i18n] $path" }
     foreach ($line in [IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8)) {
         $at = $line.IndexOf('=')
         if ($at -le 0) { continue }
@@ -18,14 +18,9 @@ function Initialize-HelperMessages {
 }
 
 function Get-HelperText {
-    param([string]$Key, [string]$Fallback, [object[]]$Values = @(), [switch]$TemplateFallback)
-    if ($script:HelperMessages.ContainsKey($Key)) {
-        $value = [string]$script:HelperMessages[$Key]
-    } elseif ($TemplateFallback) {
-        $value = $Fallback
-    } else {
-        return $Fallback
-    }
+    param([string]$Key, [object[]]$Values = @())
+    if (-not $script:HelperMessages.ContainsKey($Key)) { throw "[i18n:$Key]" }
+    $value = $script:HelperMessages[$Key]
     return [regex]::Replace($value, '@([1-9][0-9]*)@', {
         param($match)
         $index = 0
@@ -35,4 +30,4 @@ function Get-HelperText {
         return $match.Value
     })
 }
-# checksum:MD5=7d270478517cc8f33537d967dd5486f2
+# checksum:MD5=0f55b91b74df711cc9b473f27e77a03b

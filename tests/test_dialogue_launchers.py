@@ -73,6 +73,39 @@ class LauncherDialogueTests(unittest.TestCase):
         self.assertIn("Cleanup cancelled. No data removed.", result.stdout)
         self.assertFalse(self.docker_log.exists())
 
+    def test_reset_refuses_output_ancestor_symlink_before_touching_volumes(self):
+        outside = self.root / "outside"
+        original = self.root / "firmware_output"
+        original.rename(outside)
+        original.symlink_to(outside, target_is_directory=True)
+        result = self.invoke("", "ib", "clean", "3", "fixture")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Could not clear the selected build output.", result.stdout)
+        self.assertTrue((outside / "imagebuilder/fixture/sample.bin").is_file())
+        self.assertFalse(self.docker_log.exists())
+
+    def test_reset_refuses_unrelated_all_named_profile_as_wildcard(self):
+        self.profile.rename(self.root / "profiles/ALL.conf")
+        result = self.invoke("", "ib", "clean", "3", "1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertTrue((self.ib_output / "sample.bin").is_file())
+        self.assertFalse(self.docker_log.exists())
+
+    def test_invalid_cli_cleanup_does_not_stop_containers(self):
+        result = self.invoke("", "ib", "clean", "6", "fixture")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(self.docker_log.exists())
+
+    def test_full_source_reset_prints_saved_config_warning_on_cancel(self):
+        saved = self.root / "firmware_output/sourcebuilder/fixture/manual_config"
+        saved.parent.mkdir(parents=True)
+        saved.write_text("CONFIG_TEST=y")
+        result = self.invoke("m\nc\n6\n1\n\n\n0\n\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Any saved manual_config inside this output is also removed.", result.stdout)
+        self.assertTrue(saved.exists())
+        self.assertFalse(self.docker_log.exists())
+
     def test_existing_menuconfig_decline_leaves_profile_and_saved_config_unchanged(self):
         saved = self.root / "firmware_output/sourcebuilder/fixture/manual_config"
         saved.parent.mkdir(parents=True)
