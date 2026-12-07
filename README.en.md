@@ -310,6 +310,10 @@ In **Source Builder** mode (`[K] MENUCONFIG`), a **full synchronization cycle** 
 
 ---
 
+### Prebuilt Source Builder components
+
+All 22 repository profiles and both wizards use `SRC_PREBUILT=off`. Set `ROUTERFW_SRC_PREBUILT=auto` for an explicit prebuilt trial. See [Lesson 4](docs/04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt).
+
 ### ⚡ Source Builder Quick Start (Cold Start)
 
 If you are using specific repositories with their own set of drivers (e.g., for MT798x), use the **manual_config** strategy:
@@ -433,4 +437,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=8a838c123989ca97073fa918ded41651
+# checksum:MD5=3ab53d207db500a2f086aefb4dbfb9e4

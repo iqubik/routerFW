@@ -37,6 +37,7 @@ call :ADD_FILE "system/podman-compose.yaml"
 call :ADD_FILE "system/podman-compose-src.yaml"
 call :ADD_FILE "system/ib_builder.sh"
 call :ADD_FILE "system/src_builder.sh"
+call :ADD_FILE "system/src_prebuilt.sh"
 call :ADD_FILE "system/overlay_permissions.sh"
 call :ADD_FILE "system/dockerfile"
 call :ADD_FILE "system/dockerfile.legacy"
@@ -341,4 +342,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=66e4829f23089ae9eff8f5b3a14fac1a
+:: checksum:MD5=bebbb6785a59906a8d5079caead58b4f

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Contract tests for representative acceptance planning and preflight."""
+import base64
 import json
 import hashlib
 import os
@@ -22,6 +23,292 @@ from firmware_audit.rootfs_inventory import inventory_sha256
 
 
 class AcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        # These tests run against scenario fixtures and simulated builders.
+        # The host repository inventory is unrelated to their run identity.
+        provenance = mock.patch.object(acceptance, "routerfw_build_provenance", return_value={
+            "commit": "a" * 40, "dirty": False, "worktree_digest": "b" * 64, "files": {},
+        })
+        self.addCleanup(provenance.stop)
+        provenance.start()
+
+    def test_prebuilt_request_rejects_source_only_and_missing_required_components(self):
+        request = {"ROUTERFW_SRC_PREBUILT": "required", "ROUTERFW_SRC_PREBUILT_TOOLCHAIN": "off"}
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            profile = Path(scratch) / "test.conf"
+            profile.write_text('SRC_PREBUILT="off"\n', encoding="utf-8")
+            for snapshot in (
+                {},
+                {"acceleration": {"requested": "required", "result": "fallback"}},
+                {"acceleration": {"requested": "required", "result": "prepared",
+                                  "components": {"llvm_bpf": {"sha256": "a" * 64}}}},
+                {"acceleration": {"requested": "required", "result": "prepared",
+                                  "components": {"cross_toolchain": {"sha256": "b" * 64}}}},
+            ):
+                with self.subTest(snapshot=snapshot), self.assertRaises(ValueError):
+                    acceptance.verify_prebuilt_request(request, profile, snapshot)
+            with self.assertRaises(ValueError):
+                acceptance.verify_prebuilt_request(request, profile, {
+                    "acceleration": {"requested": "required", "result": "prepared",
+                                     "components": {"host_tools": {"image": "fixture"}}}})
+            acceptance.verify_prebuilt_request({}, profile, {})
+
+    def test_prebuilt_off_allows_user_toolchains_without_claiming_source_only(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            root = Path(scratch)
+            profile = root / "profile.conf"
+            profile.write_text('SRC_PREBUILT="off"\n', encoding="utf-8")
+            config = root / "build.config"
+            for flag in ("CONFIG_EXTERNAL_TOOLCHAIN", "CONFIG_USE_LLVM_PREBUILT",
+                         "CONFIG_BPF_TOOLCHAIN_PREBUILT"):
+                config.write_text(f"{flag}=y\n", encoding="utf-8")
+                snapshot = {"build_config_sha256": acceptance.sha256(config)}
+                with self.subTest(flag=flag):
+                    acceptance.verify_prebuilt_request({}, profile, snapshot, config)
+                    evidence = acceptance._prebuilt_configuration_evidence(
+                        {"ROUTERFW_SRC_PREBUILT": "off"}, profile, snapshot, config)
+                    self.assertTrue(evidence["prebuilt_disabled"])
+                    self.assertTrue(evidence["compiler_configuration"][{
+                        "CONFIG_EXTERNAL_TOOLCHAIN": "external_gcc",
+                        "CONFIG_USE_LLVM_PREBUILT": "prebuilt_llvm",
+                        "CONFIG_BPF_TOOLCHAIN_PREBUILT": "prebuilt_llvm",
+                    }[flag]])
+            config.write_text("# CONFIG_EXTERNAL_TOOLCHAIN is not set\n"
+                              "# CONFIG_USE_LLVM_PREBUILT is not set\n"
+                              "CONFIG_BPF_TOOLCHAIN_BUILD_LLVM=y\n", encoding="utf-8")
+            snapshot = {"build_config_sha256": acceptance.sha256(config)}
+            acceptance.verify_prebuilt_request({}, profile, snapshot, config)
+            with self.assertRaisesRegex(ValueError, "not bound"):
+                acceptance.verify_prebuilt_request({}, profile, {"build_config_sha256": "0" * 64}, config)
+            evidence = acceptance._prebuilt_configuration_evidence(
+                {"ROUTERFW_SRC_PREBUILT": "off"}, profile, snapshot, config)
+            self.assertTrue(evidence["prebuilt_disabled"])
+            self.assertTrue(evidence["compiler_configuration"]["source_llvm_selected"])
+            self.assertFalse(acceptance._prebuilt_configuration_evidence(
+                {"ROUTERFW_SRC_PREBUILT": "auto"}, profile, snapshot, config)["prebuilt_disabled"])
+
+    def test_prepared_llvm_is_unverified_and_config_drift_fails(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            root = Path(scratch)
+            profile = root / "test.conf"
+            profile.write_text('SRC_PREBUILT="auto"\nSRC_REPO="https://github.com/openwrt/openwrt.git"\n'
+                               'SRC_BRANCH="v25.12.6"\nSRC_TARGET="mediatek"\nSRC_SUBTARGET="filogic"\n',
+                               encoding="utf-8")
+            config = root / "build.config"
+            config.write_text("CONFIG_NEED_BPF_TOOLCHAIN=y\nCONFIG_USE_LLVM_PREBUILT=y\n", encoding="utf-8")
+            archive = "llvm-bpf-21.1.6.Linux-x86_64.tar.zst"
+            state = root / ".routerfw-prebuilt-build"
+            sums = state / "release-evidence" / "sha256sums"
+            sums.parent.mkdir(parents=True)
+            sums.write_text(f"{'a' * 64} *{archive}\n", encoding="utf-8")
+            evidence = {
+                "source_commit": "b" * 40,
+                "release_manifest": {"sha256": acceptance.sha256(sums),
+                                     "signer": "gpg:" + acceptance.OPENWRT_RELEASE_FINGERPRINT},
+                "components": {"llvm_bpf": {
+                    "sha256": "a" * 64, "version": "21.1.6", "release_signature_verified": True,
+                    "url": "https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/" + archive}},
+            }
+            (state / "evidence.json").write_text(json.dumps(evidence), encoding="utf-8")
+            buildinfo = root / "config.buildinfo"
+            buildinfo.write_text("CONFIG_PACKAGE_qosify=y\n", encoding="utf-8")
+            source = (ROOT / "system/src_builder.sh").read_text(encoding="utf-8")
+            runtime = source.split("<<'PY_ROUTERFW_SNAPSHOT'\n", 1)[1].split("\nPY_ROUTERFW_SNAPSHOT", 1)[0]
+            helper = root / "snapshot-runtime.py"
+            helper.write_text(runtime, encoding="utf-8")
+            capture = root / "capture.json"
+            base = [sys.executable, "-B", str(helper)]
+            subprocess.run([*base, "capture", str(profile), "test", str(capture)], cwd=root, check=True)
+            env = {**os.environ, "ROUTERFW_BUILD_RUN_ID": ""}
+            subprocess.run([*base, "finalize", str(capture), str(root), "sourcebuilder", str(buildinfo),
+                            "overlay", "hook", "0", "b" * 40, "", "auto", "prepared"],
+                           cwd=root, env=env, check=True)
+            snapshot = json.loads((root / "routerfw-build-snapshot.json").read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["config_sha256"], acceptance.sha256(buildinfo))
+            self.assertEqual(snapshot["build_config_sha256"], acceptance.sha256(config))
+            with self.assertRaisesRegex(ValueError, "sha256sums.asc"):
+                acceptance.verify_prebuilt_request({}, profile, snapshot, config)
+            # Cryptographic trust has a separate fixture. Exercise the real producer and evaluator here.
+            with mock.patch.object(acceptance, "verify_saved_release_manifest") as verify_signature:
+                self.assertEqual(acceptance.verify_prebuilt_request({}, profile, snapshot, config), "UNVERIFIED")
+                verify_signature.assert_called_once()
+                config.write_text("CONFIG_NEED_BPF_TOOLCHAIN=y\nCONFIG_USE_LLVM_BUILD=y\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "not bound"):
+                    acceptance.verify_prebuilt_request({}, profile, snapshot, config)
+                snapshot["build_config_sha256"] = acceptance.sha256(config)
+                with self.assertRaisesRegex(ValueError, "LLVM evidence contradicts"):
+                    acceptance.verify_prebuilt_request({}, profile, snapshot, config)
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL Ed25519 verifier")
+    def test_saved_usign_signature_uses_catalog_key_and_rejects_changed_bytes(self):
+        prefix = b"Ed" + bytes.fromhex("0123456789abcdef")
+        key = bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+        signature = bytes.fromhex(
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            root = Path(scratch)
+            (root / "sha256sums").write_bytes(b"r")
+            (root / "sha256sums.sig").write_bytes(
+                b"untrusted comment: signed by key 0123456789abcdef\n"
+                + base64.b64encode(prefix + signature) + b"\n")
+            (root / "release.pub").write_bytes(b"untrusted adjacent key")
+            with mock.patch.dict(acceptance.IMMORTAL_RELEASE_KEYS,
+                                 {"25.12": base64.b64encode(prefix + key).decode("ascii")}):
+                args = ("immortalwrt", "v25.12.2", root, "usign:0123456789abcdef")
+                acceptance.verify_saved_release_manifest(*args)
+                (root / "sha256sums").write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "signature verification failed"):
+                    acceptance.verify_saved_release_manifest(*args)
+
+    def test_current_source_gate_requires_current_producer_and_evaluator(self):
+        scenario = {"id": "T01", "profile": "fixture", "target": {}, "builder": "sourcebuilder", "source": {}}
+        producer = {"routerfw_commit": "a" * 40, "build_inputs_sha256": "b" * 64}
+        evaluator = {"routerfw_commit": "a" * 40, "audit_inputs_sha256": "c" * 64}
+        identity = {"commit": "a" * 40, "worktree_digest": "d" * 64,
+                    "producer": producer, "evaluator": evaluator}
+        acceptance.routerfw_build_provenance.return_value = identity
+        entry = {"scenario_id": "T01", "status": "PASS", "producer": producer, "evaluator": evaluator,
+                 "frontend": "sh", "build_command": "./_Builder.sh src build"}
+        report = {"status": "PASS", "frontend": "sh", "routerfw": identity, "routerfw_end": identity,
+                  "provenance_finalized": True, "scenarios": [entry]}
+
+        def verify(*args, verified, **kwargs):
+            verified.update(historical_recheck=None, actual={
+                "profile_revision": "current", "prebuilt_disabled": True,
+            })
+            return [], []
+
+        with (mock.patch.object(acceptance, "load_scenarios", return_value={"scenarios": [scenario]}),
+              mock.patch.object(acceptance, "frontend_command", return_value=entry["build_command"]),
+              mock.patch.object(acceptance, "_matrix_run_candidates",
+                                return_value=[(ROOT / "tmp/run.json", report, entry)]),
+              mock.patch.object(acceptance, "_matrix_validate_run", side_effect=verify)):
+            self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"], "PASS")
+            report.update(status="IN_PROGRESS", routerfw_end=None, provenance_finalized=False)
+            self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"], "UNVERIFIED")
+            report.update(status="PASS", routerfw_end=identity, provenance_finalized=True)
+            mismatched_run_identity = {**identity, "worktree_digest": "e" * 64}
+            report.update(routerfw=mismatched_run_identity, routerfw_end=mismatched_run_identity)
+            # Scenario producer/evaluator still match the current build, but the
+            # enclosing run.json identity is contradictory and cannot qualify.
+            self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"],
+                             "UNVERIFIED")
+            report.update(routerfw=identity, routerfw_end=identity)
+            entry["producer"] = {**producer, "build_inputs_sha256": "f" * 64}
+            matrix = acceptance.finalize_matrix("sh")
+            self.assertEqual(matrix["historical_acceptance"]["status"], "PASS_WITH_VERIFIED_RECHECKS")
+            self.assertEqual(matrix["current_source_acceptance"]["status"], "UNVERIFIED")
+            self.assertEqual(matrix["prebuilt_release_gate"]["status"], "UNVERIFIED")
+            entry["producer"] = producer
+            entry["reuse_from"] = "previous-run"
+            self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"], "UNVERIFIED")
+            entry.pop("reuse_from")
+            run_identity = {**identity, "producer": {**producer, "build_inputs_sha256": "9" * 64}}
+            report.update(routerfw=run_identity, routerfw_end=run_identity)
+            self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"], "UNVERIFIED")
+            report.update(routerfw=identity, routerfw_end=identity)
+            report.update(status="FAIL", reason="routerFW build inputs changed during acceptance",
+                          routerfw_end={**identity, "worktree_digest": "e" * 64},
+                          provenance_finalized=False)
+            matrix = acceptance.finalize_matrix("sh")
+            self.assertEqual(matrix["scenarios"][0]["status"], "UNVERIFIED")
+            self.assertEqual(matrix["historical_acceptance"]["status"], "PARTIAL/WAIVER_REQUIRED")
+
+    def test_current_acceptance_gates_separate_sourcebuilder_from_imagebuilder(self):
+        scenarios = acceptance.load_scenarios()["scenarios"]
+        self.assertEqual(len(scenarios), 11)
+        source_ids = {row["id"] for row in scenarios if row["builder"] == "sourcebuilder"}
+        imagebuilder_ids = {row["id"] for row in scenarios if row["builder"] == "imagebuilder"}
+        self.assertEqual(source_ids, {"R01", "R02", "R05"})
+        self.assertEqual(len(imagebuilder_ids), 8)
+
+        producer = {"routerfw_commit": "a" * 40, "build_inputs_sha256": "b" * 64}
+        evaluator = {"routerfw_commit": "a" * 40, "audit_inputs_sha256": "c" * 64}
+        identity = {"commit": "a" * 40, "worktree_digest": "d" * 64,
+                    "producer": producer, "evaluator": evaluator}
+        acceptance.routerfw_build_provenance.return_value = identity
+        reports = {}
+        entries = {}
+        paths = {}
+        missing_ids = set()
+        for scenario in scenarios:
+            scenario_id = scenario["id"]
+            run_id = "fixture-" + scenario_id.lower()
+            command = acceptance.frontend_command("sh", scenario)
+            entries[scenario_id] = {
+                "scenario_id": scenario_id, "status": "PASS", "frontend": "sh",
+                "build_command": command, "producer": producer, "evaluator": evaluator,
+                "reuse_from": None,
+            }
+            reports[scenario_id] = {
+                "schema": 1, "type": "acceptance-run", "run_id": run_id,
+                "frontend": "sh", "status": "PASS", "routerfw": identity,
+                "routerfw_end": identity, "provenance_finalized": True,
+                "scenarios": [entries[scenario_id]],
+            }
+            paths[scenario_id] = ROOT / "artifacts" / "acceptance" / run_id / "run.json"
+
+        def candidates(scenario):
+            scenario_id = scenario["id"]
+            if scenario_id in missing_ids:
+                return []
+            return [(paths[scenario_id], reports[scenario_id], entries[scenario_id])]
+
+        def verified(scenario, _path, _report, _entry, verified, **_kwargs):
+            historical = ROOT / "tests" / "acceptance" / "fixtures" / "r10-upstream-abi-evidence.json" \
+                if scenario["id"] == "R10" else None
+            verified.update(historical_recheck=historical, actual={
+                "profile_revision": "historical" if historical else "current",
+                "prebuilt_disabled": scenario["builder"] == "sourcebuilder",
+            })
+            return [], []
+
+        with (mock.patch.object(acceptance, "load_scenarios", return_value={"scenarios": scenarios}),
+              mock.patch.object(acceptance, "_matrix_run_candidates", side_effect=candidates),
+              mock.patch.object(acceptance, "_matrix_validate_run", side_effect=verified)):
+            matrix = acceptance.finalize_matrix("sh")
+            self.assertEqual(matrix["current_source_acceptance"]["status"], "PASS")
+            self.assertEqual(matrix["current_imagebuilder_acceptance"]["status"],
+                             "PASS_WITH_LEGACY_WAIVER")
+            self.assertEqual(matrix["current_representative_acceptance"]["status"],
+                             "PASS_WITH_LEGACY_WAIVER")
+
+            missing_id = sorted(imagebuilder_ids)[0]
+            missing_ids.add(missing_id)
+            partial = acceptance.finalize_matrix("sh")
+            self.assertEqual(partial["current_source_acceptance"]["status"], "PASS")
+            self.assertEqual(partial["current_imagebuilder_acceptance"]["status"], "PARTIAL")
+            self.assertIn(missing_id,
+                          partial["current_imagebuilder_acceptance"]["scenarios_without_current_pass"])
+
+    def test_provenance_tamper_excludes_historical_run_but_scenario_failure_does_not(self):
+        identity = {"commit": "a" * 40, "worktree_digest": "b" * 64,
+                    "producer": {"build_inputs_sha256": "c" * 64},
+                    "evaluator": {"audit_inputs_sha256": "d" * 64}}
+        report = {"status": "FAIL", "routerfw": identity, "routerfw_end": identity,
+                  "provenance_finalized": True, "reason": "R02 failed"}
+        self.assertFalse(acceptance._run_provenance_compromised(report))
+        report["reason"] = "routerFW build inputs changed during acceptance"
+        report["routerfw_end"] = {**identity, "worktree_digest": "e" * 64}
+        self.assertTrue(acceptance._run_provenance_compromised(report))
+
+    def test_generated_source_compose_passes_all_prebuilt_settings(self):
+        request = {"ROUTERFW_SRC_PREBUILT": "required",
+                   "ROUTERFW_SRC_PREBUILT_HOST_TOOLS": "auto",
+                   "ROUTERFW_SRC_PREBUILT_TOOLCHAIN": "off",
+                   "ROUTERFW_SRC_PREBUILT_LLVM": "auto"}
+        scenario = acceptance.load_scenarios()["scenarios"][0]
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            run_root = Path(scratch)
+            stage = acceptance.stage_scenario(scenario, run_root)
+            effective = acceptance.build_prebuilt_request(scenario, {**request, "IGNORED": "true"})
+            self.assertEqual(effective, request)
+            compose, _ = acceptance.compose_file(scenario, stage, run_root, prebuilt_request=effective)
+            text = compose.read_text(encoding="utf-8")
+            for name, value in request.items():
+                self.assertIn(f'      {name}: "{value}"', text)
+
     def test_sh_acceptance_project_is_set_inside_the_launched_shell(self):
         project = "routerfw-accept-123456789abc-r04"
         bash = bash_executable()
@@ -165,6 +452,9 @@ class AcceptanceTests(unittest.TestCase):
              "scenarios must be a JSON array"),
             (json.dumps(valid_progress), json.dumps({**valid_report, "scenarios": [
                 {"scenario_id": "R01"}, {"scenario_id": "R01"}]}), "duplicate scenario ID"),
+            (json.dumps(valid_progress), json.dumps({**valid_report, "status": "FAIL",
+                "reason": "routerFW build inputs changed during acceptance",
+                "provenance_finalized": False}), "compromised routerFW provenance"),
         ]
         for progress_text, report_text, message in invalid_cases:
             with self.subTest(message=message), tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
@@ -195,6 +485,9 @@ class AcceptanceTests(unittest.TestCase):
             original = acceptance.acceptance_run_dir("original", create=True)
             collection = original / "outputs" / "R01" / "collection"
             collection.mkdir(parents=True)
+            acceptance.write_json(original / "run.json", {
+                "schema": 1, "type": "acceptance-run", "run_id": "original", "frontend": "sh",
+                "status": "PASS", "scenarios": []})
             resumed = acceptance.acceptance_run_dir("resumed", create=True)
             log = resumed / "R01-build.log"
             log.write_text("completed build\n", encoding="utf-8")
@@ -340,6 +633,15 @@ class AcceptanceTests(unittest.TestCase):
                 "schema": 1, "type": "acceptance-run", "run_id": owner.name, "frontend": "sh",
                 "scenarios": [row]})
             self.assertIsNone(acceptance._matrix_reuse_evidence(scenario, owner, collection, row))
+            acceptance.write_json(owner / "run.json", {
+                "schema": 1, "type": "acceptance-run", "run_id": owner.name, "frontend": "sh",
+                "status": "FAIL", "reason": "routerFW build inputs changed during acceptance",
+                "provenance_finalized": False, "scenarios": [row]})
+            with self.assertRaisesRegex(ValueError, "compromised routerFW provenance"):
+                acceptance._matrix_reuse_evidence(scenario, owner, collection, row)
+            acceptance.write_json(owner / "run.json", {
+                "schema": 1, "type": "acceptance-run", "run_id": owner.name, "frontend": "sh",
+                "scenarios": [row]})
             replaced = {**row, "images": [{"image": "firmware.itb", "sha256": "b" * 64}]}
             with self.assertRaisesRegex(ValueError, "differ from the original run"):
                 acceptance._matrix_reuse_evidence(scenario, owner, collection, replaced)
@@ -565,6 +867,25 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertEqual(result["scenarios"][0]["status"], "PASS")
                 self.assertEqual(result["scenarios"][0]["images"][0]["effective_profile_sha256"],
                                  effective_profile_hash)
+                self.assertEqual(result["scenarios"][0]["actual"]["profile_revision"], "current")
+                scenario["profile_sha256"] = "f" * 64
+                scenario["historical_profile_evidence"] = {profile_hash: effective_profile_hash}
+                historical = acceptance.finalize_matrix()
+                self.assertEqual(historical["historical_profile_scenarios"], ["R02"])
+                self.assertEqual(historical["scenarios"][0]["status"], "PASS")
+                legacy_entry = {key: value for key, value in run["scenarios"][0].items()
+                                if key not in {"effective_profile", "effective_profile_sha256"}}
+                errors, _ = acceptance._matrix_validate_run(
+                    scenario, run_root / "run.json", run, legacy_entry)
+                self.assertEqual(errors, [])
+                scenario["historical_profile_evidence"][profile_hash] = "d" * 64
+                self.assertEqual(acceptance.finalize_matrix()["scenarios"][0]["status"], "UNVERIFIED")
+                errors, _ = acceptance._matrix_validate_run(
+                    scenario, run_root / "run.json", run, legacy_entry)
+                self.assertIn("build snapshot SHA256 does not match the effective staged profile", errors)
+                scenario.pop("historical_profile_evidence")
+                self.assertEqual(acceptance.finalize_matrix()["scenarios"][0]["status"], "UNVERIFIED")
+                scenario["profile_sha256"] = profile_hash
                 snapshot_path = collection / "routerfw-build-snapshot.json"
                 snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
                 for field in ("repository", "ref", "commit"):
@@ -1163,6 +1484,17 @@ class AcceptanceTests(unittest.TestCase):
                 reference = acceptance.load_reference_report(recheck, "R01")
                 self.assertEqual(reference["image_sha256"], [digest])
                 self.assertEqual(reference["frontend"], "bat")
+                original_report = run_json.read_text(encoding="utf-8")
+                run_json.write_text(json.dumps({
+                    "schema": 1, "type": "acceptance-run", "run_id": run.name,
+                    "frontend": "bat", "status": "FAIL",
+                    "reason": "routerFW build inputs changed during acceptance",
+                    "provenance_finalized": False,
+                    "scenarios": [{"scenario_id": "R01", "status": "PASS"}],
+                }), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "compromised routerFW provenance"):
+                    acceptance.load_reference_report(recheck, "R01")
+                run_json.write_text(original_report, encoding="utf-8")
                 image.write_bytes(b"changed after audit")
                 with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
                     acceptance.load_reference_report(recheck, "R01")

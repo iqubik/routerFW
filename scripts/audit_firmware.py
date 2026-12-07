@@ -18,7 +18,7 @@ sys.path.insert(0, str(AUDIT_DIR))
 from common import color_enabled, paint
 
 IMAGE_TAG = "routerfw-firmware-audit:local"
-CHECKS = ("custom-files", "hooks", "packages", "vermagic", "tree")
+CHECKS = ("custom-files", "hooks", "packages", "vermagic", "tree", "runtime")
 CHECK_LABELS = {
     "SHA256 manifest": "Контрольные суммы",
     "profiles.json images": "Список образов сборки",
@@ -37,6 +37,8 @@ CHECK_LABELS = {
     "module vermagic": "Совместимость модулей с ядром",
     "selected firmware image": "Целостность выбранного образа",
     "rootfs tree": "Дерево rootfs",
+    "runtime ELF dependencies": "Запуск динамических программ и библиотеки",
+    "external GCC runtime package": "Файлы runtime-пакета GCC",
 }
 
 
@@ -162,7 +164,8 @@ def image_candidates(collection, profile_id=None, *, prefer_sysupgrade=True):
 
 
 def select_checks():
-    items = ["полный аудит", "custom files + hooks", "установленные пакеты", "vermagic", "слепок дерева rootfs"]
+    items = ["полный аудит", "custom files + hooks", "установленные пакеты", "vermagic",
+             "слепок дерева rootfs", "запуск ELF и runtime-библиотеки"]
     selected = choose("Какие проверки выполнить?", items, items[0])
     return {
         items[0]: CHECKS,
@@ -170,6 +173,7 @@ def select_checks():
         items[2]: ("packages", "tree"),
         items[3]: ("vermagic", "tree"),
         items[4]: ("tree",),
+        items[5]: ("runtime", "tree"),
     }[selected]
 
 

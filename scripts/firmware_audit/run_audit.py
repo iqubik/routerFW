@@ -15,6 +15,7 @@ from check_custom_files import audit as check_custom_files
 from check_hooks import audit as check_hooks
 from check_packages import audit as check_packages, installed_packages
 from check_vermagic import audit as check_vermagic
+from check_runtime import audit as check_runtime, audit_external_toolchain_package
 from common import load_json, paint, sha256
 from extract_rootfs import extract, _root_candidate
 from snapshot_rootfs import snapshot
@@ -93,7 +94,9 @@ def main():
     parser.add_argument("--collection", help="repository-relative source collection for report provenance")
     parser.add_argument("--strict-profile", action="store_true")
     parser.add_argument("--color", action="store_true", help="emit ANSI colors for an interactive host terminal")
-    parser.add_argument("--checks", nargs="+", choices=("custom-files", "hooks", "packages", "vermagic", "tree"), required=True)
+    parser.add_argument("--checks", nargs="+",
+                        choices=("custom-files", "hooks", "packages", "vermagic", "tree", "runtime"),
+                        required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--tree-report", type=Path, required=True)
     args = parser.parse_args()
@@ -124,7 +127,8 @@ def main():
                                 "detail": "rootfs extraction did not complete"})
                 checks = {"custom-files": "custom files", "hooks": "hooks",
                           "packages": "installed packages", "vermagic": "module vermagic",
-                          "tree": "rootfs tree"}
+                          "tree": "rootfs tree", "runtime": "runtime ELF dependencies",
+                          "external-toolchain-package": "external GCC runtime package"}
                 results.extend({"check": checks[name], "ok": False, "status": "unverified",
                                 "detail": "not checked because rootfs extraction failed"}
                                for name in args.checks)
@@ -166,14 +170,25 @@ def main():
             results.append(audit_selected_image(args.image, metadata, snapshot_data,
                                                 args.profile_id, args.repo))
             tree_result = None
-            if "tree" in args.checks:
+            if "tree" in args.checks or "runtime" in args.checks:
                 if not _root_candidate(rootfs):
-                    results.append({"check": "rootfs tree", "ok": False, "status": "unverified",
-                                    "detail": "extracted content has no recognizable OpenWrt rootfs marker"})
+                    if "tree" in args.checks:
+                        results.append({"check": "rootfs tree", "ok": False, "status": "unverified",
+                                        "detail": "extracted content has no recognizable OpenWrt rootfs marker"})
+                    if "runtime" in args.checks:
+                        results.append({"check": "runtime ELF dependencies", "ok": False, "status": "unverified",
+                                        "detail": "runtime checks require a recognized OpenWrt rootfs"})
                 else:
-                    tree_result = snapshot(rootfs, args.tree_report)
-                    results.append({"check": "rootfs tree", "ok": True, "status": "pass",
-                                    "detail": f"{tree_result['entry_count']} entries; sha256={tree_result['rootfs_tree_sha256']}"})
+                    inventory_path = args.tree_report if "tree" in args.checks else Path(scratch) / "runtime-rootfs-tree.json"
+                    tree_result = snapshot(rootfs, inventory_path)
+                    if "tree" in args.checks:
+                        results.append({"check": "rootfs tree", "ok": True, "status": "pass",
+                                        "detail": f"{tree_result['entry_count']} entries; sha256={tree_result['rootfs_tree_sha256']}"})
+                    if "runtime" in args.checks:
+                        results.append(check_runtime(rootfs, tree_result))
+                        components = snapshot_data.get("acceleration", {}).get("components", {})
+                        if isinstance(components, dict) and isinstance(components.get("cross_toolchain"), dict):
+                            results.append(audit_external_toolchain_package(rootfs, tree_result))
             report = {"schema": 1, "image": args.image.name, "image_artifact": image_evidence,
                       "profile_id": args.profile_id,
                       "mode": snapshot_data.get("mode"), "results": results,

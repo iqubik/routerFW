@@ -252,7 +252,7 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │
   ├─ Reads profile vars: SRC_REPO, SRC_BRANCH, SRC_TARGET, SRC_SUBTARGET,
   │                       SRC_ARCH, SRC_CORES, SRC_PACKAGES, SRC_EXTRA_CONFIG,
-  │                       ROOTFS_SIZE, KERNEL_SIZE
+  │                       ROOTFS_SIZE, KERNEL_SIZE, optional SRC_PREBUILT*
   │
   ├─ Legacy check: branch contains 19.07 / 18.06  → builder-src-oldwrt (Ubuntu 18.04)
   │                 else                            → builder-src-openwrt (Ubuntu 24.04)
@@ -288,17 +288,24 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               │        markers and roll back the supported modified state
   │               ├─ [8] Track new hook-generated files and directories; generate .config from profile vars
   │               │        (or use manual_config if present)
-  │               ├─ [9] make defconfig
-  │               ├─[10] Copy src_packages → package/
+  │               ├─ [9] make defconfig; copy src_packages → package/
+  │               ├─[10] Optional prebuilt tools (SRC_PREBUILT=off|auto|required)
+  │               │        wizard and profiles use off; bind to exact commit/target,
+  │               │        verify OpenWrt GPG / ImmortalWrt usign index and OCI digest, record in snapshot
+  │               │        auto falls back only in a clean workdir with no prior prebuilt state;
+  │               │        required and ambiguous/partial states fail closed
   │               ├─[11] make download (with retry)
-  │               ├─[12] make -j<SRC_CORES> → one make -j1 V=s retry after parallel failure
+  │               ├─[12] Install selected host tools / external toolchain before full build
+  │               ├─[13] make -j<SRC_CORES> → one make -j1 V=s retry after parallel failure
   │               │        (unless SRC_CORES=debug initially); fallback does not repair EROFS/EIO
-  │               └─[13] Non-destructive artifact export (cp, not mv) → firmware_output/sourcebuilder/<profile>/<timestamp>/
+  │               └─[14] Non-destructive artifact export (cp, not mv) → firmware_output/sourcebuilder/<profile>/<timestamp>/
   │
   ├─ Runtime-aware output permission fix to host UID, same as Image Builder
   ├─ Post-build: one new output + CONFIG_IB=y + archive → offer to update IMAGEBUILDER_URL in profile
   └─ Post-build: offer interactive shell (run_compose run --rm -it /bin/bash)
 ```
+
+Shipped profiles use `SRC_PREBUILT=off`. When enabled, toolchain and LLVM discovery uses the official release identity and verified checksum index. OCI host tools await producer provenance. Each prebuilt run requires a clean work volume. See [Lesson 4](04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt).
 
 ---
 
@@ -413,4 +420,4 @@ Packer and unpacker are covered by CI on Linux and Windows: deterministic regene
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=43e782ee97aa4967356761419ea4c08c
+# checksum:MD5=7ea256fa431f4c8cd7281348d2a6f57a

@@ -13,6 +13,10 @@ services:
       - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - CCACHE_DIR=/ccache
       - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
+      - ROUTERFW_SRC_PREBUILT=${ROUTERFW_SRC_PREBUILT:-}
+      - ROUTERFW_SRC_PREBUILT_HOST_TOOLS=${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}
+      - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
+      - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
     volumes:
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
@@ -24,6 +28,7 @@ services:
       - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-}
       - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
     command: /bin/bash /src_builder.sh
 
@@ -40,6 +45,10 @@ services:
       - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
       - CCACHE_DIR=/ccache
       - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
+      - ROUTERFW_SRC_PREBUILT=${ROUTERFW_SRC_PREBUILT:-}
+      - ROUTERFW_SRC_PREBUILT_HOST_TOOLS=${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}
+      - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
+      - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
     volumes:
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
@@ -51,6 +60,7 @@ services:
       - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-}
       - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
     command: /bin/bash /src_builder.sh
 
@@ -58,4 +68,4 @@ volumes:
   src-dl-cache:
   src-workdir:
   src-ccache:
-# checksum:MD5=419185d265ac808983e64571956b313f
+# checksum:MD5=6850dd43675fcf528c653784d022e8f6

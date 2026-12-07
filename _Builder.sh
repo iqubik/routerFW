@@ -244,6 +244,10 @@ write_compose_env_file() {
         printf 'HOST_PATCHES_DIR=%s\n' "${HOST_PATCHES_DIR:-}"
         printf 'HOST_FILES_DIR=%s\n' "${HOST_FILES_DIR:-}"
         printf 'ROUTERFW_BUILD_RUN_ID=%s\n' "${ROUTERFW_BUILD_RUN_ID:-}"
+        printf 'ROUTERFW_SRC_PREBUILT=%s\n' "${ROUTERFW_SRC_PREBUILT:-}"
+        printf 'ROUTERFW_SRC_PREBUILT_HOST_TOOLS=%s\n' "${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}"
+        printf 'ROUTERFW_SRC_PREBUILT_TOOLCHAIN=%s\n' "${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}"
+        printf 'ROUTERFW_SRC_PREBUILT_LLVM=%s\n' "${ROUTERFW_SRC_PREBUILT_LLVM:-}"
         printf 'ROUTERFW_BIND_RW_SUFFIX=%s\n' "${ROUTERFW_BIND_RW_SUFFIX:-}"
         printf 'ROUTERFW_BIND_RO_SUFFIX=%s\n' "${ROUTERFW_BIND_RO_SUFFIX:-}"
         printf 'ROUTERFW_BIND_PROFILES_SUFFIX=%s\n' "${ROUTERFW_BIND_PROFILES_SUFFIX:-}"
@@ -2458,4 +2462,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=22eaa54c82b3e3448f233bb4ba915881
+# checksum:MD5=8b881f902f481afaa5d98794660798ed

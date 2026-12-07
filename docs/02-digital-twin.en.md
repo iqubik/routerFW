@@ -79,6 +79,13 @@ SRC_ARCH="aarch64_cortex-a53"
 # Resource and Hardware Settings (Source Builder)
 # Number of cores: "safe", "debug", or a number
 SRC_CORES="safe"
+# Master switch: off | auto | required
+SRC_PREBUILT="off"
+# The selectors below only take effect when SRC_PREBUILT=auto|required:
+# auto = use when compatible; off = exclude the component.
+SRC_PREBUILT_HOST_TOOLS="auto"
+SRC_PREBUILT_TOOLCHAIN="auto"
+SRC_PREBUILT_LLVM="auto"
 SRC_EXTRA_CONFIG="
 CONFIG_TARGET_KERNEL_PARTSIZE=64
 CONFIG_TARGET_ROOTFS_PARTSIZE=256
@@ -96,7 +103,8 @@ Insert this block immediately after completing **Step 2** (before the header `##
 ### Why this is important for this lesson:
 1. **Separation of Entities:** The user immediately sees the difference between settings for "fast" and "full" builds.
 2. **The `COMMON_LIST` Variable:** In Step 3, you ask the user to find this line. Thanks to this inserted block, they already know what this variable is and what it's responsible for.
-3. **SRC_CORES and Limits:** This prepares the user for the fact that a Source-build requires hardware resource configuration (as mentioned in the structure).
+3. **SRC_CORES and limits:** This introduces hardware resource settings for a Source build.
+4. **SRC_PREBUILT:** Shipped and generated profiles use `off`. Opt in explicitly with `auto` or `required`.
 
 ---
 
@@ -145,4 +153,4 @@ To ensure the new firmware contains all the programs you've installed (AdGuard, 
 3.  Wait for completion.
 
 **Done!** Now, in the `firmware_output` folder, lies a firmware in which all your packages and settings are "cemented-in." After installing this firmware, the router will immediately work the way you are used to.
-# checksum:MD5=4fc128945c27e8ea787b4eb5e5d3a34e
+# checksum:MD5=a71b5c121da5ae62c2694b72d6093725

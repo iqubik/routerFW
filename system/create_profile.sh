@@ -237,6 +237,16 @@ SRC_PACKAGES="\$IMAGE_PKGS"
 # Number of cores, "safe" (all-1), or "debug" for single-core verbose build
 SRC_CORES="safe"
 
+# Master switch: SRC_PREBUILT=off | auto | required.
+# off disables prebuilt components; auto tries selected compatible components and falls back to in-tree tools on a fresh workdir; required fails if selected components cannot be verified/prepared.
+SRC_PREBUILT="off"
+# These component selectors are subordinate to SRC_PREBUILT and have no effect when it is off.
+# Per component: auto = include when compatible; off = exclude.
+# Components: HOST_TOOLS, TOOLCHAIN, LLVM.
+SRC_PREBUILT_HOST_TOOLS="auto"
+SRC_PREBUILT_TOOLCHAIN="auto"
+SRC_PREBUILT_LLVM="auto"
+
 ## SPACE SAVING (For 4MB / 8MB flash devices)
 #    - CONFIG_LUCI_SRCDIET=y      -> Compresses Lua/JS in LuCI (saves ~100-200KB)
 #    - CONFIG_IPV6=n              -> Completely removes IPv6 support (saves ~300KB)
@@ -467,4 +477,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=6fbe1e4b9bf784e370d04437d785c752
+# checksum:MD5=0eed953eb6d92db7d9a4f8ae2ea1a5b1

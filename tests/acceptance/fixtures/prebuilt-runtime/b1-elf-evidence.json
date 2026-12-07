@@ -1,0 +1,1081 @@
+{
+  "elfs": [
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libmbedcrypto.so.16",
+        "libmbedtls.so.21",
+        "libmbedx509.so.7",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libucode.so.20230711",
+        "libudebug.so"
+      ],
+      "path": "usr/sbin/wpad"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libjson_script.so.20260213",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/sbin/uhttpd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubiupdatevol"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubirsvol"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubirmvol"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubirename"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubinize"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubinfo"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubimkvol"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubihealthd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubiformat"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubidetach"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubicrc32"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubiblock"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/ubiattach"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/pppd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libuci.so.20250120"
+      ],
+      "path": "usr/sbin/odhcpd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/sbin/odhcp6c"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjansson.so.4",
+        "libmnl.so.0",
+        "libnftables.so.1",
+        "libnftnl.so.11"
+      ],
+      "path": "usr/sbin/nft"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libf2fs.so.10",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/sbin/mkfs.f2fs"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblkid.so.1",
+        "libc.so",
+        "libcom_err.so.0",
+        "libe2p.so.2",
+        "libext2fs.so.2",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/sbin/mke2fs"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libnl-tiny.so.1"
+      ],
+      "path": "usr/sbin/iw"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/fw_printenv"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libf2fs.so.10",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/sbin/fsck.f2fs"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/fitblk"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblkid.so.1",
+        "libc.so",
+        "libcom_err.so.0",
+        "libe2p.so.2",
+        "libext2fs.so.2",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/sbin/e2fsck"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/sbin/dropbear"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/sbin/dnsmasq"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/libexec/logread-ubox"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/libexec/cgi-io"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/lib/uhttpd_ubus.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libz.so.1.3.1"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so"
+      ],
+      "path": "usr/lib/libuuid.so.1.3.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/lib/libudebug.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5"
+      ],
+      "path": "usr/lib/libucode.so.20230711"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/lib/libuclient.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/lib/libss.so.2.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libnl-tiny.so.1"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libmnl.so.0"
+      ],
+      "path": "usr/lib/libnftnl.so.11.7.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjansson.so.4",
+        "libmnl.so.0",
+        "libnftnl.so.11"
+      ],
+      "path": "usr/lib/libnftables.so.1.1.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libmnl.so.0.2.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libmbedcrypto.so.16"
+      ],
+      "path": "usr/lib/libmbedx509.so.3.6.7"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libmbedcrypto.so.16",
+        "libmbedx509.so.7"
+      ],
+      "path": "usr/lib/libmbedtls.so.3.6.7"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libmbedcrypto.so.3.6.7"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/liblucihttp.so.0.1"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libjson-c.so.5.4.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libjansson.so.4.14.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libuci.so.20250120"
+      ],
+      "path": "usr/lib/libiwinfo.so.20230701"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libf2fs.so.10.0.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/lib/libext2fs.so.2.4"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/lib/libe2p.so.2.3"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libuuid.so.1"
+      ],
+      "path": "usr/lib/libcom_err.so.0.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/libblkid.so.1.1.0"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/lib/ucode/uloop.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libuci.so.20250120"
+      ],
+      "path": "usr/lib/ucode/uci.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/lib/ucode/ubus.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/lib/ucode/rtnl.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/lib/ucode/nl80211.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/ucode/math.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "liblucihttp.so.0",
+        "libucode.so.20230711"
+      ],
+      "path": "usr/lib/ucode/lucihttp.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/lib/ucode/log.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/ucode/html.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/ucode/fs.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/ucode/digest.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/ucode/luci/core.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libucode.so.20230711"
+      ],
+      "path": "usr/lib/rpcd/ucode.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/lib/rpcd/rrdns.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libuci.so.20250120"
+      ],
+      "path": "usr/lib/rpcd/luci.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libiwinfo.so.20230701",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/lib/rpcd/iwinfo.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "usr/lib/rpcd/file.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/lib/pppd/2.5.2/pppoe.so"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/bin/usign"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libucode.so.20230711"
+      ],
+      "path": "usr/bin/ucode"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/bin/luci-bwc"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/bin/jsonfilter"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213"
+      ],
+      "path": "usr/bin/jshn"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/bin/getrandom"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/bin/fwtool"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "usr/bin/fit_check_sign"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libmbedcrypto.so.16",
+        "libz.so.1"
+      ],
+      "path": "usr/bin/apk"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libuci.so.20250120",
+        "libvalidate.so"
+      ],
+      "path": "sbin/validate_data"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/utrace"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/urngd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/upgraded"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libuci.so.20250120"
+      ],
+      "path": "sbin/ujail"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "sbin/udevtrigger"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libuci.so.20250120"
+      ],
+      "path": "sbin/uci"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/ubusd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libuci.so.20250120"
+      ],
+      "path": "sbin/rpcd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libjson_script.so.20260213",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libudebug.so"
+      ],
+      "path": "sbin/procd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libnl-tiny.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libuci.so.20250120",
+        "libucode.so.20230711",
+        "libudebug.so"
+      ],
+      "path": "sbin/netifd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/mtd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libfstools.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/mount_root"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libudebug.so"
+      ],
+      "path": "sbin/logd"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/kmodloader"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libjson_script.so.20260213",
+        "libubox.so.20260213",
+        "libubus.so.20251202",
+        "libudebug.so"
+      ],
+      "path": "sbin/init"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libfstools.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "sbin/factoryreset"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "sbin/askfirst"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "lib/libvalidate.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libmbedcrypto.so.16",
+        "libmbedtls.so.21",
+        "libmbedx509.so.7",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libustream-ssl.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libuci.so.20250120"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libubus.so.20251202"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "lib/libubox.so.20260213"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "lib/libsetlbf.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "lib/libpreload-trace.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libpreload-seccomp.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libjson_script.so.20260213"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so"
+      ],
+      "path": "lib/libgcc_s.so.1"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libfstools.so"
+    },
+    {
+      "interpreter": null,
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213"
+      ],
+      "path": "lib/libblobmsg_json.so.20260213"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1",
+        "libubox.so.20260213",
+        "libuclient.so"
+      ],
+      "path": "bin/uclient-fetch"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libblobmsg_json.so.20260213",
+        "libc.so",
+        "libgcc_s.so.1",
+        "libjson-c.so.5",
+        "libubox.so.20260213",
+        "libubus.so.20251202"
+      ],
+      "path": "bin/ubus"
+    },
+    {
+      "interpreter": "/lib/ld-musl-aarch64.so.1",
+      "needed": [
+        "libc.so",
+        "libgcc_s.so.1"
+      ],
+      "path": "bin/busybox"
+    }
+  ],
+  "rootfs_tree_sha256": "16f2d5992cb70e3dc8e144d5a0bd47059353837dc05943403243094a3624e915",
+  "scenario": "b1",
+  "schema": 1
+}

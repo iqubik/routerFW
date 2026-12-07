@@ -103,6 +103,39 @@ Control CPU load via the `SRC_CORES` variable in your `.conf` file:
 
 ---
 
+### 🧰 Prebuilt Source Builder components (SRC_PREBUILT)
+
+Both wizards and all shipped profiles set the prebuilt master switch to `off`. Component selectors take effect after explicitly enabling prebuilt mode:
+
+```bash
+SRC_PREBUILT="off"             # off, auto, required
+SRC_PREBUILT_HOST_TOOLS="auto"  # auto or off
+SRC_PREBUILT_TOOLCHAIN="auto"   # auto or off
+SRC_PREBUILT_LLVM="auto"        # auto or off
+```
+
+The builder checks the master mode first, then the component selectors:
+
+| `SRC_PREBUILT` | Builder behavior |
+| --- | --- |
+| `off` | Disables all prebuilt components. The three selector values are ignored; use it for the standard build without prebuilt components. |
+| `auto` | Tries components whose selector is `auto`, when compatible with the release, target, and configuration. If preparation fails in a clean work volume, the build falls back to the in-tree tools. |
+| `required` | Requires every selected component to pass verification and preparation. A failure stops the build. |
+
+The component selector `auto` enables discovery, while `off` excludes the component. LLVM discovery requires resolved Kconfig to request a BPF toolchain and select source-built or prebuilt LLVM.
+
+Non-empty `ROUTERFW_SRC_PREBUILT*` environment variables override the matching profile values. Any variable not set in the environment continues to use its profile value.
+
+The resolver reads the family, version, target, and subtarget from the selected profile, verifies the checkout against the exact tag in the matching official repository, and builds the target-index URL from that identity. OpenWrt `sha256sums` indexes are verified with the OpenWrt GPG key; ImmortalWrt indexes use an Ed25519/usign signature verified with a key from the pinned upstream keyring. The toolchain filename is selected by family, release, and target/subtarget; LLVM is selected from the effective Kconfig. SHA256 values come only from the verified index, and the artifact name must be unique. This works for numbered official releases when the selected target publishes a matching artifact and that source version supports the corresponding integration method.
+
+Prebuilt host tools are disabled until OCI producer provenance and release compatibility are established. Set `SRC_PREBUILT_HOST_TOOLS=off` for `required` trials. Forks, snapshots and arbitrary branches use the standard build in `auto`.
+
+For experimental acceptance, select exactly one prebuilt component and set `SRC_PREBUILT=required`, so an unverified or failed preparation cannot silently fall back. For A1 (LLVM-only), use `SRC_PREBUILT_HOST_TOOLS=off`, `SRC_PREBUILT_TOOLCHAIN=off`, and `SRC_PREBUILT_LLVM=auto`, while keeping `CONFIG_IB=y`. For B1 (GCC-only), use `SRC_PREBUILT_HOST_TOOLS=off`, `SRC_PREBUILT_TOOLCHAIN=auto`, and `SRC_PREBUILT_LLVM=off`; IB/SDK/toolchain export are disabled for B1. Each prebuilt build uses a fresh `src-workdir`. Archives in `src-dl-cache` are verified again. Before extraction, the builder validates archive structure, entry types, links, and permissions: setuid/setgid/sticky bits and group/world write are rejected, and directories and files must remain accessible to their owner. Extraction takes place in a private `0700` directory: verified file modes are preserved, while archive ownership is not restored. After extraction, the builder checks actual entry types and modes, hardlinks, and symlink containment. For external GCC, OpenWrt builds `libgcc1` from `CONFIG_LIBGCC_FILE_SPEC`; routerFW keeps only the versioned `libgcc_s.so.N` runtime. The unversioned `libgcc_s.so` is a link-time linker script and is excluded from rootfs. Firmware audit checks ELF interpreters and libraries, including every directory traversed on symlink paths. System runtime libraries must be accessible to unprivileged processes, while intentionally root-only applications are allowed. Static builds report dynamic-loader checking as not applicable. The APK-specific `libgcc1.list` contract is checked for APK releases and is not applicable to OPKG. The snapshot records preparation, while consumption acceptance remains `UNVERIFIED`.
+
+For a single BAT or SH invocation, use the corresponding environment variables: `ROUTERFW_SRC_PREBUILT`, `ROUTERFW_SRC_PREBUILT_HOST_TOOLS`, `ROUTERFW_SRC_PREBUILT_TOOLCHAIN`, and `ROUTERFW_SRC_PREBUILT_LLVM`. Environment values override the profile.
+
+---
+
 ### 🧹 6. Cache Management & Maintenance (CLEAN)
 
 If a build fails or acts strangely, use the **[C] CLEAN** menu in `SOURCE BUILDER` mode. Global runtime-wide cleanup is not available:
@@ -162,4 +195,4 @@ If you just want to clean cache of package, you can use:
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=248128dd35ffdd8b13c4804e4b79c8ce
+# checksum:MD5=09b0bbee423ec6f053e00182f228de8f

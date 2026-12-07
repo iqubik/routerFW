@@ -13,7 +13,6 @@ from __future__ import annotations
 from functools import lru_cache
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 
@@ -65,14 +64,9 @@ def _candidates() -> list[str]:
 
 
 def bash_environment(base: dict[str, str] | None = None) -> dict[str, str]:
-    """Keep Bash fixture files in the ignored project scratch directory."""
+    """Keep Bash fixtures in the shell's native, POSIX /tmp directory."""
     env = dict(os.environ if base is None else base)
-    repo_tmp = str(_TEST_REPO / "tmp")
-    if os.name == "nt":
-        repo_tmp = repo_tmp.replace("\\", "/")
-        if re.match(r"^[A-Za-z]:/", repo_tmp):
-            repo_tmp = f"/{repo_tmp[0].lower()}/{repo_tmp[3:]}"
-    env["TMPDIR"] = repo_tmp
+    env["TMPDIR"] = "/tmp"
     return env
 
 

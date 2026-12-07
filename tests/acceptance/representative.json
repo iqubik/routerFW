@@ -38,7 +38,10 @@
         "no routerFW custom inputs",
         "rootfs extraction and package database are verified"
       ],
-      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "historical_profile_evidence": {
+        "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4"
+      },
       "feed_lock": {
         "schema": 1,
         "feeds": [
@@ -119,7 +122,10 @@
         "no stale kmod accepted",
         "snapshot records variant provenance and resulting kernel ABI"
       ],
-      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "historical_profile_evidence": {
+        "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "248d1ed3d2908187cdc815dd27dd72725b90ec77b4e4825a942042bac45c91d6"
+      },
       "feed_lock": {
         "schema": 1,
         "feeds": [
@@ -194,12 +200,44 @@
         "sha256": "8ce0da1e2fb3d0454ebeb1e3df5705f2145e09ffe6f00d5077c18369719daf83"
       },
       "image_packages": [
-        "apk-mbedtls", "base-files", "ca-bundle", "dnsmasq", "dropbear", "e2fsprogs", "f2fsck",
-        "firewall4", "fitblk", "fstools", "kmod-crypto-hw-safexcel", "kmod-gpio-button-hotplug",
-        "kmod-leds-gpio", "kmod-mt7915e", "kmod-mt7981-firmware", "kmod-nft-offload", "kmod-usb3",
-        "libc", "libgcc", "libustream-mbedtls", "logd", "luci", "mkf2fs", "mt7981-wo-firmware",
-        "mtd", "netifd", "nftables", "odhcp6c", "odhcpd-ipv6only", "ppp", "ppp-mod-pppoe",
-        "procd-ujail", "uboot-envtools", "routerfw-acceptance-local-apk", "uci", "uclient-fetch", "urandom-seed", "urngd",
+        "apk-mbedtls",
+        "base-files",
+        "ca-bundle",
+        "dnsmasq",
+        "dropbear",
+        "e2fsprogs",
+        "f2fsck",
+        "firewall4",
+        "fitblk",
+        "fstools",
+        "kmod-crypto-hw-safexcel",
+        "kmod-gpio-button-hotplug",
+        "kmod-leds-gpio",
+        "kmod-mt7915e",
+        "kmod-mt7981-firmware",
+        "kmod-nft-offload",
+        "kmod-usb3",
+        "libc",
+        "libgcc",
+        "libustream-mbedtls",
+        "logd",
+        "luci",
+        "mkf2fs",
+        "mt7981-wo-firmware",
+        "mtd",
+        "netifd",
+        "nftables",
+        "odhcp6c",
+        "odhcpd-ipv6only",
+        "ppp",
+        "ppp-mod-pppoe",
+        "procd-ujail",
+        "uboot-envtools",
+        "routerfw-acceptance-local-apk",
+        "uci",
+        "uclient-fetch",
+        "urandom-seed",
+        "urngd",
         "wpad-basic-mbedtls"
       ],
       "package_lock": {
@@ -223,7 +261,10 @@
         "unique package appears in rootfs installed database and manifest",
         "package marker digest exists in extracted rootfs"
       ],
-      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "historical_profile_evidence": {
+        "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "16b7bb07beb2eaafe2db227eb0f6aedd326cc5a092d7d733c4fc022c8ebdeff3"
+      },
       "fixtures": {
         "custom_files": [
           {
@@ -315,7 +356,10 @@
         "package URL, version, feed architecture and SHA256 recorded",
         "package installed in rootfs"
       ],
-      "profile_sha256": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4",
+      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "historical_profile_evidence": {
+        "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "72f03b665dfe563f67569bf3dc03a8da0f6e490a9ccdafb232ec6ac47c99c13d"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-imagebuilder-25.12.6-mediatek-filogic.Linux-x86_64.tar.zst",
         "sha256": "8ce0da1e2fb3d0454ebeb1e3df5705f2145e09ffe6f00d5077c18369719daf83"
@@ -340,11 +384,31 @@
       "feed_lock": {
         "schema": 1,
         "feeds": [
-          {"name": "packages", "url": "https://github.com/immortalwrt/packages.git", "commit": "84bd86384928955b568988ca0e09e2c78c75173d"},
-          {"name": "luci", "url": "https://github.com/immortalwrt/luci.git", "commit": "d6167ea0645cbd1327708d85f94824f42d0eb872"},
-          {"name": "routing", "url": "https://github.com/openwrt/routing.git", "commit": "e49d76035aafb85ddc993b59271d8c7ba56b5362"},
-          {"name": "telephony", "url": "https://github.com/openwrt/telephony.git", "commit": "2618106d5846a4a542fdf5809f0d3ed228ce439b"},
-          {"name": "video", "url": "https://github.com/openwrt/video.git", "commit": "094bf58da6682f895255a35a84349a79dab4bf95"}
+          {
+            "name": "packages",
+            "url": "https://github.com/immortalwrt/packages.git",
+            "commit": "84bd86384928955b568988ca0e09e2c78c75173d"
+          },
+          {
+            "name": "luci",
+            "url": "https://github.com/immortalwrt/luci.git",
+            "commit": "d6167ea0645cbd1327708d85f94824f42d0eb872"
+          },
+          {
+            "name": "routing",
+            "url": "https://github.com/openwrt/routing.git",
+            "commit": "e49d76035aafb85ddc993b59271d8c7ba56b5362"
+          },
+          {
+            "name": "telephony",
+            "url": "https://github.com/openwrt/telephony.git",
+            "commit": "2618106d5846a4a542fdf5809f0d3ed228ce439b"
+          },
+          {
+            "name": "video",
+            "url": "https://github.com/openwrt/video.git",
+            "commit": "094bf58da6682f895255a35a84349a79dab4bf95"
+          }
         ]
       },
       "target": {
@@ -474,7 +538,10 @@
         "marker exists in extracted rootfs",
         "image format, export and SHA256 are verified"
       ],
-      "profile_sha256": "c4444f7317201a72199c6ad6578db971da8caae8bd1e6ecbda880355de570c94",
+      "profile_sha256": "7be3a8f58d978b3b80d44d35769a2bc88bf4fa666e57aeac14ae9c244e197496",
+      "historical_profile_evidence": {
+        "c4444f7317201a72199c6ad6578db971da8caae8bd1e6ecbda880355de570c94": "c3738df299c42d3bcd2b82f0f68fee0b6b1afabacc99dd1aa2ec14373d734924"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.openwrt.org/releases/25.12.2/targets/rockchip/armv8/openwrt-imagebuilder-25.12.2-rockchip-armv8.Linux-x86_64.tar.zst",
         "sha256": "76213c7434b5c8347f0ef3b244690686bf1e2d640d9ee88cec116407134f1f6d"
@@ -528,7 +595,10 @@
         "bounded overlay marker is present in rootfs",
         "package manager, kernel and factory wrapper are verified"
       ],
-      "profile_sha256": "546cdc3ccea210e6527b411f198dae6be121bffdef0b5284b9afffba59774c3b",
+      "profile_sha256": "9e5c0238a04518cf7cf986ce530926cf4550928616150b111b435478179fce82",
+      "historical_profile_evidence": {
+        "546cdc3ccea210e6527b411f198dae6be121bffdef0b5284b9afffba59774c3b": "3aaab90405ce7ca92add350885852362e52cddd03a8138f74ec54e3f5fa32f39"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.immortalwrt.org/releases/24.10.4/targets/ramips/mt7621/immortalwrt-imagebuilder-24.10.4-ramips-mt7621.Linux-x86_64.tar.zst",
         "sha256": "c2c94eb615bab0e203f114a2eb91d695e5636bebbc8d856204373b7f702a2fbf"
@@ -595,7 +665,10 @@
         "sysupgrade rootfs and packages verified",
         "no unsupported image gets PASS"
       ],
-      "profile_sha256": "c407b16189bd3a015a49896a056dd03d8d01a6fcafb8f83ed9eef6eca6851265",
+      "profile_sha256": "a6c9ed2e1a03692b7cdd7d331a0c4e639c7d0b8599aa979837b01764e54ddefd",
+      "historical_profile_evidence": {
+        "c407b16189bd3a015a49896a056dd03d8d01a6fcafb8f83ed9eef6eca6851265": "fcca493b1cbd9143e3f8ca9e3c45246447b506c546fff8b2b0d16628ef1771b0"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.openwrt.org/releases/23.05.6/targets/ramips/mt7620/openwrt-imagebuilder-23.05.6-ramips-mt7620.Linux-x86_64.tar.xz",
         "sha256": "791f767f54e8302a5b8eaa677507087e7e1182d35ffde477a73d0c4099119d1f"
@@ -648,7 +721,10 @@
       "assertions": [
         "export, package database, kernel and rootfs tree match snapshot"
       ],
-      "profile_sha256": "d6366762d9bc8cd9d7b6e9a605d96d4f22221003672dbc5a9bd5d53107028232",
+      "profile_sha256": "d95b0ae4e02fd1caa409f397e2614fd266b657bd33bc0a2395ddf4fbaf2e818a",
+      "historical_profile_evidence": {
+        "d6366762d9bc8cd9d7b6e9a605d96d4f22221003672dbc5a9bd5d53107028232": "122cac7a26f866ccaac479c2cb02a678a8b5e28d4745016dfeb2b201e24eaec4"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.openwrt.org/releases/22.03.7/targets/ramips/mt7620/openwrt-imagebuilder-22.03.7-ramips-mt7620.Linux-x86_64.tar.xz",
         "sha256": "5b1d5cd1d7e8ac5405437d1c52193d21deccba22467f68fcdc266b45f893393e"
@@ -697,7 +773,10 @@
         "exact model and IPK rootfs verified",
         "unsupported upstream archive reports BLOCKED"
       ],
-      "profile_sha256": "2653a0610e9a1c474f12c96839f59b83878442bdb42863be1d81d182ca2ab703",
+      "profile_sha256": "b3da521cb5efc804a18132eb540369c6ebf77a08ba4eff03d89636eb70ed827e",
+      "historical_profile_evidence": {
+        "2653a0610e9a1c474f12c96839f59b83878442bdb42863be1d81d182ca2ab703": "d77964a613ad4f6a75c2aaf770cfc77f38e4d84841384670794841550556f4a7"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.openwrt.org/releases/19.07.10/targets/ar71xx/tiny/openwrt-imagebuilder-19.07.10-ar71xx-tiny.Linux-x86_64.tar.xz",
         "sha256": "875ac28700b4b7c7f9c700268794bcc1e00f3937823088d4274fe09925b10045"
@@ -746,7 +825,10 @@
         "model, kernel and package ABI agree",
         "stock vermagic policy has no forced hash"
       ],
-      "profile_sha256": "504fb764209cc62208f5dad125e144fa09d200ec74157cb68222c3b45a8ab044",
+      "profile_sha256": "6eb7bbb3fa8a5e1f5cc55034995f39589584c437d4d8638c2600f2bcc30c5c35",
+      "historical_profile_evidence": {
+        "504fb764209cc62208f5dad125e144fa09d200ec74157cb68222c3b45a8ab044": "0f12e2e7a367a2144e57a632c559c8a8b1c620cda680c211678e9a4f786248f2"
+      },
       "imagebuilder_lock": {
         "url": "https://downloads.openwrt.org/releases/24.10.5/targets/ath79/generic/openwrt-imagebuilder-24.10.5-ath79-generic.Linux-x86_64.tar.zst",
         "sha256": "d4b3d8b441b665fea4177868a3c6c79bf6d0e744d008b8361d4030e52e553328"

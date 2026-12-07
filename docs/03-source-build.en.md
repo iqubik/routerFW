@@ -94,6 +94,8 @@ This is the key stage.
 Now that you have a fully prepared and correct `.config`, select your profile by its number in the main menu to start the actual build.
 Be patient — the first compilation will take a long time.
 
+The wizard adds prebuilt settings with `SRC_PREBUILT=off`. See [Lesson 4](04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt) for opt-in settings and compatibility limits.
+
 ### Why Padavanonly for MTK (RAX3000M and similar)
 
 The **padavanonly** repository is used in this lesson for a reason. For MediaTek devices (RAX3000M, Filogic) it provides what vanilla OpenWrt does not:
@@ -152,11 +154,11 @@ Or pass a build collection, image and profile through the CLI:
 
 `audit_firmware.py` opens the selected sysupgrade image in Docker. The inspector recognizes FIT/U-Boot wrappers, Sercomm factory images, SquashFS, ext4, EROFS, JFFS2, UBI/UBIFS, tar/cpio, and gzip/xz/zstd-compressed variants; extraction runs in the container's temporary filesystem with memory, CPU, time, and decompressed-size limits, not in the project tree. The report and complete rootfs JSON snapshot are saved under `artifacts/firmware_audit/`. Extraction errors are written to the JSON report as FAIL, and dependent checks are marked UNVERIFIED.
 
-The audit compares effective overlay files with rootfs, installed packages with the build manifest, module vermagic with the kernel release/package, and records rootfs paths, types, modes, owners, sizes, hashes and symlink targets. Source Builder snapshots record successful hook execution and the overlay after hooks. Image Builder does not execute hooks. A build without a snapshot receives a provenance check FAIL, while available firmware and rootfs checks still run; rebuild it with the current builder to verify provenance.
+The audit compares effective overlay files with rootfs, installed packages with the build manifest, module vermagic with the kernel release/package, and records rootfs paths, types, modes, owners, sizes, hashes and symlink targets. An additional check analyzes ELF PT_INTERP and DT_NEEDED metadata with readelf without executing firmware binaries, then verifies symlink resolution and permissions on every intermediate directory leading to the loader or a library. System runtime libraries must be readable and reachable by unprivileged processes; individual ELF applications need not be executable by every user, so valid root-only programs are allowed. Static firmware reports the dynamic-loader check as not applicable. When the snapshot records an external GCC toolchain, APK releases are cross-checked against the APK database, `libgcc1.list`, and actual runtime files; OPKG releases report this APK-specific contract as not applicable. Source Builder snapshots record successful hook execution and the overlay after hooks. Image Builder does not execute hooks. A build without a snapshot receives a provenance check FAIL, while available firmware and rootfs checks still run; rebuild it with the current builder to verify provenance.
 
 ---
 
 **Summary:** You have completed a Source Builder workflow using `make defconfig` and a source compilation. It lets the OpenWrt build system resolve configuration dependencies, but it cannot guarantee compatibility of every third-party package or modification. This is a more complete workflow than simply editing `SRC_EXTRA_CONFIG`.
 
 In the next advanced lesson, we will show you how to embed your own files into SourceBuild and how to work with build files and VerMagic.
-# checksum:MD5=702b8f89dfc8c026f49cdf4df740c6a8
+# checksum:MD5=feab03af604ee108faafc6ae39710671

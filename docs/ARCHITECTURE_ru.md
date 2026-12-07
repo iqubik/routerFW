@@ -251,7 +251,7 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │
   ├─ Читает переменные профиля: SRC_REPO, SRC_BRANCH, SRC_TARGET, SRC_SUBTARGET,
   │                              SRC_ARCH, SRC_CORES, SRC_PACKAGES, SRC_EXTRA_CONFIG,
-  │                              ROOTFS_SIZE, KERNEL_SIZE
+  │                              ROOTFS_SIZE, KERNEL_SIZE, SRC_PREBUILT* (необязательно)
   │
   ├─ Проверка Legacy: ветка содержит 19.07 / 18.06  → builder-src-oldwrt (Ubuntu 18.04)
   │                    иначе                          → builder-src-openwrt (Ubuntu 24.04)
@@ -287,17 +287,24 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               │        Vermagic и при необходимости откатить поддерживаемое состояние
   │               ├─ [8] Учёт новых файлов и каталогов hooks в files/; генерация .config из переменных профиля
   │               │        (или использование manual_config, если присутствует)
-  │               ├─ [9] make defconfig
-  │               ├─[10] Копирование src_packages → package/
+  │               ├─ [9] make defconfig; копирование src_packages → package/
+  │               ├─[10] Необязательные готовые инструменты (SRC_PREBUILT=off|auto|required)
+  │               │        профили и мастер используют off; при включении точная привязка к commit/target,
+  │               │        GPG-подпись OpenWrt или usign ImmortalWrt, плюс OCI digest, фиксация в snapshot
+  │               │        Ошибка auto откатывается только в чистом workdir без прежнего состояния prebuilt;
+  │               │        required и любые неоднозначные/частичные состояния завершаются отказом
   │               ├─[11] make download (с повтором)
-  │               ├─[12] make -j<SRC_CORES> → одна попытка make -j1 V=s при ошибке параллельной сборки
+  │               ├─[12] Установка выбранных host tools / внешних toolchain до полной сборки
+  │               ├─[13] make -j<SRC_CORES> → одна попытка make -j1 V=s при ошибке параллельной сборки
   │               │        (кроме исходного SRC_CORES=debug); fallback не исправляет EROFS/EIO
-  │               └─[13] Безразрушительный экспорт артефактов (cp, не mv) → firmware_output/sourcebuilder/<профиль>/<метка времени>/
+  │               └─[14] Безразрушительный экспорт артефактов (cp, не mv) → firmware_output/sourcebuilder/<профиль>/<метка времени>/
   │
   ├─ Runtime-aware исправление прав вывода под UID хоста, как в Image Builder
   ├─ После сборки: один новый каталог + CONFIG_IB=y + архив → предложение обновить IMAGEBUILDER_URL в профиле
   └─ После сборки: предложение интерактивной оболочки (run_compose run --rm -it /bin/bash)
 ```
+
+Поставляемые профили используют `SRC_PREBUILT=off`. После явного включения cross-toolchain и LLVM подбираются по идентификатору официального релиза и проверенному индексу. OCI host tools ждут подтверждения происхождения. Каждый prebuilt-запуск требует чистого рабочего тома. Подробности в [уроке 4](04-adv-source-build.md#-готовые-компоненты-source-builder-src_prebuilt).
 
 ---
 
@@ -412,4 +419,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. Полная карта процессов (Mermaid)
 
 См. [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md): **§1** Старт · **§2** Главное меню (все команды) · **§3** Сборка + пост-действия · **§4** Cleanup Wizard · **§5** Поток Menuconfig + легенда. EN-диаграммы: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md).
-# checksum:MD5=24b8c11e8d32b2fdc37b4b5042a72e1f
+# checksum:MD5=687537d6756bdf969fcd90bfd9ae06d8

@@ -18,6 +18,7 @@ system/lang/*.env text eol=lf
 *.json text eol=lf
 *.mdc  text eol=lf
 Dockerfile text eol=lf
+system/*.dockerfile* text eol=lf
 .dockerignore text eol=lf
 .gitignore text eol=lf
 .legacy text eol=lf

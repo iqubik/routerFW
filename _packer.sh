@@ -36,6 +36,7 @@ FILES=(
     "system/podman-compose-src.yaml"
     "system/ib_builder.sh"
     "system/src_builder.sh"
+    "system/src_prebuilt.sh"
     "system/overlay_permissions.sh"
     "system/dockerfile"
     "system/dockerfile.legacy"
@@ -411,4 +412,4 @@ echo -e "  Файл обновлен: $NEW_UNPACKER"
 echo -e "  Архив создан:  $ARCHIVE_NAME"
 echo -e "  ГОТОВО (v${PACKER_VER} SH)"
 echo -e "${C_OK}========================================${C_RST}"
-# checksum:MD5=549f01eca425003f5d3b0883a96f657a
+# checksum:MD5=76fdfc74b6c70b86c62936f9aed0654e

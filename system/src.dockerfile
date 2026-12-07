@@ -23,7 +23,8 @@ done \
     gettext git patch swig time rsync unzip file wget curl dos2unix \
     libncurses-dev libssl-dev zlib1g-dev libelf-dev libzstd-dev \    
     python3-dev python3-setuptools python3-pyelftools python3-venv \    
-    xsltproc zstd ca-certificates ssl-cert sudo \
+    xsltproc zstd ca-certificates ssl-cert sudo openssl \
+    && apt-get -o Acquire::Retries=2 install -y --no-install-recommends skopeo umoci gnupg \
     && rm -rf /var/lib/apt/lists/*
 
 # Создаем пользователя build
@@ -38,4 +39,4 @@ ENV OPENSSL_CONF=/home/build/openssl.cnf
 
 # На всякий случай настраиваем git safe directory глобально
 RUN git config --global --add safe.directory '*'
-# checksum:MD5=6c009a5ba29d3807cd68592371a554db
+# checksum:MD5=8c88872e0f76522ad767e523819bef59

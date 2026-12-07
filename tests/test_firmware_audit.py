@@ -21,8 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "firmware_audit"))
 
-from firmware_audit import check_custom_files, check_hooks, check_packages, check_vermagic
+from firmware_audit import check_custom_files, check_hooks, check_packages, check_vermagic, check_runtime
 from firmware_audit import extract_rootfs, snapshot_rootfs
+from firmware_audit.rootfs_inventory import inventory_sha256
 import audit_firmware
 import build_and_audit
 
@@ -150,6 +151,129 @@ class FirmwareAuditTests(unittest.TestCase):
         empty.mkdir()
         with self.assertRaisesRegex(ValueError, "empty directory"):
             snapshot_rootfs.snapshot(empty, self.root / "empty.json")
+
+    def test_saved_prebuilt_rootfs_inventories_detect_runtime_permission_regression(self):
+        fixtures = ROOT / "tests/acceptance/fixtures/prebuilt-runtime"
+        outcomes = {}
+        for scenario in ("b0", "b1"):
+            inventory = json.loads((fixtures / f"{scenario}-rootfs-tree.json").read_text(encoding="utf-8"))
+            elf_evidence = json.loads((fixtures / f"{scenario}-elf-evidence.json").read_text(encoding="utf-8"))
+            self.assertEqual(inventory["rootfs_tree_sha256"], elf_evidence["rootfs_tree_sha256"])
+            outcomes[scenario] = check_runtime.audit_inventory(inventory, elf_evidence["elfs"])
+        self.assertTrue(outcomes["b0"]["ok"], outcomes["b0"])
+        self.assertFalse(outcomes["b1"]["ok"])
+        self.assertIn("/lib/libc.so mode 0700", outcomes["b1"]["detail"])
+        self.assertIn("/lib/libgcc_s.so.1 mode 0600", outcomes["b1"]["detail"])
+
+    def test_runtime_evaluator_rejects_non_searchable_library_directory(self):
+        fixtures = ROOT / "tests/acceptance/fixtures/prebuilt-runtime"
+        inventory = json.loads((fixtures / "b0-rootfs-tree.json").read_text(encoding="utf-8"))
+        elf_evidence = json.loads((fixtures / "b0-elf-evidence.json").read_text(encoding="utf-8"))
+        next(entry for entry in inventory["entries"] if entry["path"] == "lib")["mode"] = 0o700
+        inventory["rootfs_tree_sha256"] = inventory_sha256(inventory["entries"])
+        result = check_runtime.audit_inventory(inventory, elf_evidence["elfs"])
+        self.assertFalse(result["ok"])
+        self.assertIn("directory /lib lacks other-search permission", result["detail"])
+
+    def test_runtime_evaluator_checks_intermediate_directories_before_symlink_resolution(self):
+        fixtures = ROOT / "tests/acceptance/fixtures/prebuilt-runtime"
+        inventory = json.loads((fixtures / "b0-rootfs-tree.json").read_text(encoding="utf-8"))
+        elf_evidence = json.loads((fixtures / "b0-elf-evidence.json").read_text(encoding="utf-8"))
+        inventory["entries"].append({"path": "private", "type": "directory", "mode": 0o700,
+                                     "uid": 0, "gid": 0})
+        inventory["entries"].append({"path": "private/alias", "type": "symlink", "mode": 0o777,
+                                     "uid": 0, "gid": 0, "target": "/lib"})
+        inventory["entry_count"] = len(inventory["entries"])
+        elf_evidence["elfs"][0]["interpreter"] = "/private/alias/ld-musl-aarch64.so.1"
+        inventory["rootfs_tree_sha256"] = inventory_sha256(inventory["entries"])
+        result = check_runtime.audit_inventory(inventory, elf_evidence["elfs"])
+        self.assertFalse(result["ok"])
+        self.assertIn("directory /private lacks other-search permission", result["detail"])
+
+    def test_runtime_evaluator_allows_root_only_dynamic_elf(self):
+        fixtures = ROOT / "tests/acceptance/fixtures/prebuilt-runtime"
+        inventory = json.loads((fixtures / "b0-rootfs-tree.json").read_text(encoding="utf-8"))
+        elf_evidence = json.loads((fixtures / "b0-elf-evidence.json").read_text(encoding="utf-8"))
+        executable = next(entry for entry in inventory["entries"]
+                          if entry["path"] == "usr/sbin/wpad")
+        executable["mode"] = 0o700
+        inventory["rootfs_tree_sha256"] = inventory_sha256(inventory["entries"])
+        result = check_runtime.audit_inventory(inventory, elf_evidence["elfs"])
+        self.assertTrue(result["ok"], result)
+
+    def test_runtime_evaluator_reports_static_only_rootfs_as_not_applicable(self):
+        fixtures = ROOT / "tests/acceptance/fixtures/prebuilt-runtime"
+        inventory = json.loads((fixtures / "b0-rootfs-tree.json").read_text(encoding="utf-8"))
+        result = check_runtime.audit_inventory(inventory, [{"path": "bin/static-tool",
+                                                             "interpreter": None, "needed": [],
+                                                             "search_paths": []}])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], "not_applicable")
+        self.assertEqual(result["evidence"]["loader_check"], "not_applicable")
+
+    def test_runtime_evaluator_resolves_symlinks_inside_the_firmware_root(self):
+        fixtures = ROOT / "tests/acceptance/fixtures/prebuilt-runtime"
+        inventory = json.loads((fixtures / "b0-rootfs-tree.json").read_text(encoding="utf-8"))
+        elf_evidence = json.loads((fixtures / "b0-elf-evidence.json").read_text(encoding="utf-8"))
+        loader = next(entry for entry in inventory["entries"]
+                      if entry["path"] == "lib/ld-musl-aarch64.so.1")
+        loader["target"] = "../../outside/ld-musl-aarch64.so.1"
+        inventory["rootfs_tree_sha256"] = inventory_sha256(inventory["entries"])
+        result = check_runtime.audit_inventory(inventory, elf_evidence["elfs"])
+        self.assertFalse(result["ok"])
+        self.assertIn("interpreter /lib/ld-musl-aarch64.so.1", result["detail"])
+        self.assertIn("escaping path", result["detail"])
+
+    def test_external_gcc_package_database_list_and_rootfs_agree(self):
+        rootfs = self.root / "rootfs"
+        database = rootfs / "lib/apk/db/installed"
+        package_list = rootfs / "lib/apk/packages/libgcc1.list"
+        runtime = rootfs / "lib/libgcc_s.so.1"
+        database.parent.mkdir(parents=True)
+        package_list.parent.mkdir(parents=True)
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        database.write_text("P:libgcc1\nV:14.3.0-r5\n\n", encoding="utf-8")
+        package_list.write_text("./lib/libgcc_s.so.1\n", encoding="utf-8")
+        runtime.write_bytes(b"runtime")
+        inventory = snapshot_rootfs.snapshot(rootfs, self.root / "runtime-inventory.json")
+        result = check_runtime.audit_external_toolchain_package(rootfs, inventory)
+        self.assertTrue(result["ok"], result)
+
+        other_runtime = rootfs / "lib/other.so"
+        other_runtime.write_bytes(b"other")
+        inventory = snapshot_rootfs.snapshot(rootfs, self.root / "runtime-inventory-with-other.so.json")
+        package_list.write_text("./lib/other.so\n", encoding="utf-8")
+        result = check_runtime.audit_external_toolchain_package(rootfs, inventory)
+        self.assertFalse(result["ok"])
+        self.assertIn("versioned libgcc runtime is absent", result["detail"])
+        package_list.write_text("./lib/libgcc_s.so.1\n./lib/missing.so\n", encoding="utf-8")
+        result = check_runtime.audit_external_toolchain_package(rootfs, inventory)
+        self.assertFalse(result["ok"])
+        self.assertIn("references missing rootfs entries", result["detail"])
+        other_runtime.unlink()
+        package_list.write_text("./lib/libgcc_s.so.1\n", encoding="utf-8")
+        inventory = snapshot_rootfs.snapshot(rootfs, self.root / "runtime-inventory-with-runtime.json")
+
+        database.write_text("P:other-package\nV:1\n\n", encoding="utf-8")
+        result = check_runtime.audit_external_toolchain_package(rootfs, inventory)
+        self.assertFalse(result["ok"])
+        self.assertIn("libgcc1 APK database entry", result["detail"])
+        database.write_text("P:libgcc1\nV:14.3.0-r5\n\n", encoding="utf-8")
+
+        linker_script = rootfs / "lib/libgcc_s.so"
+        linker_script.write_text("GROUP ( libgcc_s.so.1 -lgcc )\n", encoding="ascii")
+        package_list.write_text("./lib/libgcc_s.so\n./lib/libgcc_s.so.1\n", encoding="utf-8")
+        inventory = snapshot_rootfs.snapshot(rootfs, self.root / "runtime-inventory-with-script.json")
+        result = check_runtime.audit_external_toolchain_package(rootfs, inventory)
+        self.assertFalse(result["ok"])
+        self.assertIn("linker script was packaged", result["detail"])
+
+    def test_external_gcc_package_contract_is_not_applied_to_opkg(self):
+        inventory = {"entries": []}
+        with mock.patch.object(check_runtime, "installed_packages", return_value=({}, "opkg")):
+            result = check_runtime.audit_external_toolchain_package(self.root / "rootfs", inventory)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], "not_applicable")
 
     def test_custom_overlay_content_is_verified_against_rootfs(self):
         rootfs, custom = self.root / "rootfs", self.root / "custom_files/profile"

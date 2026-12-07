@@ -318,6 +318,10 @@ SRC_CORES="safe"
 
 ---
 
+### Готовые компоненты Source Builder
+
+Все 22 профиля и оба мастера используют `SRC_PREBUILT=off`. Для отдельной проверки готовых компонентов задайте `ROUTERFW_SRC_PREBUILT=auto`. Режимы и ограничения описаны в [уроке 4](docs/04-adv-source-build.md#-готовые-компоненты-source-builder-src_prebuilt).
+
 ### ⚡ Быстрый старт Source Builder (Холодный запуск)
 
 Если вы используете специфические репозитории со своим набором драйверов (например, для MT798x), используйте стратегию **manual_config**:
@@ -441,4 +445,4 @@ SRC_CORES="safe"
 ---
 
 Аудит проекта https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=a021e1889b749a460a9c27d4efd32c38
+# checksum:MD5=3161d3e5fdedc7ef7d4d20b6c250df6f

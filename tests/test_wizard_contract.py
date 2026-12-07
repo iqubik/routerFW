@@ -19,12 +19,15 @@ CASES = json.loads((FIXTURES / "cases.json").read_text(encoding="utf-8"))
 GOLDEN = json.loads((FIXTURES / "golden.json").read_text(encoding="utf-8"))
 
 
+PREBUILT_COMPONENT_KEYS = ("SRC_PREBUILT_HOST_TOOLS", "SRC_PREBUILT_TOOLCHAIN", "SRC_PREBUILT_LLVM")
+MANUAL_PIN = r"(?m)^SRC_PREBUILT_(?:SOURCE_COMMIT|HOST_IMAGE|(?:TOOLCHAIN|LLVM)_(?:FILE|SHA256))="
+
 def parse_conf(path):
     text = path.read_text(encoding="utf-8")
     values = {}
     for key in ("PROFILE_NAME", "TARGET_PROFILE", "COMMON_LIST", "IMAGEBUILDER_URL",
                 "SRC_REPO", "SRC_BRANCH", "SRC_TARGET", "SRC_SUBTARGET", "SRC_ARCH",
-                "SRC_PACKAGES", "SRC_CORES"):
+                "SRC_PACKAGES", "SRC_CORES", "SRC_PREBUILT", *PREBUILT_COMPONENT_KEYS):
         match = re.search(rf'(?m)^{key}="(.*)"$', text)
         if match:
             values[key] = match.group(1)
@@ -73,6 +76,9 @@ class WizardContract(unittest.TestCase):
         self.assertEqual(values["IMAGEBUILDER_URL"], golden["ib_url"])
         self.assertEqual(values["COMMON_LIST"], GOLDEN["packages"])
         self.assertEqual(values["SRC_CORES"], "safe")
+        self.assertEqual(values["SRC_PREBUILT"], "off")
+        for key in PREBUILT_COMPONENT_KEYS:
+            self.assertEqual(values[key], "auto")
 
     @unittest.skipUnless(os.name != "nt" and shutil.which("jq"),
                          "Bash wizard contract runs on Linux/WSL with jq")
@@ -85,6 +91,9 @@ class WizardContract(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 text, values = parse_conf(self.output / f"{CASES[case]['profile_name']}.conf")
                 self.assert_case(case, values)
+                self.assertIn("# Master switch: SRC_PREBUILT=off | auto | required.", text)
+                self.assertIn("# These component selectors are subordinate to SRC_PREBUILT", text)
+                self.assertNotRegex(text, MANUAL_PIN)
                 self.assertIn('CONFIG_DEVEL=y', text)
                 self.assertIn('CONFIG_CCACHE=y', text)
                 self.assertIn('CONFIG_CCACHE_DIR="/ccache"', text)
@@ -127,8 +136,26 @@ class WizardContract(unittest.TestCase):
             with self.subTest(case=case):
                 result = self.run_powershell(case)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-                _, values = parse_conf(self.output / f"{CASES[case]['profile_name']}.conf")
+                text, values = parse_conf(self.output / f"{CASES[case]['profile_name']}.conf")
                 self.assert_case(case, values)
+                self.assertIn("# Master switch: SRC_PREBUILT=off | auto | required.", text)
+                self.assertIn("# These component selectors are subordinate to SRC_PREBUILT", text)
+                self.assertNotRegex(text, MANUAL_PIN)
+
+    def test_existing_profiles_default_to_prebuilt_off(self):
+        profiles = sorted((ROOT / "profiles").glob("*.conf"))
+        self.assertTrue(profiles)
+        for path in profiles:
+            with self.subTest(profile=path.name):
+                text, values = parse_conf(path)
+                self.assertEqual(values.get("SRC_PREBUILT"), "off")
+                self.assertIn("# Master switch: SRC_PREBUILT=off | auto | required.", text)
+                self.assertIn("# These component selectors are subordinate to SRC_PREBUILT", text)
+                for key in ("SRC_PREBUILT", *PREBUILT_COMPONENT_KEYS):
+                    self.assertEqual(len(re.findall(rf"(?m)^{key}=", text)), 1)
+                for key in PREBUILT_COMPONENT_KEYS:
+                    self.assertEqual(values.get(key), "auto")
+                self.assertNotRegex(text, MANUAL_PIN)
 
     @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
                          "Windows PowerShell wizard is exercised on Windows CI")

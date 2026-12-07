@@ -369,6 +369,8 @@ pass 'SHA mismatch first seen in make world -> remove, redownload, resume compil
 # with mock make/df and without touching real OpenWrt volumes.
 sed -n "/^storage_check 'before make download' || exit 1$/,/^# 6. СОХРАНЕНИЕ/p" "$SOURCE" | sed '$d' > "$TMP/compile_flow.sh"
 bash -n "$TMP/compile_flow.sh"
+# The extracted block starts after mode selection in the production builder.
+PREBUILT_MODE=off PREBUILT_RESULT=source
 if ! grep -Fq 'source_measure '\''make world compile'\'' run_source_compile "${MAKE_ARGS[@]}"' "$TMP/compile_flow.sh"; then
     printf '[FAIL] main compile call not found in extracted orchestration\n' >&2
     exit 1

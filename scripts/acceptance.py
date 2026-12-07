@@ -3,6 +3,7 @@
 """Plan and preflight routerFW representative firmware acceptance runs."""
 import argparse
 import ast
+import base64
 import copy
 from collections import Counter
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ import stat
 import subprocess
 import struct
 import sys
+import tempfile
 import threading
 from time import perf_counter, sleep
 from urllib.request import Request, urlopen
@@ -78,6 +80,12 @@ def load_scenarios():
         profile_hash = item.get("profile_sha256")
         if profile_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", str(profile_hash)):
             raise ValueError(f"scenario {item['id']} has an invalid profile SHA256")
+        historical = item.get("historical_profile_evidence", {})
+        if not isinstance(historical, dict) or any(
+                base == profile_hash or not re.fullmatch(r"[0-9a-f]{64}", base)
+                or not isinstance(effective, str) or not re.fullmatch(r"[0-9a-f]{64}", effective)
+                for base, effective in historical.items()):
+            raise ValueError(f"scenario {item['id']} has invalid historical profile evidence")
         profile_fixture = item.get("profile_fixture")
         if profile_fixture is not None and (
                 not isinstance(profile_fixture, dict) or not isinstance(profile_fixture.get("path"), str) or
@@ -864,7 +872,218 @@ def locked_feed_log_matches(scenario, log_text):
     return expected == actual
 
 
-def compose_file(scenario, stage, run_root, docker_cli="docker"):
+PREBUILT_SELECTORS = {
+    "ROUTERFW_SRC_PREBUILT_HOST_TOOLS": "host_tools",
+    "ROUTERFW_SRC_PREBUILT_TOOLCHAIN": "cross_toolchain",
+    "ROUTERFW_SRC_PREBUILT_LLVM": "llvm_bpf",
+}
+PREBUILT_MODE_ENV = "ROUTERFW_SRC_PREBUILT"
+
+OPENWRT_RELEASE_FINGERPRINT = "8A8BC12F46B836C0F9CDB36F1D53D1877742E911"
+# Official ImmortalWrt usign records from the pinned upstream keyring.
+IMMORTAL_RELEASE_KEYS = {
+    "23.05": "RWRoKXAGS4epF5gGGh7tVQxiJIuZWQ0geStqgCkwRyviQCWXpufBggaP",
+    "24.10": "RWQ/2QEfNAtQ3csOLH+4IytQyH3e+wOAn0rLo0iTGG5f7FTw/hfzfwVM",
+    "25.12": "RWRGejXBTX+8XLYq8lHqqiiqkeAmXhfP0JxEleqViajPTJ8d/PVqQsDT",
+}
+
+
+def verify_saved_release_manifest(family, ref, directory, signer):
+    """Reverify saved bytes with the acceptance trust roots, offline."""
+    directory = Path(directory)
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("invalid release evidence directory")
+
+    def evidence_file(name, maximum):
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= maximum:
+            raise ValueError(f"invalid release evidence file: {name}")
+        return path
+
+    sums = evidence_file("sha256sums", 16 * 1024**2)
+    executable = "gpg" if family == "openwrt" else "openssl"
+    verifier = shutil.which(executable)
+    if not verifier and os.name == "nt":
+        git = shutil.which("git")
+        if git:
+            git_root = Path(git).resolve().parents[1]
+            verifier = next((str(path) for directory_name in ("usr", "mingw64")
+                             if (path := git_root / directory_name / "bin" / f"{executable}.exe").is_file()), None)
+    with tempfile.TemporaryDirectory(prefix="release-verify-", dir=ROOT / "tmp") as scratch:
+        work = Path(scratch)
+        if family == "openwrt":
+            signature = evidence_file("sha256sums.asc", 64 * 1024)
+            key = evidence_file("release.asc", 256 * 1024)
+            if signer != f"gpg:{OPENWRT_RELEASE_FINGERPRINT}":
+                raise ValueError("OpenWrt signer is outside the acceptance trust catalog")
+            if not verifier:
+                raise ValueError("gpg is required to verify saved OpenWrt release evidence")
+            base = [verifier, "--no-options", "--batch", "--homedir", str(work)]
+            ring = work / "release.gpg"
+            commands = [
+                [*base, "--dearmor", "--output", str(ring), str(key)],
+                [*base, "--no-default-keyring", "--keyring", str(ring),
+                 "--status-fd", "1", "--verify", str(signature), str(sums)],
+            ]
+        elif family == "immortalwrt":
+            signature = evidence_file("sha256sums.sig", 4096)
+            record = IMMORTAL_RELEASE_KEYS.get(ref[1:].rsplit(".", 1)[0])
+            if not record:
+                raise ValueError("ImmortalWrt release is outside the acceptance trust catalog")
+            trusted = base64.b64decode(record, validate=True)
+            signer_id = trusted[2:10].hex()
+            lines = signature.read_bytes().splitlines()
+            if (signer != f"usign:{signer_id}" or len(lines) != 2 or
+                    lines[0] != f"untrusted comment: signed by key {signer_id}".encode()):
+                raise ValueError("unexpected ImmortalWrt signer")
+            signed = base64.b64decode(lines[1], validate=True)
+            if len(signed) != 74 or signed[:10] != trusted[:10]:
+                raise ValueError("invalid ImmortalWrt signature record")
+            if not verifier:
+                raise ValueError("OpenSSL 3 is required to verify saved ImmortalWrt release evidence")
+            key_der, raw = work / "key.der", work / "signature.raw"
+            key_der.write_bytes(bytes.fromhex("302a300506032b6570032100") + trusted[10:])
+            raw.write_bytes(signed[10:])
+            commands = [[verifier, "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-inkey",
+                         str(key_der), "-rawin", "-in", str(sums), "-sigfile", str(raw)]]
+        else:
+            raise ValueError("unsupported release evidence family")
+        for command in commands:
+            result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+            if result.returncode:
+                raise ValueError("saved release signature verification failed")
+        if family == "openwrt" and not any(
+                len(fields := line.split()) >= 12 and fields[:2] == [b"[GNUPG:]", b"VALIDSIG"]
+                and fields[-1].decode("ascii") == OPENWRT_RELEASE_FINGERPRINT
+                for line in result.stdout.splitlines()):
+            raise ValueError("saved signature was not made by the pinned OpenWrt key")
+
+
+def build_prebuilt_request(scenario, environ=None):
+    if scenario["builder"] != "sourcebuilder":
+        return {}
+    environ = os.environ if environ is None else environ
+    return {name: environ[name] for name in (PREBUILT_MODE_ENV, *PREBUILT_SELECTORS)
+            if environ.get(name)}
+
+
+def verify_prebuilt_request(request, effective_profile, snapshot, build_config=None):
+    if not isinstance(request, dict) or set(request) - {PREBUILT_MODE_ENV, *PREBUILT_SELECTORS}:
+        raise ValueError("invalid saved prebuilt request")
+    if not isinstance(snapshot, dict):
+        raise ValueError("invalid build snapshot")
+    settings = profile_values(effective_profile)
+    mode = request.get(PREBUILT_MODE_ENV, settings.get("SRC_PREBUILT", "off"))
+    manual = {"host_tools": "SRC_PREBUILT_HOST_IMAGE", "cross_toolchain": "SRC_PREBUILT_TOOLCHAIN_FILE",
+              "llvm_bpf": "SRC_PREBUILT_LLVM_FILE"}
+    defaults = {component: ("off" if settings.get("SRC_PREBUILT_SOURCE_COMMIT")
+                            and not settings.get(pin) else "auto")
+                for component, pin in manual.items()}
+    selectors = {component: request.get(name, settings.get(name.removeprefix("ROUTERFW_"), defaults[component]))
+                 for name, component in PREBUILT_SELECTORS.items()}
+    if mode not in ("off", "auto", "required") or any(value not in ("off", "auto")
+                                                      for value in selectors.values()):
+        raise ValueError("invalid prebuilt mode or component selector")
+    acceleration = snapshot.get("acceleration")
+    config = profile_values(build_config) if build_config is not None else {}
+    if (build_config is not None and snapshot.get("build_config_sha256") is not None
+            and snapshot.get("build_config_sha256") != sha256(build_config)):
+        raise ValueError("snapshot is not bound to the full build config")
+    if mode == "off":
+        if acceleration is not None:
+            raise ValueError("snapshot reports prebuilt activity for an off request")
+        return
+    if not isinstance(acceleration, dict) or acceleration.get("requested") != mode:
+        raise ValueError("snapshot does not prove the requested prebuilt mode")
+    result = acceleration.get("result")
+    components = acceleration.get("components", {})
+    if (result not in ("prepared", "fallback") or not isinstance(components, dict)
+            or set(components) - set(selectors)
+            or any(not isinstance(value, dict) or not value for value in components.values())
+            or (result == "prepared") != bool(components)
+            or (mode == "required" and result != "prepared")
+            or any(selectors[component] == "off" for component in components)):
+        raise ValueError("snapshot does not prove the requested prebuilt component selection")
+    if components:
+        source = snapshot.get("source")
+        commit = acceleration.get("source_commit")
+        if (not isinstance(source, dict) or not re.fullmatch(r"[a-f0-9]{40}", str(commit))
+                or source.get("commit") != commit or build_config is None
+                or snapshot.get("build_config_sha256") != sha256(build_config)
+                or snapshot.get("profile_sha256") != sha256(effective_profile)):
+            raise ValueError("prepared components are not bound to the source, profile and build config")
+        repo = settings.get("SRC_REPO", "").rstrip("/").removesuffix(".git")
+        family = {"https://github.com/openwrt/openwrt": "openwrt",
+                  "https://github.com/immortalwrt/immortalwrt": "immortalwrt"}.get(repo)
+        ref = settings.get("SRC_BRANCH", "")
+        target, subtarget = (settings.get(key, "") for key in ("SRC_TARGET", "SRC_SUBTARGET"))
+        if (not family or not re.fullmatch(r"v\d{2}\.\d{2}\.\d+", ref)
+                or not all(re.fullmatch(r"[a-z0-9_]+", item) for item in (target, subtarget))):
+            raise ValueError("prepared components lack a supported release identity")
+        origin = f"https://downloads.{family}.org/releases/{ref[1:]}/targets/{target}/{subtarget}/"
+        release = acceleration.get("release_manifest")
+        sums = Path(build_config).parent / "routerfw-prebuilt-release" / "sha256sums"
+        if (not isinstance(release, dict) or not sums.is_file() or sums.is_symlink()
+                or release.get("sha256") != sha256(sums)
+                or not re.fullmatch(r"(?:gpg:[A-F0-9]{40}|usign:[a-f0-9]{16})",
+                                    str(release.get("signer")))):
+            raise ValueError("prepared components lack a bound release checksum index")
+        verify_saved_release_manifest(family, ref, sums.parent, release["signer"])
+        if acceleration.get("run_id") and Path(build_config).parent.name != "run-" + str(acceleration["run_id"]):
+            raise ValueError("prepared components refer to a different build run")
+        signed_rows = [line.split() for line in sums.read_text(encoding="utf-8").splitlines()]
+        for component, evidence in components.items():
+            if component == "host_tools":
+                raise ValueError("no host tools producer provenance has been approved")
+            url = evidence.get("url")
+            if (not isinstance(url, str) or not url.startswith(origin)
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(evidence.get("sha256")))
+                    or evidence.get("release_signature_verified") is not True):
+                raise ValueError(f"{component}: invalid release artifact evidence")
+            archive = url[len(origin):]
+            rows = [row[0] for row in signed_rows if len(row) == 2 and row[1].lstrip("*") == archive]
+            if rows != [evidence["sha256"]]:
+                raise ValueError(f"{component}: checksum does not match the saved index")
+            if component == "cross_toolchain":
+                gcc = str(evidence.get("gcc", ""))
+                triple = str(evidence.get("triple", ""))
+                revision = str(evidence.get("archive_revision", ""))
+                sysroot = str(evidence.get("sysroot", ""))
+                prefix = f"{family}-toolchain-{ref[1:]}-{target}-{subtarget}_gcc-"
+                if (not re.fullmatch(re.escape(prefix + gcc) + r"_musl(?:_eabi)?\.Linux-x86_64\.tar\.(?:xz|zst)", archive)
+                        or not re.fullmatch(r"\d+(?:\.\d+)+", gcc)
+                        or not re.fullmatch(r"[a-z0-9_]+-openwrt-linux-musl[a-z0-9]*", triple)
+                        or not re.fullmatch(r"r[0-9]+-[a-f0-9]{10,40}", revision)
+                        or not sysroot.startswith("/") or ".." in sysroot.split("/")
+                        or config.get("CONFIG_EXTERNAL_TOOLCHAIN") != "y"
+                        or config.get("CONFIG_EXTERNAL_TOOLCHAIN_LIBC_USE_MUSL") != "y"
+                        or config.get("CONFIG_NEED_TOOLCHAIN") == "y"
+                        or config.get("CONFIG_EXTERNAL_GCC_VERSION") != gcc
+                        or config.get("CONFIG_TOOLCHAIN_PREFIX") != triple + "-"
+                        or not config.get("CONFIG_TOOLCHAIN_ROOT", "").startswith("/")):
+                    raise ValueError("cross-toolchain evidence contradicts the archive or build config")
+            elif (not re.fullmatch(r"llvm-bpf-" + re.escape(str(evidence.get("version", ""))) +
+                                    r"\.Linux-x86_64\.tar\.(?:xz|zst)", archive)
+                  or not re.fullmatch(r"\d+(?:\.\d+)+", str(evidence.get("version", "")))
+                  or config.get("CONFIG_NEED_BPF_TOOLCHAIN") != "y"
+                  or config.get("CONFIG_USE_LLVM_PREBUILT") != "y"
+                  or config.get("CONFIG_USE_LLVM_BUILD", "n") != "n"):
+                raise ValueError("LLVM evidence contradicts the archive or build config")
+    if mode == "required":
+        required = {name for name in ("host_tools", "cross_toolchain") if selectors[name] == "auto"}
+        if selectors["llvm_bpf"] == "auto":
+            if (config.get("CONFIG_NEED_BPF_TOOLCHAIN") == "y"
+                    and any(config.get(key) == "y" for key in (
+                        "CONFIG_BPF_TOOLCHAIN_BUILD_LLVM", "CONFIG_BPF_TOOLCHAIN_PREBUILT"))):
+                required.add("llvm_bpf")
+        if required - components.keys():
+            raise ValueError("snapshot omits required prebuilt components: " +
+                             ", ".join(sorted(required - components.keys())))
+    if components:
+        return "UNVERIFIED"
+
+
+def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_request=None):
     from audit_firmware import docker_path
     builder, profile_id = scenario["builder"], scenario["profile"]
     values = profile_values(stage / "profiles" / f"{profile_id}.conf")
@@ -893,6 +1112,7 @@ def compose_file(scenario, stage, run_root, docker_cli="docker"):
     ]
     if builder == "sourcebuilder":
         mounts.insert(2, (stage / "patches", "/patches", "ro"))
+        mounts.append((ROOT / "system" / "src_prebuilt.sh", "/src_prebuilt.sh", "ro"))
         if (stage / "feeds.lock.json").is_file():
             mounts.append((stage / "feeds.lock.json", "/tmp/acceptance-feeds.lock.json", "ro"))
     elif (stage / "locked-apk-feed").is_dir():
@@ -905,6 +1125,7 @@ def compose_file(scenario, stage, run_root, docker_cli="docker"):
     env = {"CONF_FILE": f"{profile_id}.conf"}
     if builder == "sourcebuilder":
         env.update({"CCACHE_DIR": "/ccache", "ROUTERFW_SRC_PROFILE": "1"})
+        env.update(build_prebuilt_request(scenario) if prebuilt_request is None else prebuilt_request)
         lock = scenario.get("feed_lock")
         if isinstance(lock, (str, dict)):
             env["ROUTERFW_ACCEPTANCE_FEEDS_LOCK"] = "/tmp/acceptance-feeds.lock.json"
@@ -1372,6 +1593,57 @@ def _matrix_run_candidates(scenario):
     return rows
 
 
+def _same_routerfw_identity(before, after):
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    commit = before.get("commit")
+    digest = before.get("worktree_digest")
+    if (not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40}", commit)
+            or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        return False
+    return all(before.get(key) == after.get(key)
+               for key in ("commit", "worktree_digest", "producer", "evaluator"))
+
+
+def _run_provenance_compromised(report):
+    if not isinstance(report, dict):
+        return True
+    if report.get("reason") == "routerFW build inputs changed during acceptance":
+        return True
+    end = report.get("routerfw_end")
+    if end is not None and not _same_routerfw_identity(report.get("routerfw"), end):
+        return True
+    return report.get("provenance_finalized") is False and report.get("status") != "IN_PROGRESS"
+
+
+def _run_provenance_finalized(report):
+    return (isinstance(report, dict) and report.get("provenance_finalized") is True
+            and report.get("status") not in {"IN_PROGRESS", "BLOCKED", "UNVERIFIED"}
+            and _same_routerfw_identity(report.get("routerfw"), report.get("routerfw_end")))
+
+
+def _current_direct_pass(scenario, qualifying, identity):
+    for item in qualifying:
+        if (item[0] != "PASS" or not _run_provenance_finalized(item[2])
+                or item[6]["actual"].get("profile_revision") != "current"):
+            continue
+        rows = [row for row in item[2].get("scenarios", ())
+                if isinstance(row, dict) and row.get("scenario_id") == scenario["id"]]
+        run_identity = item[2].get("routerfw")
+        if (len(rows) != 1 or rows[0].get("reuse_from") is not None
+                or not isinstance(run_identity, dict)
+                or not _same_routerfw_identity(run_identity, identity)
+                or rows[0].get("producer") != run_identity.get("producer")
+                or rows[0].get("evaluator") != run_identity.get("evaluator")
+                or rows[0].get("producer") != identity.get("producer")
+                or rows[0].get("evaluator") != identity.get("evaluator")):
+            continue
+        if scenario.get("builder") == "sourcebuilder" and item[6]["actual"].get("prebuilt_disabled") is not True:
+            continue
+        return True
+    return False
+
+
 def _matrix_rechecks(scenario, run_path, run_report):
     root = ROOT / "artifacts" / "acceptance"
     matches = []
@@ -1419,6 +1691,8 @@ def frontend_launch_command(frontend, command, project):
 
 
 def _matrix_reference_audits(scenario, run_report):
+    if _run_provenance_compromised(run_report):
+        return {}, ["reference evidence is unavailable because its acceptance run has compromised provenance"]
     required = {item["scenario"] for item in scenario.get("postconditions", [])
                 if item.get("type") == "kernel_abi_differs_from"}
     evidence = run_report.get("reference_evidence", [])
@@ -1485,10 +1759,11 @@ def _matrix_postcondition_errors(scenario, evidence, audit, tree, snapshot, run_
     return errors
 
 
-def _matrix_effective_profile(scenario, entry, run_root):
+def _matrix_effective_profile(scenario, entry, run_root, historical_hash=None):
     errors = []
-    expected = effective_profile_sha256(scenario)
-    evidence = "reconstructed from pinned profile and scenario transforms"
+    expected = historical_hash or effective_profile_sha256(scenario)
+    evidence = ("historical effective profile SHA256 pinned in scenario manifest" if historical_hash
+                else "reconstructed from pinned profile and scenario transforms")
     relative_path = entry.get("effective_profile")
     declared_hash = entry.get("effective_profile_sha256")
     if relative_path is not None or declared_hash is not None:
@@ -1528,6 +1803,8 @@ def _matrix_reuse_evidence(scenario, owner, collection, entry):
         raise ValueError("original SH run report is a symlink")
     if path.is_file():
         original = json.loads(path.read_text(encoding="utf-8"))
+        if _run_provenance_compromised(original):
+            raise ValueError("original SH run has compromised routerFW provenance")
         rows = original.get("scenarios") if isinstance(original, dict) else None
         if (not isinstance(rows, list) or original.get("schema") != 1 or
                 original.get("type") != "acceptance-run" or original.get("frontend") != "sh" or
@@ -1579,10 +1856,36 @@ def _matrix_reuse_evidence(scenario, owner, collection, entry):
     return audit_dir
 
 
+def _prebuilt_configuration_evidence(request, profile_path, snapshot, build_config):
+    try:
+        profile = profile_values(profile_path)
+        saved = request if isinstance(request, dict) else {}
+        mode = saved.get(PREBUILT_MODE_ENV, profile.get("SRC_PREBUILT", "off"))
+        config = profile_values(build_config)
+        build_config_bound = snapshot.get("build_config_sha256") == sha256(build_config)
+        return {
+            "prebuilt_disabled": (mode == "off" and snapshot.get("acceleration") is None
+                                  and build_config_bound),
+            "build_config_bound": build_config_bound,
+            "compiler_configuration": {
+                "external_gcc": config.get("CONFIG_EXTERNAL_TOOLCHAIN") == "y",
+                "prebuilt_llvm": (config.get("CONFIG_USE_LLVM_PREBUILT") == "y" or
+                                  config.get("CONFIG_BPF_TOOLCHAIN_PREBUILT") == "y"),
+                "host_llvm": config.get("CONFIG_BPF_TOOLCHAIN_HOST") == "y",
+                "source_llvm_selected": config.get("CONFIG_BPF_TOOLCHAIN_BUILD_LLVM") == "y",
+            },
+        }
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"prebuilt_disabled": False, "build_config_bound": False,
+                "compiler_configuration": None}
+
+
 def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None, *, verified=None):
     failures = []
     run_root = run_path.parent
     scenario_id = scenario["id"]
+    if _run_provenance_compromised(run_report):
+        failures.append("acceptance run has compromised routerFW provenance")
     if run_report.get("run_id") != run_root.name or entry.get("build_exit_code") != 0:
         failures.append("run identity or successful build exit code is missing")
     preflight = entry.get("preflight")
@@ -1630,8 +1933,13 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None, *,
                           item.get("status") == "pass"), {})
     profile_detail = profile_check.get("detail", {})
     profile_pin = scenario.get("profile_sha256") or (scenario.get("profile_fixture") or {}).get("sha256")
-    if (not isinstance(profile_detail, dict) or profile_detail.get("sha256") != profile_pin or
-            profile_detail.get("pinned_sha256") != profile_pin):
+    observed_pin = profile_detail.get("sha256") if isinstance(profile_detail, dict) else None
+    historical_hash = None
+    if (isinstance(observed_pin, str) and observed_pin == profile_detail.get("pinned_sha256")
+            and observed_pin != profile_pin):
+        historical_hash = scenario.get("historical_profile_evidence", {}).get(observed_pin)
+    if (not isinstance(observed_pin, str) or profile_detail.get("pinned_sha256") != observed_pin or
+            (observed_pin != profile_pin and historical_hash is None)):
         failures.append("preflight profile hash does not match scenario pin")
     output_owner = run_root
     reuse_from = entry.get("reuse_from")
@@ -1681,8 +1989,14 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None, *,
                 not prior_build_source_is_bound(scenario, log_text, snapshot)):
             failures.append("saved log/snapshot does not bind the pinned Image Builder archive")
         effective_profile_hash, profile_evidence, profile_errors = _matrix_effective_profile(
-            scenario, entry, run_root)
+            scenario, entry, run_root, historical_hash)
         failures.extend(profile_errors)
+        if scenario["builder"] == "sourcebuilder" and "prebuilt_request" in entry and not profile_errors:
+            if entry.get("effective_profile") is None:
+                raise ValueError("prebuilt request requires saved effective profile evidence")
+            if verify_prebuilt_request(entry["prebuilt_request"], ROOT / profile_evidence,
+                                       snapshot, collection / "build.config") == "UNVERIFIED":
+                raise ValueError("saved run lacks verified consumption of prepared components")
         if snapshot.get("profile_sha256") != effective_profile_hash:
             failures.append("build snapshot SHA256 does not match the effective staged profile")
         actual_source = preflight_source
@@ -1823,9 +2137,26 @@ def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None, *,
                     recheck.get("build_exit_code") != 0):
         failures.append("recheck does not preserve a failed primary run and successful build exit")
     if verified is not None and not failures:
+        actual_producer = entry.get("producer")
+        if reuse_from is not None:
+            try:
+                original = json.loads((output_owner / "run.json").read_text(encoding="utf-8"))
+                original_rows = [row for row in original["scenarios"] if row.get("scenario_id") == scenario_id]
+                actual_producer = original_rows[0].get("producer") if len(original_rows) == 1 else None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                actual_producer = None
+        prebuilt_evidence = _prebuilt_configuration_evidence(
+            entry.get("prebuilt_request"), ROOT / profile_evidence, snapshot, collection / "build.config")
         verified.update(collection=collection, historical_recheck=historical_recheck, actual={
             "profile_id": snapshot["profile_id"], "target_profile": snapshot["target_profile"],
             "builder": snapshot["mode"], "source": actual_source,
+            "profile_revision": "historical" if historical_hash else "current",
+            "base_profile_sha256": observed_pin,
+            "prebuilt_disabled": prebuilt_evidence["prebuilt_disabled"],
+            "build_config_bound": prebuilt_evidence["build_config_bound"],
+            "compiler_configuration": prebuilt_evidence["compiler_configuration"],
+            "producer": actual_producer,
+            "evaluator": entry.get("evaluator"),
             "image_sha256": [item["sha256"] for item in images],
         })
     return failures, images
@@ -1888,18 +2219,25 @@ def _r10_upstream_recheck(images, collection=None):
 def finalize_matrix(frontend="compose"):
     scenarios = load_scenarios()["scenarios"]
     rows = []
+    current_source_missing = []
+    current_imagebuilder_missing = []
+    identity = routerfw_build_provenance()
     for scenario in scenarios:
         scenario_id = scenario["id"]
         qualifying, rejected = [], []
         for run_path, run, entry in _matrix_run_candidates(scenario):
             if run.get("frontend", "compose") != frontend:
                 continue
+            if _run_provenance_compromised(run):
+                rejected.append((run.get("generated_at", ""),
+                                 "run excluded because routerFW provenance changed or was not finalized"))
+                continue
             if frontend in {"sh", "bat"}:
                 if (entry.get("frontend") != frontend or
                         entry.get("build_command") != frontend_command(frontend, scenario)):
                     rejected.append((run.get("generated_at", ""), "missing builder CLI execution evidence"))
                     continue
-            if frontend == "compose" and scenario_id in {"R01", "R05"}:
+            if frontend == "compose" and scenario_id in {"R01", "R05"} and entry.get("status") != "PASS":
                 rechecks = _matrix_rechecks(scenario, run_path, run)
                 for recheck_path, recheck in rechecks:
                     verified = {}
@@ -1930,9 +2268,15 @@ def finalize_matrix(frontend="compose"):
                     rejected.append((run.get("generated_at", ""), "; ".join(errors)))
         latest = max(qualifying, key=lambda item: (
             item[2].get("generated_at", ""), item[1].as_posix()), default=None)
+        if not _current_direct_pass(scenario, qualifying, identity):
+            if scenario["builder"] == "sourcebuilder":
+                current_source_missing.append(scenario_id)
+            else:
+                current_imagebuilder_missing.append(scenario_id)
         if qualifying:
             selected = sorted(qualifying, key=lambda item: (
-                item[0] != "UNVERIFIED", item[2].get("generated_at", ""), item[1].as_posix()))[-1]
+                item[0] != "UNVERIFIED", item[6]["actual"].get("profile_revision") != "historical",
+                item[2].get("generated_at", ""), item[1].as_posix()))[-1]
             status, reason = selected[0], None
         else:
             selected, status = None, "UNVERIFIED"
@@ -1960,13 +2304,61 @@ def finalize_matrix(frontend="compose"):
                      "evidence_source": relative(selected[3] or selected[1]) if selected else None,
                      "actual": actual, "images": selected[5] if selected else [], "reason": reason})
     statuses = Counter(item["status"] for item in rows)
+    source_ids = [item["id"] for item in scenarios if item["builder"] == "sourcebuilder"]
+    imagebuilder_ids = [item["id"] for item in scenarios if item["builder"] == "imagebuilder"]
+
+    def gate_status(expected, missing):
+        if not expected:
+            return "NOT_APPLICABLE"
+        return "PASS" if not missing else "UNVERIFIED" if len(missing) == len(expected) else "PARTIAL"
+
+    legacy_recheck = any(item["scenario_id"] == "R10" and item["status"] == "VERIFIED_RECHECK"
+                         and (item["actual"] or {}).get("profile_revision") == "historical" for item in rows)
+    waived_imagebuilder_missing = [scenario_id for scenario_id in current_imagebuilder_missing
+                                   if not (scenario_id == "R10" and legacy_recheck)]
+    current_imagebuilder_status = (
+        "PASS_WITH_LEGACY_WAIVER" if not waived_imagebuilder_missing and legacy_recheck else
+        gate_status(imagebuilder_ids, waived_imagebuilder_missing))
+    current_representative_missing = list(current_source_missing)
+    current_representative_missing.extend(waived_imagebuilder_missing)
+    current_representative_status = (
+        "PARTIAL/WAIVER_REQUIRED" if current_representative_missing else
+        "PASS_WITH_LEGACY_WAIVER" if legacy_recheck else "PASS")
     modern = [item for item in rows if item["scenario_id"] != "R10"]
     modern_ok = all(item["status"] in {"PASS", "VERIFIED_RECHECK"} for item in modern)
+    historical_ids = [item["scenario_id"] for item in rows
+                      if (item["actual"] or {}).get("profile_revision") == "historical"]
+    current_missing = [item["scenario_id"] for item in rows
+                       if item["status"] not in {"PASS", "VERIFIED_RECHECK"}
+                       or item["scenario_id"] in historical_ids]
+    historical_verdict = ("PARTIAL/WAIVER_REQUIRED" if not modern_ok or statuses["UNVERIFIED"]
+                          else "PASS_WITH_VERIFIED_RECHECKS")
     return {"schema": 1, "type": "acceptance-matrix-finalization", "frontend": frontend,
             "generated_at": datetime.now(timezone.utc).isoformat(),
-            "acceptance_verdict": "PARTIAL/WAIVER_REQUIRED" if not modern_ok or statuses["UNVERIFIED"] else
-                                  "PASS_WITH_VERIFIED_RECHECKS",
-            "counts": dict(statuses), "modern_supported_matrix": {
+            "acceptance_verdict": historical_verdict,
+            "historical_acceptance": {"status": historical_verdict},
+            "current_source_acceptance": {
+                "status": gate_status(source_ids, current_source_missing),
+                "scenarios_without_current_pass": current_source_missing,
+            },
+            "current_imagebuilder_acceptance": {
+                "status": current_imagebuilder_status,
+                "scenarios_without_current_pass": waived_imagebuilder_missing,
+                "legacy_waivers": ["R10"] if legacy_recheck else [],
+            },
+            "current_representative_acceptance": {
+                "status": current_representative_status,
+                "scenarios_without_current_pass": current_representative_missing,
+                "legacy_waivers": ["R10"] if legacy_recheck else [],
+            },
+            "counts": dict(statuses), "historical_profile_scenarios": historical_ids,
+            "current_profile_matrix": {"status": "PARTIAL" if current_missing else "PASS",
+                                       "scenarios_without_current_pass": current_missing},
+            "prebuilt_release_gate": {
+                "status": "UNVERIFIED",
+                "reason": "representative firmware acceptance does not verify component consumption",
+            },
+            "modern_supported_matrix": {
                 "status": "PASS" if modern_ok else "PARTIAL",
                 "direct_pass": sum(item["status"] == "PASS" for item in modern),
                 "verified_recheck": sum(item["status"] == "VERIFIED_RECHECK" for item in modern)},
@@ -2172,7 +2564,9 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
         shutil.copyfile(staged_profile, effective_profile)
         effective_profile_hash = sha256(effective_profile)
         docker_cli = compose[0]
-        compose_path, service = compose_file(scenario, staged, scratch, docker_cli)
+        prebuilt_request = build_prebuilt_request(scenario)
+        compose_path, service = compose_file(scenario, staged, scratch, docker_cli,
+                                             prebuilt_request=prebuilt_request)
         if frontend in {"sh", "bat"}:
             launcher = f"_Builder.{frontend}"
             shutil.copyfile(ROOT / launcher, staged / launcher)
@@ -2282,6 +2676,7 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
               "build_log_sha256": sha256(log_path) if log_path.is_file() else None,
               "effective_profile": relative(effective_profile),
               "effective_profile_sha256": effective_profile_hash,
+              "prebuilt_request": prebuilt_request,
               "package_inputs": package_inputs, "images": [], "status": "FAIL"}
     collection = reuse_collection
     try:
@@ -2326,6 +2721,12 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
         references = references or {}
         snapshot_path = collection / "routerfw-build-snapshot.json"
         snapshot_data = json.loads(snapshot_path.read_text(encoding="utf-8"))
+        prebuilt_status = None
+        if scenario["builder"] == "sourcebuilder":
+            prebuilt_status = verify_prebuilt_request(
+                prebuilt_request, effective_profile, snapshot_data, collection / "build.config")
+            if prebuilt_status:
+                result["prebuilt_consumption"] = prebuilt_status
         for image in expected_files:
             audit_started = perf_counter()
             code = audit_firmware.run(collection, image, scenario["profile"], report_dir=audit_dir,
@@ -2356,10 +2757,15 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
                                      "duration_ms": round((perf_counter() - audit_started) * 1000)})
         statuses = [item["status"] for item in result["images"]]
         result["status"] = scenario_status(statuses, failures)
+        if result["status"] == "PASS" and prebuilt_status == "UNVERIFIED":
+            result["status"] = "UNVERIFIED"
         if result["status"] != "PASS":
-            result["reason"] = ("build validation failed: " + ", ".join(failures)
-                                 if failures else
-                                 "one or more firmware image audits or scenario postconditions did not PASS")
+            if failures:
+                result["reason"] = "build validation failed: " + ", ".join(failures)
+            elif prebuilt_status == "UNVERIFIED" and all(status == "PASS" for status in statuses):
+                result["reason"] = "prepared components lack verified consumption evidence"
+            else:
+                result["reason"] = "one or more firmware image audits or scenario postconditions did not PASS"
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         result["status"] = "FAIL"
         result["phase"] = "post-build"
@@ -2433,6 +2839,8 @@ def load_sh_resume_state(run_id):
             report.get("frontend") != "sh" or report.get("run_id") != run_id or
             report.get("status") not in ("IN_PROGRESS", "PASS", "FAIL", "BLOCKED", "UNVERIFIED")):
         raise ValueError("saved SH run report is not bound to the requested run")
+    if _run_provenance_compromised(report):
+        raise ValueError("saved SH run has compromised routerFW provenance")
     rows = report.get("scenarios")
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("saved SH run scenarios must be a JSON array of objects")
@@ -2476,6 +2884,17 @@ def sh_resume_origin(scenario, run_root, entry):
     if origin is not None and (not isinstance(origin, str) or origin == run_root.name):
         raise ValueError("invalid original SH run in saved checkpoint")
     owner = acceptance_run_dir(origin) if origin is not None else run_root
+    owner_report_path = owner / "run.json"
+    if owner_report_path.is_symlink() or not owner_report_path.is_file():
+        raise ValueError("saved SH artifact owner report is missing or redirected")
+    try:
+        owner_report = json.loads(owner_report_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError("saved SH artifact owner report is invalid") from error
+    if (not isinstance(owner_report, dict) or owner_report.get("type") != "acceptance-run"
+            or owner_report.get("schema") != 1 or owner_report.get("run_id") != owner.name
+            or owner_report.get("frontend") != "sh" or _run_provenance_compromised(owner_report)):
+        raise ValueError("saved SH artifact owner has invalid or compromised provenance")
     output_root = owner / "outputs" / scenario_id
     if output_root.resolve() != owner.resolve() / "outputs" / scenario_id:
         raise ValueError("saved SH outputs must remain inside their original scenario directory")
@@ -2510,6 +2929,8 @@ def load_reference_report(path, scenario_id):
             or not source_run.is_file() or source_run.is_symlink()):
         raise ValueError("reference recheck does not point to its saved acceptance run")
     source_report = json.loads(source_run.read_text(encoding="utf-8"))
+    if _run_provenance_compromised(source_report):
+        raise ValueError("reference recheck source run has compromised routerFW provenance")
     source_rows = [item for item in source_report.get("scenarios", [])
                    if isinstance(item, dict) and item.get("scenario_id") == scenario_id
                    and item.get("status") == "PASS"] if isinstance(source_report, dict) else []
@@ -2560,6 +2981,39 @@ def load_reference_report(path, scenario_id):
             "frontend": source_report.get("frontend")}
 
 
+def routerfw_build_provenance(root=None):
+    root = Path(__file__).resolve().parents[1] if root is None else root
+    build_inputs = (
+        "_Builder.bat", "_Builder.sh", ".gitattributes", "system/version.env",
+        "system/docker-compose.yaml", "system/docker-compose-src.yaml",
+        "system/podman-compose.yaml", "system/podman-compose-src.yaml",
+        "system/dockerfile", "system/dockerfile.legacy", "system/src.dockerfile",
+        "system/src.dockerfile.legacy", "system/openssl.cnf",
+        "system/ib_builder.sh", "system/src_builder.sh", "system/src_prebuilt.sh",
+        "system/overlay_permissions.sh",
+    )
+    audit_inputs = (
+        "scripts/acceptance.py",
+        "scripts/audit_firmware.py", "scripts/validate_build.py",
+        "tests/acceptance/representative.json",
+    ) + tuple(sorted(path.relative_to(root).as_posix()
+                     for path in (root / "scripts/firmware_audit").rglob("*")
+                     if path.is_file() and (path.suffix == ".py" or path.name == "Dockerfile")))
+    hashes = {name: sha256(root / name) for name in (*build_inputs, *audit_inputs)}
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    status = subprocess.check_output(
+        ["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "-z"], cwd=root)
+    digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+    def scoped_digest(names):
+        return hashlib.sha256(json.dumps({name: hashes[name] for name in names}, sort_keys=True).encode()).hexdigest()
+
+    return {"commit": commit, "dirty": bool(status), "worktree_digest": digest,
+            "producer": {"routerfw_commit": commit, "build_inputs_sha256": scoped_digest(build_inputs)},
+            "evaluator": {"routerfw_commit": commit, "audit_inputs_sha256": scoped_digest(audit_inputs)},
+            "digest_scope": "declared build and evaluation inputs", "files": hashes}
+
+
 def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="compose", resume_from=None):
     started = perf_counter()
     scenarios = load_scenarios()["scenarios"]
@@ -2579,6 +3033,7 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
             if origin is not None:
                 reusable_scenarios[scenario_key] = origin
     root = acceptance_run_dir(run_id, create=True)
+    routerfw = routerfw_build_provenance()
     preflights = {}
     for scenario in selected:
         scenario_key = scenario["id"]
@@ -2604,7 +3059,9 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
             return
         checkpoint = {
             "schema": 1, "type": "acceptance-run", "run_id": run_id, "frontend": frontend,
+            "routerfw": routerfw,
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            "routerfw_end": None, "provenance_finalized": False,
             "scenarios": copy.deepcopy(results), "reference_evidence": copy.deepcopy(reference_evidence),
             "duration_ms": round((perf_counter() - started) * 1000), "status": "IN_PROGRESS",
         }
@@ -2654,6 +3111,14 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
                                            reuse_from=reusable_scenarios.get(scenario["id"]))
             else:
                 result = run_build_scenario(scenario, root, references)
+            origin = reusable_scenarios.get(scenario["id"])
+            if origin:
+                # Legacy saved runs may have no producer identity.
+                prior = prior_entries[scenario["id"]]
+                result["producer"] = prior.get("producer")
+            else:
+                result["producer"] = routerfw.get("producer")
+            result["evaluator"] = routerfw.get("evaluator")
             result["preflight"] = check
             results.append(result)
             save_sh_checkpoint()
@@ -2682,13 +3147,20 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
                             "preflight": check, "reason": reason})
             save_sh_checkpoint()
     statuses = [item["status"] for item in results]
+    final_identity = routerfw_build_provenance()
+    provenance_finalized = _same_routerfw_identity(routerfw, final_identity)
     report = {"schema": 1, "type": "acceptance-run", "run_id": run_id, "frontend": frontend,
+              "routerfw": routerfw,
+              "routerfw_end": final_identity, "provenance_finalized": provenance_finalized,
               "generated_at": datetime.now(timezone.utc).isoformat(), "scenarios": results,
               "reference_evidence": reference_evidence,
               "duration_ms": round((perf_counter() - started) * 1000),
               "status": "FAIL" if "FAIL" in statuses else
                        "BLOCKED" if "BLOCKED" in statuses else
                        "UNVERIFIED" if "UNVERIFIED" in statuses else "PASS"}
+    if not provenance_finalized:
+        report["status"] = "FAIL"
+        report["reason"] = "routerFW build inputs changed during acceptance"
     write_json(root / "run.json", report)
     write_summary(root / "summary.md", report)
     save_sh_progress(state="COMPLETE")
@@ -2831,7 +3303,12 @@ def main(argv=None):
                               else f"final-matrix-{args.frontend}.json")
             path = write_json(args.output or ROOT / "artifacts" / "acceptance" / default_report, result)
             summary = ["# Representative acceptance matrix", "",
-                       f"Verdict: **{result['acceptance_verdict']}**", "",
+                       f"Historical acceptance: **{result['historical_acceptance']['status']}**",
+                       f"Current source acceptance: **{result['current_source_acceptance']['status']}**",
+                       f"Current Image Builder acceptance: **{result['current_imagebuilder_acceptance']['status']}**",
+                       f"Current representative acceptance: **{result['current_representative_acceptance']['status']}**",
+                       f"Prebuilt release gate: **{result['prebuilt_release_gate']['status']}**",
+                       f"Current profile revisions: **{result['current_profile_matrix']['status']}**",
                        f"Modern matrix: **{result['modern_supported_matrix']['status']}** "
                        f"({result['modern_supported_matrix']['direct_pass']} PASS, "
                        f"{result['modern_supported_matrix']['verified_recheck']} VERIFIED_RECHECK)",
@@ -2839,6 +3316,8 @@ def main(argv=None):
             for item in result["scenarios"]:
                 summary.append(f"- {item['scenario_id']}: {item['status']} — "
                                f"{item['source_run'] or item['reason']}")
+                if (item["actual"] or {}).get("profile_revision") == "historical":
+                    summary.append("  - Verified against a pinned historical profile revision.")
                 latest = item["latest_eligible_run"]
                 if latest and latest["path"] != item["source_run"]:
                     summary.append(f"  - Newer eligible run: {latest['status']} — {latest['path']}")
@@ -2847,6 +3326,9 @@ def main(argv=None):
             summary_path = path.with_suffix(".md")
             summary_path.write_text("\n".join(summary) + "\n", encoding="utf-8")
             print(json.dumps({"acceptance_verdict": result["acceptance_verdict"],
+                              **{key: result[key] for key in ("historical_acceptance",
+                                 "current_source_acceptance", "current_imagebuilder_acceptance",
+                                 "current_representative_acceptance", "prebuilt_release_gate")},
                               "output": relative(path), "summary": relative(summary_path),
                               "counts": result["counts"]}, indent=2, sort_keys=True))
             return 0

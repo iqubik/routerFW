@@ -235,7 +235,7 @@ flowchart TD
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nvolumes: workdir, dl-cache, ccache\npatches, overlay_files"]
     SB --> SB_STEPS["chown; upstream and exact Git commit verification\nfeeds: config SHA256 + 24h TTL\npatches → files/ overlay → hooks.sh/rollback
-SHA256 file + new-directory ownership\nprune only empty managed dirs; .config\nmake download, then build:\n-j1 V=s (if SRC_CORES=debug)\n-jN (parallel, w/ debug retry on fail)"]
+SHA256 file + new-directory ownership\nprune only empty managed dirs; .config\nwizard and repository profiles use SRC_PREBUILT=off; pinned tools are verified and prepared before download\nauto safely falls back only in a clean workdir; required fails on any error\nmake download; install selected components; build:\n-j1 V=s (if SRC_CORES=debug)\n-jN (parallel, w/ debug retry on fail)"]
     SB_STEPS --> SB_OUT["Copy to\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"Build\nsuccess?"}
@@ -329,4 +329,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=83cb722ca4577d41355d82a9e34af4fc
+# checksum:MD5=6ba169c34fad8988a0985fd32eb8642a

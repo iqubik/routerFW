@@ -19,7 +19,7 @@ export HOME=/home/build
 
 snapshot_runtime() {
 python3 -B - "$@" <<'PY_ROUTERFW_SNAPSHOT'
-import hashlib, json, os, re, subprocess, sys
+import hashlib, json, os, re, shutil, subprocess, sys
 from pathlib import Path
 
 def sha256(path):
@@ -83,7 +83,9 @@ elif action == "finalize":
                                "sha256": sha256(hook_file) if hook_file.is_file() else None,
                                "executed": hooks_executed == "1"}})
     if mode == "sourcebuilder":
-        source_commit, feed_lock = (provenance + [None, None])[:2]
+        build_config = output / "build.config"
+        snapshot["build_config_sha256"] = sha256(build_config) if build_config.is_file() else None
+        source_commit, feed_lock, prebuilt_mode, prebuilt_result = (provenance + [None] * 4)[:4]
         feeds = []
         feed_root = Path("feeds")
         if feed_root.is_dir():
@@ -102,6 +104,16 @@ elif action == "finalize":
         snapshot["feeds"] = {"locked": bool(feed_lock and Path(feed_lock).is_file()),
                              "lock_sha256": sha256(feed_lock) if feed_lock and Path(feed_lock).is_file() else None,
                              "revisions": feeds}
+        if prebuilt_mode and prebuilt_mode != "off":
+            acceleration = {"requested": prebuilt_mode, "result": prebuilt_result}
+            if prebuilt_result == "prepared":
+                acceleration.update(json.loads(Path(".routerfw-prebuilt-build/evidence.json").read_text()))
+                acceleration["consumption"] = "UNVERIFIED"
+                acceleration["run_id"] = os.environ.get("ROUTERFW_BUILD_RUN_ID") or None
+                release = Path(".routerfw-prebuilt-build/release-evidence")
+                if release.is_dir():
+                    shutil.copytree(release, output / "routerfw-prebuilt-release")
+            snapshot["acceleration"] = acceleration
     (output / "routerfw-build-snapshot.json").write_text(
         json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     checksums, upstream = output / "sha256sums", output / ".routerfw-upstream.sha256sums"
@@ -136,6 +148,19 @@ NC='\033[0m'
 [ -f "/profiles/$CONF_FILE" ] || { echo "FATAL: Profile /profiles/$CONF_FILE not found!"; exit 1; }
 cat "/profiles/$CONF_FILE" | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/clean_config.env
 source /tmp/clean_config.env
+
+PREBUILT_MODE=${ROUTERFW_SRC_PREBUILT:-${SRC_PREBUILT:-off}}
+PREBUILT_RESULT=source
+case "$PREBUILT_MODE" in
+    off|auto|required) ;;
+    *) echo '[PREBUILT ERROR] SRC_PREBUILT must be off, auto, or required.' >&2; exit 1 ;;
+esac
+exec 9<.
+flock -n 9 || { echo '[SOURCE ERROR] This workdir is already in use.' >&2; exit 1; }
+if [[ -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
+    echo '[PREBUILT ERROR] Use a fresh workdir. Prepared state cannot be independently reverified; verified downloads remain cached.' >&2
+    exit 1
+fi
 
 #  BUILD CACHING CONFIGURATION
 echo "[CACHE] Applying build cache optimizations (Rust wrapper, 20G size limit)..."
@@ -1194,6 +1219,21 @@ run_source_compile() {
 # END SOURCE STORAGE HEALTH HELPERS
 
 storage_check 'before make download' || exit 1
+if [[ "$PREBUILT_MODE" != off ]]; then
+    # shellcheck source=system/src_prebuilt.sh
+    source /src_prebuilt.sh
+    if source_measure 'prebuilt preparation' source_prebuilt_select_and_prepare; then
+        PREBUILT_RESULT=prepared
+    else
+        prebuilt_status=$?
+        if [[ "$prebuilt_status" == 2 || "$PREBUILT_MODE" == required || -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
+            echo '[PREBUILT ERROR] Preparation failed. See the component diagnostics above. A workdir with prior prebuilt state requires the same resolved inputs.' >&2
+            exit 1
+        fi
+        PREBUILT_RESULT=fallback
+        echo '[PREBUILT] Preparation failed; proceeding with internal tools.'
+    fi
+fi
 CACHE_BEFORE_DOWNLOAD=$(source_cache_snapshot || true)
 source_measure 'make download' run_source_download || exit 1
 CACHE_AFTER_DOWNLOAD=$(source_cache_snapshot || true)
@@ -1219,6 +1259,14 @@ fi
 
 storage_check 'before compile' || exit 1
 CACHE_BEFORE_COMPILE="$CACHE_AFTER_DOWNLOAD"
+if [[ "$PREBUILT_RESULT" == prepared ]]; then
+    if [[ -n "${SRC_PREBUILT_HOST_IMAGE:-}" ]]; then
+        source_measure 'prebuilt tools install' source_make_checked compile tools/install "${MAKE_ARGS[@]}" || exit 1
+    fi
+    if [[ -n "${SRC_PREBUILT_TOOLCHAIN_FILE:-}" ]]; then
+        source_measure 'external toolchain install' source_make_checked compile toolchain/install "${MAKE_ARGS[@]}" || exit 1
+    fi
+fi
 if source_measure 'make world compile' run_source_compile "${MAKE_ARGS[@]}"; then
     COMPILE_STATUS=0
 else
@@ -1239,6 +1287,15 @@ if ! ccache -s; then
     echo '[CACHE WARN] Unable to read CCache statistics; verify the container tool installation.' >&2
 fi
 (( COMPILE_STATUS == 0 )) || exit "$COMPILE_STATUS"
+if [[ "$PREBUILT_RESULT" == prepared ]]; then
+    source_prebuilt_config_check .routerfw-prebuilt-build/config .config || exit 1
+    if [[ -n "${SRC_PREBUILT_TOOLCHAIN_FILE:-}" ]]; then
+        grep -Fxq CONFIG_EXTERNAL_TOOLCHAIN=y .config || exit 1
+    fi
+    if [[ -n "${SRC_PREBUILT_LLVM_FILE:-}" ]]; then
+        grep -Fxq CONFIG_USE_LLVM_PREBUILT=y .config || exit 1
+    fi
+fi
 
 # 6. СОХРАНЕНИЕ
 # BEGIN SOURCE ARTIFACT EXPORT HELPERS (offline regression tests extract this block)
@@ -1422,7 +1479,7 @@ done
 source_measure 'artifact export' source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" || exit 1
 source_measure 'snapshot and checksums' snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" sourcebuilder \
     "$TARGET_DIR/config.buildinfo" files /overlay_files/hooks.sh "$HOOKS_EXECUTED" \
-    "$SOURCE_COMMIT" "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" || exit 1
+    "$SOURCE_COMMIT" "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" "$PREBUILT_MODE" "$PREBUILT_RESULT" || exit 1
 
 # Метаданные ядра из profiles.json (версия и vermagic)
 META_FILE="$TARGET_DIR/profiles.json"
@@ -1464,4 +1521,4 @@ source_print_slowest_phases
 SOURCE_PROFILE_SUMMARY_DONE=1
 echo -e "\n=== Build $PROFILE_NAME completed in ${ELAPSED}s. ===\n"
 EOF
-# checksum:MD5=e76c92526499d43b1f143b4a2af54cdc
+# checksum:MD5=5636391b58652d5c6d2077e354c2224b
