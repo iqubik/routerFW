@@ -35,7 +35,7 @@
 
 1.  **启动：**选择 **[K] Menuconfig**。
 2.  **修改：**在 OpenWrt 标准界面更改所需设置。
-3.  **退出：**关闭后，构建器会询问是否用 Menuconfig 的结果更新配置，即 **“Update profile with Menuconfig data? [Y/N]”**。
+3.  退出 Menuconfig 后，选择是否将设置写入配置的 `SRC_EXTRA_CONFIG`。输入 **Y** 应用；输入 **N** 或直接按 **Enter** 保留原配置。无论选择哪项，都会保留配置备份。
 4.  **确认：**选择 **Y** 后，构建器会将设置转换为精简的差异，并写入 `profiles/%ID%.conf` 的 `SRC_EXTRA_CONFIG` 变量。
 
 > **结果：**以 `.conf` 文件为唯一配置依据，并将原始配置另存为 `applied_config_*.bak`，以便恢复。
@@ -156,7 +156,7 @@ SRC_PREBUILT_LLVM="auto"        # auto or off
 3.  **[3] 清理源码下载缓存（dl）：**删除已下载的 `.tar.gz` 包归档，释放磁盘空间。
 4.  **[4] 清空 CCACHE：**重置编译器缓存。怀疑出现编译缓存错误时可用。
 5.  **[5] 清理 tmp（包索引）：**删除源码树中的 `tmp/`。适用于依赖更新失败或更改 feeds 后。
-6.  **[6] 完全重置：**最彻底的选项。删除源码、`dl` 缓存和 `ccache`。
+6.  **[6] 完全重置：**最彻底的选项。删除源码、`dl` 缓存和 `ccache`。 SH 完全重置还会删除 `firmware_output/sourcebuilder` 中所选目标的构建产物；BAT 会保留这些产物。确认清理前请核对屏幕上的操作与目标。
 *   **[9] 全局清理：**菜单项不会执行任何清理。菜单和 CLI 都禁用了 Docker/Podman 全局清理，以免影响其他项目的资源。
 
 ---
@@ -166,7 +166,7 @@ SRC_PREBUILT_LLVM="auto"        # auto or off
 
 **Source Builder** 成功运行后，宿主构建器会对比运行前后的输出目录名称。只有**恰好新增一个目录**、其中的 `build.config` 包含 `CONFIG_IB=y`，并且存在 `*imagebuilder*.tar.zst` 归档，才会提议更新 `IMAGEBUILDER_URL`。否则不会提示或修改配置；缺少可选归档是正常的。选择 **Y** 后，后续可以用 **Image Builder** 构建，无须重编内核。目录是新发布的，并不表示增量 `make` 刚刚生成了目录中的每个文件。
 
-**步骤：**从源码构建固件 → 结束时出现“Update profile? [y/N]”提示 → 输入 **Y** → 按 **M** 切换到 Image Builder → 选择配置并构建。此后可用快速 IB 改动软件包和设置，直到需要再次更改内核或 defconfig。
+**步骤：**从源码构建固件 → 结束时出现“此配置要使用本地 ImageBuilder 吗？[y/N]”提示 → 输入 **Y** → 按 **M** 切换到 Image Builder → 选择配置并构建。此后可用快速 IB 改动软件包和设置，直到需要再次更改内核或 defconfig。
 
 **实测示例：**对于 `cmcc_rax3000m_25126_ow_full` 配置，Image Builder 使用 Source Builder 生成的归档，耗时 **26 秒**。输出目录为 `firmware_output/imagebuilder/cmcc_rax3000m_25126_ow_full/121126-034419`。这是一次实测结果；构建时间取决于软件包组合和宿主机性能。
 
@@ -209,4 +209,4 @@ make package/luci-app-samba4/compile V=s
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=de57635160b3492f44584dad6354dcc1
+# checksum:MD5=c25257fdc7134b10ef4108bd5f34864c

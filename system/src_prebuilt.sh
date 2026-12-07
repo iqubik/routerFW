@@ -15,7 +15,9 @@ source_prebuilt_https() {
 source_prebuilt_release_manifest() {
     local origin="$1" work="$2" signer
     local key_url='https://raw.githubusercontent.com/openwrt/keyring/fbae29d730f81c892f52e0ff00fe867444aeeae6/gpg/0x1D53D1877742E911.asc'
-    mkdir -m 700 -- "$work" || return 1
+    # Git Bash/MSYS: mkdir -m creates the directory, then fails to chmod it.
+    (umask 077 && mkdir -- "$work") || return 1
+    chmod 700 -- "$work" || return 1
     source_prebuilt_https "$key_url" "$work/release.asc" &&
         source_prebuilt_https "$origin/sha256sums" "$work/sha256sums" &&
         source_prebuilt_https "$origin/sha256sums.asc" "$work/sha256sums.asc" || return 1
@@ -59,7 +61,9 @@ source_prebuilt_platform() {
 source_prebuilt_verify_immortal_manifest() {
     local origin="$1" work="$2" signer signer_id key_url
     local keyring_commit='14e1f88b521f6466dfcc06b055646cfa25e8e02f'
-    mkdir -m 700 -- "$work" || return 1
+    # Git Bash/MSYS: mkdir -m creates the directory, then fails to chmod it.
+    (umask 077 && mkdir -- "$work") || return 1
+    chmod 700 -- "$work" || return 1
     source_prebuilt_https "$origin/sha256sums" "$work/sha256sums" &&
         source_prebuilt_https "$origin/sha256sums.sig" "$work/sha256sums.sig" || return 1
     IFS= read -r signer < "$work/sha256sums.sig"
@@ -1069,4 +1073,4 @@ PY
     complete=1
     echo '[PREBUILT] Pinned components prepared and configured.'
 )
-# checksum:MD5=ab64ae8d34ce42191b11206d81c5a53b
+# checksum:MD5=eb34502e329c1e27e9b83bd66acc4224

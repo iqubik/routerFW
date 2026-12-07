@@ -971,7 +971,8 @@ build_routine() {
                 ib_archive="${ib_archive#./}"
                 echo ""
                 echo -e "${C_KEY}${L_IB_UPDATE_ASK}${C_RST}"
-                echo -e "  ${C_GRY}${ib_archive}${C_RST}"
+                printf '  %s: %s\n' "${L_IB_UPDATE_ARCHIVE:-Archive}" "$ib_archive"
+                printf '  %s: profiles/%s\n' "${L_IB_UPDATE_PROFILE:-Profile}" "$conf_file"
                 if [ -z "$CLI_CMD" ]; then
                     echo -e "${C_LBL}${L_IB_UPDATE_PROMPT}${C_RST} "
                     read -r ib_upd_choice
@@ -1348,6 +1349,21 @@ do_checksum_clear() {
     echo -e "${C_OK}[CLEARED]${C_RST} ${C_VAL}$target${C_RST}"
 }
 
+confirm_saved_menuconfig() {
+    local profile="${1%.conf}"
+    local existing="./firmware_output/sourcebuilder/$profile/manual_config"
+    [ -f "$existing" ] || return 0
+    local answer
+    printf '%s %s\n' "${L_K_WARN_EX:-Saved configuration found:}" "$existing"
+    printf '  %s\n  %s\n' "$L_K_WARN_L1" "$L_K_WARN_L2"
+    printf '%s ' "${L_K_CONT:-Open it in Menuconfig? [y/N]}"
+    read -r answer || answer=
+    if [[ "${answer^^}" != Y ]]; then
+        printf '%s\n' "${L_K_CANCELLED:-Cancelled.}"
+        return 1
+    fi
+}
+
 run_menuconfig() {
     local conf_file="$1"
     local p_id="${conf_file%.conf}"
@@ -1526,7 +1542,9 @@ EOF
         # Генерация метки времени
         ts=$(date +"%Y%m%d_%H%M%S")
         
-        read -p "$(echo -e "$L_K_MOVE_ASK: ")" m_apply
+        printf '%s %s\n' "${L_K_ARCHIVE_BOTH:-Either choice archives the result in:}" "$out_path"
+        printf '%s ' "$L_K_MOVE_ASK"
+        read -r m_apply || m_apply=
         
         if [[ "$m_apply" =~ ^[Yy]$ ]]; then
             echo -e "${L_K_UPDATING_PROFILE} profiles/$conf_file..."
@@ -1550,10 +1568,10 @@ EOF
             fi
             echo -e "$L_K_MOVE_OK"
             mv "$out_path/manual_config" "$out_path/applied_config_${ts}.bak"
-            echo -e "[INFO] ${L_ARCHIVED_TO} applied_config_${ts}.bak"
+            printf '[INFO] %s %s\n' "$L_ARCHIVED_TO" "$out_path/applied_config_${ts}.bak"
         else            
             mv "$out_path/manual_config" "$out_path/discarded_config_${ts}.bak"
-            echo -e "[INFO] ${L_ARCHIVED_TO} discarded_config_${ts}.bak"
+            printf '[INFO] %s %s\n' "$L_ARCHIVED_TO" "$out_path/discarded_config_${ts}.bak"
         fi
         echo -e "${C_KEY}${L_SEPARATOR}${C_RST}"
     fi
@@ -1700,61 +1718,92 @@ cleanup_wizard_cli() {
 }
 
 cleanup_wizard() {
-    clear
-    echo -e "${C_VAL}${L_CLEAN_TITLE} [${C_LBL}${BUILD_MODE}${C_VAL}]${C_RST}\n"
-
-    # Разделение меню в зависимости от режима
+    local c_choice t_choice target_id target_label answer selected output_root
+    local full_reset=0
+    local -a options
+    [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
+    printf '%s [%s]\n\n%s\n' "$L_CLEAN_TITLE" "$BUILD_MODE" "$L_CLEAN_TYPE"
     if [ "$BUILD_MODE" == "SOURCE" ]; then
-        echo " 1. $L_CLEAN_SRC_SOFT (make clean)"
-        echo " 2. $L_CLEAN_SRC_HARD (Remove src-workdir)"
-        echo " 3. $L_CLEAN_SRC_DL (Sources)"
-        echo " 4. $L_CLEAN_SRC_CC (CCache)"
-        echo " 5. $L_CLEAN_SRC_TMP"
-        echo " 6. $L_CLEAN_FULL"
+        options=("" "$L_CLEAN_SRC_SOFT" "$L_CLEAN_SRC_HARD" "$L_CLEAN_SRC_DL" "$L_CLEAN_SRC_CC" "$L_CLEAN_SRC_TMP" "$L_CLEAN_FULL")
+        output_root="firmware_output/sourcebuilder"
     else
-        # Меню для IMAGE BUILDER
-        echo " 1. $L_CLEAN_IMG_SDK"   # <-- Исправлено
-        echo " 2. $L_CLEAN_IMG_IPK"   # <-- Исправлено
-        echo " 3. $L_CLEAN_FULL"
+        options=("" "$L_CLEAN_IMG_SDK" "$L_CLEAN_IMG_IPK" "$L_CLEAN_FULL")
+        output_root="firmware_output/imagebuilder"
     fi
-    echo -e "\n 9. $L_DOCKER_PRUNE" # <--- Добавлено (было пропущено)
-    echo " 0. $L_BACK"
-    
-    read -p "$L_CHOICE: " c_choice
-    [ "$c_choice" == "0" ] && return
-    
-    # Обработка глобального Prune (пункт 9)
-    if [ "$c_choice" == "9" ]; then
-        echo -e "\n${C_ERR}[WARN] Global Docker prune has been disabled for safety.${C_RST}"
-        read -p "$L_PRESS_ENTER"
-        return
-    fi
+    local i
+    for ((i=1; i<${#options[@]}; i++)); do
+        printf ' [%d] %s\n' "$i" "${options[$i]}"
+    done
+    printf ' [9] %s\n [0] %s\n' "$L_DOCKER_PRUNE" "$L_BACK"
+    read -r -p "$L_CHOICE: " c_choice || return 0
+    case "$c_choice" in
+        ''|0) return 0 ;;
+        9)
+            echo -e "\n${C_ERR}[WARN] Global Docker prune has been disabled for safety.${C_RST}"
+            read -r -p "$L_PRESS_ENTER" || true
+            return 0 ;;
+        [1-6]) [ "$c_choice" -lt "${#options[@]}" ] || return 0 ;;
+        *) return 0 ;;
+    esac
+    selected="${options[$c_choice]}"
+    [ "$c_choice" -ne "$(("${#options[@]}" - 1))" ] || full_reset=1
 
-    # Выбор цели (Профиль или ALL)
-    echo -e "\n${L_CLEAN_TYPE}: [1-$count] / [A] ${L_CLEAN_ALL_PROF}"
-    read -p "${L_TARGET_PROMPT}: " t_choice
-    
-    local target_id="ALL"
-    if [ "$t_choice" != "A" ] && [ "$t_choice" != "a" ]; then
-        if [ -n "${profiles[$t_choice]}" ]; then
+    printf '\n%s\n' "$L_CLEAN_PROF_SEL"
+    for ((i=1; i<=count; i++)); do
+        printf ' [%d] %s\n' "$i" "${profiles[$i]%.conf}"
+    done
+    printf ' [A] %s\n [0] %s\n' "$L_CLEAN_ALL_PROF" "$L_BACK"
+    read -r -p "${L_TARGET_PROMPT}: " t_choice || return 0
+    case "${t_choice^^}" in
+        ''|0) return 0 ;;
+        A)
+            if [ "$BUILD_MODE" == "SOURCE" ] && [[ "$c_choice" == 1 || "$c_choice" == 5 ]]; then
+                printf '%s\n%s\n' "$L_CLEAN_SOFT_ALL_ERR" "$L_CLEAN_SOFT_ALL_HINT"
+                read -r -p "$L_PRESS_ENTER" || true
+                return 0
+            fi
+            target_id=ALL
+            target_label="$L_CLEAN_ALL_PROF" ;;
+        *)
+            # Never pass unchecked input to a Bash indexed-array subscript.
+            if [[ ! "$t_choice" =~ ^[1-9][0-9]{0,5}$ ]] || [ -z "${profiles[$t_choice]:-}" ]; then
+                printf '%s\n' "$L_ERR_PROF_IDX"
+                return 0
+            fi
             target_id="${profiles[$t_choice]%.conf}"
-            target_id=$(echo "$target_id" | tr -d '\r')
+            target_id="${target_id//$'\r'/}"
+            target_label="$target_id" ;;
+    esac
+
+    printf '\n%s: %s\n%s: %s\n' "$L_CLEAN_CONFIRM_SEL" "$selected" "$L_P_TARGET" "$target_label"
+    if (( full_reset )); then
+        if [ "$BUILD_MODE" == "SOURCE" ]; then
+            printf '%s: %s\n' "$L_CLEAN_VOLUMES" 'src-workdir, src-dl-cache, src-ccache'
         else
-            echo -e "${L_ERR_PROF_IDX}"
-            sleep 1; return
+            printf '%s: %s\n' "$L_CLEAN_VOLUMES" 'imagebuilder-cache, ipk-cache'
+        fi
+        local output_target="$target_id"
+        [ "$output_target" != ALL ] || output_target='*'
+        printf '%s: %s/%s\n' "$L_CLEAN_OUTPUT" "$output_root" "$output_target"
+    fi
+    printf '%s\n' "$L_CLEAN_PRESERVED"
+    if [ "$target_id" == ALL ]; then
+        printf '%s\n' "$L_CLEAN_CONFIRM_WARN"
+    fi
+    if (( full_reset )) || [ "$target_id" == ALL ]; then
+        printf '%s: ' "$L_CONFIRM_YES"
+        read -r answer || answer=
+        if [[ "${answer^^}" != YES ]]; then
+            printf '%s\n' "$L_CLEAN_CANCELLED"
+            read -r -p "$L_PRESS_ENTER" || true
+            return 0
         fi
     fi
-
-    # Сначала снимаем блокировки, затем общая логика очистки
+    # Confirm before stopping containers or deleting artifacts.
     release_locks "$target_id"
-    if [ "$BUILD_MODE" == "SOURCE" ]; then
-        case $c_choice in 1|2|3|4|5|6) ;; *) return ;; esac
-    else
-        case $c_choice in 1|2|3) ;; *) return ;; esac
-    fi
     do_cleanup_by_type "$c_choice" "$target_id" || true
-    echo ""
-    read -p "$L_PRESS_ENTER"
+    echo
+    read -r -p "$L_PRESS_ENTER" || true
 }
 
 # === Вспомогательные функции ===
@@ -2154,6 +2203,7 @@ dispatch_cli() {
                 exit 1
             fi
             resolve_profile_by_id "$CLI_ARG1" || exit 1
+            confirm_saved_menuconfig "$SELECTED_CONF" || exit 1
             run_menuconfig "$SELECTED_CONF"
             exit $?
             ;;
@@ -2466,7 +2516,11 @@ while true; do
                 read -p "  ${L_CHOICE}: " k_id
                 # Проверка ввода и запуск (если 0 или пусто - ничего не делаем)
                 if [ "$k_id" != "0" ] && [ -n "${profiles[$k_id]}" ]; then
-                    run_menuconfig "${profiles[$k_id]}"
+                    if confirm_saved_menuconfig "${profiles[$k_id]}"; then
+                        run_menuconfig "${profiles[$k_id]}"
+                    else
+                        read -r -p "$L_PRESS_ENTER"
+                    fi
                 fi
             fi ;;
         F)
@@ -2509,4 +2563,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=ebc88012ccaaff1f1308ad6e5e56c0d6
+# checksum:MD5=7f859a4785b0444882a577ff5cc5fbe8

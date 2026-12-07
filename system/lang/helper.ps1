@@ -18,12 +18,21 @@ function Initialize-HelperMessages {
 }
 
 function Get-HelperText {
-    param([string]$Key, [string]$Fallback, [object[]]$Values = @())
-    if (-not $script:HelperMessages.ContainsKey($Key)) { return $Fallback }
-    $value = [string]$script:HelperMessages[$Key]
-    for ($i = 0; $i -lt $Values.Count; $i++) {
-        $value = $value.Replace('@' + ($i + 1) + '@', [string]$Values[$i])
+    param([string]$Key, [string]$Fallback, [object[]]$Values = @(), [switch]$TemplateFallback)
+    if ($script:HelperMessages.ContainsKey($Key)) {
+        $value = [string]$script:HelperMessages[$Key]
+    } elseif ($TemplateFallback) {
+        $value = $Fallback
+    } else {
+        return $Fallback
     }
-    return $value
+    return [regex]::Replace($value, '@([1-9][0-9]*)@', {
+        param($match)
+        $index = 0
+        if ([int]::TryParse($match.Groups[1].Value, [ref]$index) -and $index -le $Values.Count) {
+            return [string]$Values[$index - 1]
+        }
+        return $match.Value
+    })
 }
-# checksum:MD5=3f2e4c916e0e5afd5d0a43a43531eb79
+# checksum:MD5=7d270478517cc8f33537d967dd5486f2

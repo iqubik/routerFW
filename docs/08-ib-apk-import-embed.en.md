@@ -117,7 +117,7 @@ PACKAGE: luci-i18n-podkop-ru-0.260124.35205.apk
   ⚠ NAME MISMATCH
   Filename   : luci-i18n-podkop-ru-0.260124.35205.apk
   Internal   : luci-i18n-podkop-ru-0.7.14-r1
-  Rename? [Y/n]: Y
+  Rename the file using its APK metadata? [Y/n]: Y
   ✓ Renamed to luci-i18n-podkop-ru-0.7.14-r1.apk
 ----------------------------------------------------------
 
@@ -180,7 +180,7 @@ A `Parse Fail` error means `apk adbdump` could not read `.PKGINFO`. Make sure th
 The auto-scanner only runs in IB mode and only when `.apk` files are present. It doesn't slow down the build — validation takes 2-5 seconds per package.
 
 **Q: Scanner says "Arch MISMATCH" for a package with my architecture**  
-This is a **warning**, not an error. The package will be checked and added if you confirm. The scanner simply informs you that the package architecture differs from the target (e.g. package is `x86_64`, profile is `aarch64_generic`).
+This warns that the architecture differs: for example, the package targets `x86_64` but the profile uses `aarch64_generic`. Cancel the build and replace the APK with a compatible one. Continuing does not fix the architecture or exclude the package automatically.
 
 **Q: Where is the `alpine:latest` image stored, can I delete it?**  
 `alpine:latest` is a service image for scanning. You may delete it; the runtime will pull it again on the next scan. It is needed only while validating APK files.
@@ -222,4 +222,4 @@ This is a **warning**, not an error. The package will be checked and added if yo
 *   **Troubleshooting and FAQ** — [Lesson 7](07-troubleshooting-faq.en.md).
 
 Back to [lessons index](index.en.md).
-# checksum:MD5=d7034532f905931555e62ef9b37deb49
+# checksum:MD5=6e19cd4b8b40e9bf10467389cee5284f

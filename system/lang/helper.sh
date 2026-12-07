@@ -17,16 +17,36 @@ hui_init() {
     done < "$file"
 }
 
-hui() {
-    local key="$1" fallback="$2" i=1 arg value
-    shift 2
-    value="${HUI_MESSAGES[$key]:-$fallback}"
-    if [[ -v HUI_MESSAGES[$key] ]]; then
-        for arg in "$@"; do
-            value="${value//@$i@/"$arg"}"
-            ((i+=1))
-        done
-    fi
+hui_format() {
+    local value="$1" token index
+    shift
+    while [[ "$value" =~ @([1-9][0-9]*)@ ]]; do
+        token="${BASH_REMATCH[0]}"
+        index="${BASH_REMATCH[1]}"
+        printf '%s' "${value%%"$token"*}"
+        if [ "$index" -le "$#" ] 2>/dev/null; then
+            printf '%s' "${!index}"
+        else
+            printf '%s' "$token"
+        fi
+        value="${value#*"$token"}"
+    done
     printf '%s' "$value"
 }
-# checksum:MD5=c7c5c9161332467d4837f428889a5124
+
+hui() {
+    local key="$1" fallback="$2"
+    shift 2
+    if [[ -v HUI_MESSAGES[$key] ]]; then
+        hui_format "${HUI_MESSAGES[$key]}" "$@"
+    else
+        printf '%s' "$fallback"
+    fi
+}
+
+hui_template() {
+    local key="$1" fallback="$2"
+    shift 2
+    hui_format "${HUI_MESSAGES[$key]:-$fallback}" "$@"
+}
+# checksum:MD5=e6229472138eeae8fa9db0e9f3e50ccc

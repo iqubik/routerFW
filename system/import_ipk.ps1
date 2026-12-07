@@ -11,6 +11,13 @@ param (
 $ScriptVersion = "3.0"
 . (Join-Path $PSScriptRoot 'lang/helper.ps1')
 Initialize-HelperMessages $env:SYS_LANG
+if ($env:SYS_LANG -eq 'RU') {
+    $compatibilityPrompt = "Целевая архитектура в профиле не задана: совместимость пакета проверить нельзя. Y: импортировать без проверки; N или Enter: пропустить"
+    $overwritePrompt = "Y: перезаписать этот пакет; N или Enter: пропустить; A: перезаписать этот и все следующие конфликты в этом запуске"
+} else {
+    $compatibilityPrompt = "The profile has no target architecture, so package compatibility cannot be checked. Y: import without checking; N or Enter: skip"
+    $overwritePrompt = "Y: overwrite this package; N or Enter: skip; A: overwrite this and all later conflicts in this run"
+}
 
 function Test-ContainerRuntime {
     param([Parameter(Mandatory=$true)][string]$Command)
@@ -270,7 +277,7 @@ foreach ($ipk in $ipkFiles) {
         }
     } else {
         Write-Host "    $(Get-HelperText Imp_Unchecked "Architecture: $pkgArch (Unchecked)" @($pkgArch))" -ForegroundColor Yellow
-        $confirm = Read-Host "    $(Get-HelperText Imp_Continue "No arch in profile. Continue anyway? [Y/N]")"
+        $confirm = Read-Host "    $(Get-HelperText Imp_Continue $compatibilityPrompt)"
         if ($confirm -ne "Y" -and $confirm -ne "y") { continue }
     }
 
@@ -292,7 +299,7 @@ foreach ($ipk in $ipkFiles) {
     if (Test-Path $targetPkgDir) {
         if (-not $overwriteAll) {
             Write-Host "    [?] $(Get-HelperText Imp_Exists "Package '$pkgName' already exists." @($pkgName))" -ForegroundColor Gray
-            $choice = Read-Host "    $(Get-HelperText Imp_OverwritePrompt "Overwrite? [Y]es / [N]o / [A]ll")"
+            $choice = Read-Host "    $(Get-HelperText Imp_OverwritePrompt $overwritePrompt)"
             if ($choice -eq 'A' -or $choice -eq 'a') { $overwriteAll = $true }
             elseif ($choice -ne 'Y' -and $choice -ne 'y') { continue }
         }
@@ -447,4 +454,4 @@ Write-Host "==========================================================" -Foregro
 Write-Host "  $(Get-HelperText Imp_Done "DONE: $importedCount packages imported." @($importedCount))" -ForegroundColor Cyan
 if ($ProfileID) { Write-Host "  $(Get-HelperText Imp_Location "Location: $outDir" @($outDir))" -ForegroundColor Gray }
 Write-Host "==========================================================`n"
-# checksum:MD5=050a5d7513405e4d0fffc9c3d8c26377
+# checksum:MD5=ce452ff5f599dd7a0ae3d8a6e2670f43

@@ -73,7 +73,7 @@ if [ "$IS_RU" = true ]; then
     T_NAME_WARN="⚠ НЕСООТВЕТСТВИЕ ИМЕНИ"
     T_NAME_FILE="  Имя файла   :"
     T_NAME_INTERNAL="  Внутреннее  :"
-    T_RENAME_PROMPT="  Переименовать? [Y/n]: "
+    T_RENAME_PROMPT="  Переименовать @1@ в @2@? Изменится только имя файла, содержимое и архитектура не изменятся. Enter: переименовать; N: пропустить"
     T_RENAMED="  ✓ Переименован в"
     T_SKIPPED="  Пропущено"
     T_DONE="ГОТОВО: проверено %d, переименовано %d, предупреждений %d"
@@ -91,7 +91,7 @@ else
     T_NAME_WARN="⚠ NAME MISMATCH"
     T_NAME_FILE="  Filename   :"
     T_NAME_INTERNAL="  Internal   :"
-    T_RENAME_PROMPT="  Rename? [Y/n]: "
+    T_RENAME_PROMPT="  Rename @1@ to @2@? Only the filename changes; package bytes and architecture stay the same. Enter: rename; N: skip"
     T_RENAMED="  ✓ Renamed to"
     T_SKIPPED="  Skipped"
     T_DONE="DONE: %d scanned, %d renamed, %d warnings"
@@ -110,7 +110,6 @@ T_NAME_OK=$(hui Scan_NameOk "$T_NAME_OK")
 T_NAME_WARN=$(hui Scan_NameWarn "$T_NAME_WARN")
 T_NAME_FILE=$(hui Scan_NameFile "$T_NAME_FILE")
 T_NAME_INTERNAL=$(hui Scan_NameInternal "$T_NAME_INTERNAL")
-T_RENAME_PROMPT=$(hui Scan_RenamePrompt "$T_RENAME_PROMPT")
 T_RENAMED=$(hui Scan_Renamed "$T_RENAMED")
 T_SKIPPED=$(hui Scan_Skipped "$T_SKIPPED")
 T_DONE=$(hui Scan_DoneSh "$T_DONE")
@@ -249,8 +248,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
         CORRECT_PATH="$APK_DIR/$CORRECT_NAME"
 
         if [ "$CORRECT_NAME" != "$APK_NAME" ]; then
-            printf '%s' "$T_RENAME_PROMPT"
-            [[ "$T_RENAME_PROMPT" == *" " ]] || printf ' '
+            printf '%s: ' "$(hui_template Scan_RenamePrompt "$T_RENAME_PROMPT" "$APK_NAME" "$CORRECT_NAME")"
             read -r choice
             if [[ "$choice" =~ ^[Nn]$ ]]; then
                 echo -e "    ${C_GRY}  $T_SKIPPED${C_RST}"
@@ -293,15 +291,15 @@ printf "${T_DONE}\n" "$SCANNED" "$RENAMED" "$WARNINGS"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # Язык для паузы (передаётся от билдера)
-if [ "${scan_lang^^}" == "RU" ]; then
-    echo -ne "\n Нажмите Enter..."
-else
-    echo -ne "\n $(hui Scan_Enter "Press Enter...")"
+if [ -t 0 ]; then
+    close_prompt="Press Enter to close the scanner."
+    if [ "$IS_RU" = true ]; then close_prompt="Нажмите Enter, чтобы закрыть сканер."; fi
+    printf '\n %s ' "$(hui Scan_Enter "$close_prompt")"
+    read -r
 fi
-read -r
 
 if [ "$WARNINGS" -gt 0 ]; then
     exit 1
 fi
 exit 0
-# checksum:MD5=b1076ac476b700c90ffb02d3babdbd9a
+# checksum:MD5=6620271269c27b2e99acf1aee20d36f8

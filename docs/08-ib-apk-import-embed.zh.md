@@ -127,7 +127,7 @@ PACKAGE: luci-i18n-podkop-ru-0.260124.35205.apk
   ⚠ NAME MISMATCH
   Filename   : luci-i18n-podkop-ru-0.260124.35205.apk
   Internal   : luci-i18n-podkop-ru-0.7.14-r1
-  Rename? [Y/n]: Y
+  是否按 APK 元数据重命名文件？[Y/n]: Y
   ✓ Renamed to luci-i18n-podkop-ru-0.7.14-r1.apk
 ----------------------------------------------------------
 
@@ -197,7 +197,7 @@ _Builder.bat     # Windows
 只有在 IB 模式且有 `.apk` 时才会自动扫描。每个包通常仅需 2–5 秒，不会明显拖慢构建。
 
 **问：扫描器对看似同架构的包显示“Arch MISMATCH”，怎么办？**  
-这是**警告**，不是错误。确认后仍会检查并添加软件包。扫描器只是在提醒你包的架构和目标不同，例如包是 `x86_64`，配置是 `aarch64_generic`。
+这表示架构不匹配。例如，包面向 `x86_64`，但配置使用 `aarch64_generic`。建议取消构建并换成兼容的 APK。继续构建不会修正架构，也不会自动排除此包。
 
 **问：`alpine:latest` 镜像存在哪里？能删除吗？**  
 `alpine:latest` 是扫描服务用的镜像。你可以删除，下次扫描时运行环境会重新拉取。只有验证 APK 文件时才需要它。
@@ -241,4 +241,4 @@ _Builder.bat     # Windows
 *   **故障排查与常见问题**：[第 7 课](07-troubleshooting-faq.zh.md)。
 
 返回[教程目录](index.zh.md)。
-# checksum:MD5=f541db4197ba3ed5dcd6ae803984c5f8
+# checksum:MD5=2d5ef0e7cd44bf488f14b5b0aaaea588

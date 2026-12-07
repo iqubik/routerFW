@@ -18,7 +18,19 @@ C_RST='\033[0m'
 
 # shellcheck source=system/lang/helper.sh
 source "${BASH_SOURCE[0]%/*}/lang/helper.sh"
-hui_init "${SYS_LANG:-EN}"
+imp_lang="${SYS_LANG:-}"
+if [ -z "$imp_lang" ]; then
+    case "${LANG:-}" in ru*) imp_lang=RU ;; *) imp_lang=EN ;; esac
+fi
+hui_init "$imp_lang"
+imp_continue="The profile has no target architecture, so package compatibility cannot be checked. Y: import without checking; N or Enter: skip"
+imp_overwrite="Y: overwrite this package; N or Enter: skip; A: overwrite this and all later conflicts in this run"
+imp_close="Press Enter to close the importer."
+if [ "${imp_lang^^}" = RU ]; then
+    imp_continue="Целевая архитектура в профиле не задана: совместимость пакета проверить нельзя. Y: импортировать без проверки; N или Enter: пропустить"
+    imp_overwrite="Y: перезаписать этот пакет; N или Enter: пропустить; A: перезаписать этот и все следующие конфликты в этом запуске"
+    imp_close="Нажмите Enter, чтобы закрыть мастер импорта."
+fi
 
 # --- ПРОВЕРКА ЗАВИСИМОСТЕЙ ---
 resolve_container_runtime() {
@@ -245,7 +257,7 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
         fi
     else
         echo -e "    $(hui Imp_Unchecked "Architecture: $PKG_ARCH ${C_YEL}(Unchecked)" "$PKG_ARCH")${C_RST}"
-        echo -ne "    $(hui Imp_Continue "No arch in profile. Continue anyway?[Y/N]:") "
+        printf '    %s: ' "$(hui Imp_Continue "$imp_continue")"
         read -r confirm
         [[ ! "$confirm" =~ ^[Yy]$ ]] && continue
     fi
@@ -285,7 +297,7 @@ EOP
     TARGET_PKG_DIR="$OUT_DIR/$PKG_NAME"
     if [ -d "$TARGET_PKG_DIR" ]; then
         if [ "$OVERWRITE_ALL" = false ]; then
-            echo -ne "    ${C_GRY}[?] $(hui Imp_Exists "Package '$PKG_NAME' already exists." "$PKG_NAME") $(hui Imp_OverwritePrompt 'Overwrite? [Y/N/A]:') ${C_RST}"
+            echo -ne "    ${C_GRY}[?] $(hui Imp_Exists "Package '$PKG_NAME' already exists." "$PKG_NAME") $(hui Imp_OverwritePrompt "$imp_overwrite"): ${C_RST}"
             read -r choice
             case "$choice" in
                 [Aa]) OVERWRITE_ALL=true ;;
@@ -383,11 +395,9 @@ echo -e "  $(hui Imp_Done "DONE: $IMPORTED_COUNT packages imported." "$IMPORTED_
 [ -n "$PROFILE_ID" ] && echo -e "  $(hui Imp_Location "Location: $OUT_DIR" "$OUT_DIR")"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
-# Авто-определение языка для паузы
-if [[ "$LANG" == *"ru"* ]]; then
-    echo -ne "\n $(hui Imp_Enter 'Нажмите Enter...')"
-else
-    echo -ne "\n $(hui Imp_Enter 'Press Enter...')"
+# Interactive pause only; no extra prompt for redirected input.
+if [ -t 0 ]; then
+    printf '\n %s ' "$(hui Imp_Enter "$imp_close")"
+    read -r
 fi
-read -r
-# checksum:MD5=0883cd97f0d5f6b43b9f8d8edc8f1a77
+# checksum:MD5=5d10ef5c0561d83bf6661054b9178c29

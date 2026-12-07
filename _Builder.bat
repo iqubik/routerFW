@@ -883,18 +883,18 @@ set "CLEAN_TYPE="
 set "CLEAN_DESC="
 
 if "%BUILD_MODE%"=="IMAGE" (
-    if "%clean_choice%"=="1" set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=ImageBuilder Cache"
-    if "%clean_choice%"=="2" set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=IPK Cache"
-    if "%clean_choice%"=="3" set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=FULL RESET (Image)"
+    if "%clean_choice%"=="1" (set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=!L_CLEAN_IMG_SDK!")
+    if "%clean_choice%"=="2" (set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=!L_CLEAN_IMG_IPK!")
+    if "%clean_choice%"=="3" (set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
 )
 
 if "%BUILD_MODE%"=="SOURCE" (
-    if "%clean_choice%"=="1" set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=Soft Clean (make clean)"
-    if "%clean_choice%"=="2" set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=Workdir (Toolchain)"
-    if "%clean_choice%"=="3" set "CLEAN_TYPE=SRC_DL"   & set "CLEAN_DESC=DL Cache"
-    if "%clean_choice%"=="4" set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=CCache"
-    if "%clean_choice%"=="5" set "CLEAN_TYPE=SRC_TMP"    & set "CLEAN_DESC=Package Index (tmp)"
-    if "%clean_choice%"=="6" set "CLEAN_TYPE=SRC_ALL"    & set "CLEAN_DESC=FULL RESET (Source)"
+    if "%clean_choice%"=="1" (set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=!L_CLEAN_SRC_SOFT!")
+    if "%clean_choice%"=="2" (set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=!L_CLEAN_SRC_HARD!")
+    if "%clean_choice%"=="3" (set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=!L_CLEAN_SRC_DL!")
+    if "%clean_choice%"=="4" (set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=!L_CLEAN_SRC_CC!")
+    if "%clean_choice%"=="5" (set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=!L_CLEAN_SRC_TMP!")
+    if "%clean_choice%"=="6" (set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=!L_CLEAN_FULL!")
 )
 
 if "%CLEAN_TYPE%"=="" goto INVALID
@@ -907,7 +907,7 @@ goto SELECT_PROFILE_FOR_CLEAN
 if not defined ROUTERFW_NO_CLS cls
 set "MENU_SEP============================================================"
 echo %C_KEY%!MENU_SEP!%C_RST%
-echo  !L_CLEAN_HEADER!: %CLEAN_DESC%
+echo  !L_CLEAN_HEADER!: !CLEAN_DESC!
 echo %C_KEY%!MENU_SEP!%C_RST%
 echo.
 echo  !L_CLEAN_PROF_SEL!:
@@ -927,8 +927,10 @@ set /p p_choice="!L_CHOICE! [1-%count% / A]: "
 if "%p_choice%"=="" goto SELECT_PROFILE_FOR_CLEAN
 if /i "%p_choice%"=="0" goto CLEAN_MENU
 if /i "%p_choice%"=="A" (
+    if "!CLEAN_TYPE!"=="SRC_SOFT" goto CLEAN_SINGLE_PROFILE_ONLY
+    if "!CLEAN_TYPE!"=="SRC_TMP" goto CLEAN_SINGLE_PROFILE_ONLY
     set "TARGET_PROFILE_ID=ALL"
-    set "TARGET_PROFILE_NAME=ALL PROFILES"
+    set "TARGET_PROFILE_NAME=!L_CLEAN_ALL_PROF!"
     goto CONFIRM_CLEAN
 )
 
@@ -939,12 +941,25 @@ if %num_p_choice% lss 1 goto SELECT_PROFILE_FOR_CLEAN
 
 set "TARGET_PROFILE_NAME=!profile[%p_choice%]!"
 set "TARGET_PROFILE_ID=!profile[%p_choice%]:.conf=!"
+goto CONFIRM_CLEAN
+
+:CLEAN_SINGLE_PROFILE_ONLY
+echo !L_CLEAN_SOFT_ALL_ERR!
+echo !L_CLEAN_SOFT_ALL_HINT!
+pause
+goto SELECT_PROFILE_FOR_CLEAN
 
 :CONFIRM_CLEAN
 echo.
 if "%TARGET_PROFILE_ID%"=="ALL" if not defined ROUTERFW_NO_CLS color 0C
-echo !L_CLEAN_CONFIRM_SEL!: %CLEAN_DESC%
-echo !L_P_TARGET!:    %TARGET_PROFILE_NAME%
+echo !L_CLEAN_CONFIRM_SEL!: !CLEAN_DESC!
+echo !L_P_TARGET!:    !TARGET_PROFILE_NAME!
+if not defined CLI_CLEAN_YES (
+    if "!CLEAN_TYPE!"=="IMG_ALL" echo !L_CLEAN_VOLUMES!: imagebuilder-cache, ipk-cache
+    if "!CLEAN_TYPE!"=="SRC_ALL" echo !L_CLEAN_VOLUMES!: src-workdir, src-dl-cache, src-ccache
+    echo !L_CLEAN_PRESERVED!
+    echo !L_CLEAN_BAT_OUTPUT_KEPT!: firmware_output
+)
 echo.
 if "%TARGET_PROFILE_ID%"=="ALL" echo !C_ERR!!L_CLEAN_CONFIRM_WARN!!C_RST!
 echo.
@@ -956,7 +971,11 @@ if defined CLI_CLEAN_YES (
 )
 
 :: Если нажали Enter или ввели не YES - отмена
-if /i not "!confirm!"=="YES" goto CLEAN_MENU
+if /i not "!confirm!"=="YES" (
+    echo !L_CLEAN_CANCELLED!
+    pause
+    goto CLEAN_MENU
+)
 if not defined ROUTERFW_NO_CLS color 0E
 echo.
 echo !L_CLEAN_RUN!
@@ -1908,17 +1927,17 @@ if /i "!p_choice!"=="A" (
     set "TARGET_PROFILE_ID=!SELECTED_CONF:.conf=!"
 )
 if "%BUILD_MODE%"=="IMAGE" (
-    if "!clean_choice!"=="1" set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=ImageBuilder Cache"
-    if "!clean_choice!"=="2" set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=IPK Cache"
-    if "!clean_choice!"=="3" set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=FULL RESET (Image)"
+    if "!clean_choice!"=="1" (set "CLEAN_TYPE=IMG_SDK" & set "CLEAN_DESC=ImageBuilder Cache")
+    if "!clean_choice!"=="2" (set "CLEAN_TYPE=IMG_IPK" & set "CLEAN_DESC=IPK Cache")
+    if "!clean_choice!"=="3" (set "CLEAN_TYPE=IMG_ALL" & set "CLEAN_DESC=FULL RESET (Image)")
 )
 if "%BUILD_MODE%"=="SOURCE" (
-    if "!clean_choice!"=="1" set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=Soft Clean"
-    if "!clean_choice!"=="2" set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=Workdir"
-    if "!clean_choice!"=="3" set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=DL Cache"
-    if "!clean_choice!"=="4" set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=CCache"
-    if "!clean_choice!"=="5" set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=Package Index"
-    if "!clean_choice!"=="6" set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=FULL RESET (Source)"
+    if "!clean_choice!"=="1" (set "CLEAN_TYPE=SRC_SOFT" & set "CLEAN_DESC=Soft Clean")
+    if "!clean_choice!"=="2" (set "CLEAN_TYPE=SRC_WORK" & set "CLEAN_DESC=Workdir")
+    if "!clean_choice!"=="3" (set "CLEAN_TYPE=SRC_DL" & set "CLEAN_DESC=DL Cache")
+    if "!clean_choice!"=="4" (set "CLEAN_TYPE=SRC_CCACHE" & set "CLEAN_DESC=CCache")
+    if "!clean_choice!"=="5" (set "CLEAN_TYPE=SRC_TMP" & set "CLEAN_DESC=Package Index")
+    if "!clean_choice!"=="6" (set "CLEAN_TYPE=SRC_ALL" & set "CLEAN_DESC=FULL RESET (Source)")
 )
 if not defined CLEAN_TYPE (
     echo !L_CLI_ERR_INVALID_CLEAN_TYPE!!clean_choice!!L_CLI_ERR_CLEAN_TYPE_HINT!!C_RST!
@@ -1999,17 +2018,17 @@ if not exist "%WIN_OUT_PATH%" mkdir "%WIN_OUT_PATH%"
 :: === ПРОВЕРКА НА ПЕРЕЗАПИСЬ ===
 if exist "%WIN_OUT_PATH%\manual_config" (
     echo.
-    echo !L_K_WARN_EX!
+    echo !L_K_WARN_EX! !WIN_OUT_PATH!\manual_config
     echo.
     echo    !L_K_WARN_L1!
     echo    !L_K_WARN_L2!
     echo.
-    set "overwrite=Y"
+    set "overwrite=N"
     set /p "overwrite=!L_K_CONT!: "
     if /i not "!overwrite!"=="Y" (
         echo !L_K_CANCELLED!
-        pause
-        goto MENU
+        if not defined CLI_CMD pause
+        exit /b 1
     )
 )
 
@@ -2168,6 +2187,13 @@ echo !L_K_LAUNCH!
 echo.
 :: FIX: Smart Chown (оптимизация запуска) + Security Opt
 set "HOST_PKGS_DIR=./src_packages/%PROFILE_ID%" && set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml" && call :RUN_COMPOSE -p %PROJ_NAME% run --build --rm -it %SERVICE_NAME% /bin/bash -c "if [ -d /home/build/openwrt/.git ] && [ x$(stat -c %%%%U /ccache 2>/dev/null) = xbuild ]; then echo '[INIT] Permissions OK'; else echo '[INIT] Fixing permissions (Slow)...'; chown -R build:build /home/build/openwrt /ccache; fi && chown build:build /output && tr -d '\r' < /output/_menuconfig_runner.sh > /tmp/r.sh && chmod +x /tmp/r.sh && sudo -E -u build bash /tmp/r.sh"
+set "MENUCONFIG_RUN_STATUS=!errorlevel!"
+if not "!MENUCONFIG_RUN_STATUS!"=="0" (
+    if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
+    echo !L_K_RUN_FAILED! !MENUCONFIG_RUN_STATUS!
+    if not defined CLI_CMD pause
+    exit /b !MENUCONFIG_RUN_STATUS!
+)
 :: --- БЛОК ПОСТ-ОБРАБОТКИ КОНФИГУРАЦИИ ---
 if exist "%WIN_OUT_PATH%\manual_config" (
     echo.
@@ -2177,11 +2203,10 @@ if exist "%WIN_OUT_PATH%\manual_config" (
     for /f "usebackq" %%a in (`powershell -NoProfile -Command "Get-Date -Format 'yyyyMMdd_HHmmss'"`) do set "ts=%%a"
 
     :: Выводим информацию о целевом файле
-    echo !L_K_SYNC_TGT! %C_VAL%%CONF_FILE%%C_RST%
-
-    set "m_apply=Y"
-    :: Используем переменную вопроса из словаря напрямую
-    set /p "m_apply=!L_K_MOVE_ASK!: "
+    echo !L_K_SYNC_TGT! %C_VAL%profiles\%CONF_FILE%%C_RST%
+    echo !L_K_ARCHIVE_BOTH! !WIN_OUT_PATH!
+    set "m_apply=N"
+    set /p "m_apply=!L_K_MOVE_ASK! "
 
     if /i "!m_apply!"=="Y" (
         echo !L_K_SYNC!
@@ -2189,12 +2214,12 @@ if exist "%WIN_OUT_PATH%\manual_config" (
         :: Сохраняем архив примененных настроек
         set "applied_filename=applied_config_!ts!.bak"
         move /y "%WIN_OUT_PATH%\manual_config" "%WIN_OUT_PATH%\!applied_filename!" >nul
-        echo !L_K_ARCHIVED! !applied_filename!
+        echo !L_K_ARCHIVED! !WIN_OUT_PATH!\!applied_filename!
     ) else (
         :: Сохраняем архив отмененных настроек
         set "discarded_filename=discarded_config_!ts!.bak"
         move /y "%WIN_OUT_PATH%\manual_config" "%WIN_OUT_PATH%\!discarded_filename!" >nul
-        echo !L_K_ARCHIVED! !discarded_filename!
+        echo !L_K_ARCHIVED! !WIN_OUT_PATH!\!discarded_filename!
     )
     echo %C_KEY%!L_SEPARATOR!%C_RST%
 )
@@ -2420,6 +2445,7 @@ echo !L_FINISHED!
 if "%BUILD_MODE%"=="SOURCE" (
     call :SOURCE_POST_BUILD "%SELECTED_CONF%" "%HOST_OUTPUT_DIR%" "%PROFILE_ID%" "!SOURCE_OUTPUT_SNAPSHOT!"
     powershell -NoProfile -Command "$Host.UI.RawUI.FlushInputBuffer()"
+    set "stay=N"
     set /p "stay=!L_K_STAY! "
     if /i "!stay!"=="y" (
         echo.
@@ -2437,8 +2463,10 @@ set "IB_ARCHIVE="
 if exist "%~4" for /f "usebackq delims=" %%I in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $root=(Resolve-Path -LiteralPath $env:HOST_OUTPUT_DIR).Path; $before=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); foreach($n in [IO.File]::ReadAllLines($env:SOURCE_OUTPUT_SNAPSHOT)){[void]$before.Add($n)}; $dirs=@(Get-ChildItem -LiteralPath $root -Directory | Where-Object {-not $before.Contains($_.Name)}); if($dirs.Count -eq 1){$cfg=Join-Path $dirs[0].FullName 'build.config'; if((Test-Path -LiteralPath $cfg) -and (Select-String -LiteralPath $cfg -Pattern '^CONFIG_IB=y$' -Quiet)){$a=Get-ChildItem -LiteralPath $dirs[0].FullName -Filter '*imagebuilder*.tar.zst' -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1; if($a){$r=Resolve-Path -LiteralPath $a.FullName -Relative; if($r.StartsWith('.\')){$r=$r.Substring(2)}; Write-Output ($r -replace '\\','/')}}}"`) do set "IB_ARCHIVE=%%I"
 if defined IB_ARCHIVE (
     echo !L_IB_UPDATE_ASK!
-    echo   !IB_ARCHIVE!
-    set /p "ib_update=!L_IB_UPDATE_PROMPT!"
+    echo   !L_IB_UPDATE_ARCHIVE!: !IB_ARCHIVE!
+    echo   !L_IB_UPDATE_PROFILE!: profiles\%~1
+    set "ib_update=N"
+    set /p "ib_update=!L_IB_UPDATE_PROMPT! "
     if /i "!ib_update!"=="y" (
         powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $pf='profiles/%~1'; $lines=Get-Content -LiteralPath $pf -Encoding UTF8; $newLine='IMAGEBUILDER_URL='+[char]34+$env:IB_ARCHIVE+[char]34; $activeIndex=$null; for($i=0;$i -lt $lines.Count;$i++){ if($lines[$i].Trim() -like 'IMAGEBUILDER_URL=*'){ $activeIndex=$i } }; if($activeIndex -ne $null){ $lines[$activeIndex]='#'+$lines[$activeIndex]; $lines=@($lines[0..$activeIndex])+@($newLine)+@($lines | Select-Object -Skip ($activeIndex+1)) } else { $lines+=$newLine }; [System.IO.File]::WriteAllLines($pf,$lines,[System.Text.UTF8Encoding]::new($false))"
         if not errorlevel 1 echo !L_IB_UPDATE_OK!
@@ -2552,4 +2580,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=8e844edbca99bd7ecba78c52d4a1021a
+:: checksum:MD5=888ed90986a25be6e70048978e0f03af

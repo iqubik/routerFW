@@ -75,14 +75,14 @@ if ($Lang -eq "RU") {
     $L.Step5_Err      = "Ошибка загрузки profiles.json."
     $L.Step6_Title    = "Шаг 6: Финализация"
     $L.Step6_ErrIB    = "ОШИБКА: ImageBuilder не найден!"
-    $L.Step6_Mirror   = "Выберите источник загрузки IB:"
+    $L.Step6_Mirror   = "Откуда скачать ImageBuilder? Меняется только сервер загрузки, не версия и не устройство:"
     $L.Step6_DefPkgs  = "Пакеты по умолчанию:"
-    $L.Step6_AddPkgs  = "Дополнительные пакеты [luci] (Z - Назад)"
-    $L.Step6_FileName = "Введите имя файла конфига (без .conf)"
-    $L.Step6_Exists   = "[!] Файл уже существует!"
-    $L.Step6_Overwrite= "Перезаписать? (y/n) [n]"
+    $L.Step6_AddPkgs  = "Дополнительные пакеты через пробел (Enter: добавить luci, Z: назад)"
+    $L.Step6_FileName = "Имя файла без .conf (Enter: имя в скобках, Z: назад)"
+    $L.Step6_Exists   = "[!] Профиль уже существует:"
+    $L.Step6_Overwrite= "Заменить существующий профиль? y: заменить; Enter: сохранить старый и выбрать другое имя"
     $L.Step6_Saved    = "Конфиг успешно сохранен:"
-    $L.FinalAction    = "Нажмите Enter для создания нового профиля или '0' для выхода..."
+    $L.FinalAction    = "Enter: создать ещё один профиль; 0: выйти"
 } else {
     $L.HeaderTitle    = "UNIVERSAL Profile Creator (v2.28 UX+)"
     $L.StructureLabel = "TYPICAL FIRMWARE FILENAME STRUCTURE:"
@@ -102,14 +102,14 @@ if ($Lang -eq "RU") {
     $L.Step5_Err      = "Error loading profiles.json."
     $L.Step6_Title    = "Step 6: Finalization"
     $L.Step6_ErrIB    = "ERROR: ImageBuilder not found!"
-    $L.Step6_Mirror   = "Select IB download source:"
+    $L.Step6_Mirror   = "Where should ImageBuilder be downloaded from? Only the download server changes, not the release or device:"
     $L.Step6_DefPkgs  = "Default packages:"
-    $L.Step6_AddPkgs  = "Additional packages [luci] (Z - Back)"
-    $L.Step6_FileName = "Enter config filename (without .conf)"
-    $L.Step6_Exists   = "[!] File already exists!"
-    $L.Step6_Overwrite= "Overwrite? (y/n) [n]"
+    $L.Step6_AddPkgs  = "Additional package names separated by spaces (Enter: add luci; Z: go back)"
+    $L.Step6_FileName = "Profile filename without .conf (Enter: use the name in brackets; Z: go back)"
+    $L.Step6_Exists   = "[!] Profile already exists:"
+    $L.Step6_Overwrite= "Replace the existing profile? y: replace; Enter: keep it and choose a different name"
     $L.Step6_Saved    = "Config successfully saved:"
-    $L.FinalAction    = "Press Enter for new profile or '0' to exit..."
+    $L.FinalAction    = "Enter: create another profile; 0: exit"
 }
 
 foreach ($key in @($L.Keys)) {
@@ -579,12 +579,16 @@ $Step = 1
                     $mirror = "official"
                     if ($GlobalState.Source -eq "ImmortalWrt") {
                         Write-Host "$($L.Step6_Mirror)`n 1. PKU (mirrors.pku.edu.cn)`n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)`n 3. $(Get-HelperText Wizard_Official Official)`n 4. KyaruCloud (CDN)" -ForegroundColor Yellow
-                        $mirrorSel = Read-Host "`n$($L.PromptSelect) (1-4) [$(Get-HelperText Wizard_Default Default): 1]"
+                        $mirrorPrompt = if ($Lang -eq 'RU') { "Выберите 1–4 (Enter: 1, PKU)" } else { "Choose 1–4 (Enter: 1, PKU)" }
+                        $mirrorSel = Read-Host "`n$(Get-HelperText Wizard_MirrorChoice $mirrorPrompt)"
                         $mirror = switch ($mirrorSel) { '2' { 'sjtu' } '3' { 'official' } '4' { 'kyaru' } default { 'pku' } }
                     }
                     $GlobalState.IBUrl = Get-ImageBuilderUrl $GlobalState.Source $GlobalState.FinalUrl $folderHtml $mirror
                 } else {
-                    Write-Host "$($L.Step6_ErrIB)" -ForegroundColor Red; Read-Host; $Step--; continue
+                    Write-Host "$($L.Step6_ErrIB)" -ForegroundColor Red
+                    $ibContinue = if ($Lang -eq 'RU') { "Нажмите Enter, чтобы вернуться к выбору устройства" } else { "Press Enter to return to device selection" }
+                    $null = Read-Host (Get-HelperText Wizard_ReturnDevice $ibContinue)
+                    $Step--; continue
                 }
 
                 # 2. Обработка пакетов (Объединяем всё в один COMMON_LIST как в образце)
@@ -618,8 +622,9 @@ $Step = 1
                     $profileName = Normalize-ProfileName $inputName $defaultName
 
                     # Проверка на существование
-                    if (Test-Path (Join-Path $ProfilesDir "$profileName.conf")) {
-                        Write-Host " $($L.Step6_Exists)" -ForegroundColor Yellow
+                    $candidatePath = Join-Path $ProfilesDir "$profileName.conf"
+                    if (Test-Path $candidatePath) {
+                        Write-Host " $($L.Step6_Exists) $candidatePath" -ForegroundColor Yellow
                         $ovr = Read-Host " $($L.Step6_Overwrite)"
                         if ($ovr.Trim().ToLower() -ne 'y') { continue }
                         $allowOverwrite = $true
@@ -648,7 +653,8 @@ $Step = 1
         # Redirected stdin has no interactive user and reaches EOF immediately.
         # Prompting for a retry would spin forever, so fail closed instead.
         if ([Console]::IsInputRedirected) { exit 1 }
-        Read-Host (Get-HelperText Wizard_Retry "Press Enter to retry...")
+        $retryPrompt = if ($Lang -eq 'RU') { "Нажмите Enter, чтобы повторить текущий шаг" } else { "Press Enter to retry the current step" }
+        $null = Read-Host (Get-HelperText Wizard_Retry $retryPrompt)
     }
 } # <-- Закрывает While
-# checksum:MD5=e253177f4cab567745019fe6aeaca846
+# checksum:MD5=0d081368265b22dc13a72ae3ef981044

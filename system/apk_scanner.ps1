@@ -64,7 +64,7 @@ if ($IsRU) {
     $T_NAME_WARN   = "⚠ НЕСООТВЕТСТВИЕ ИМЕНИ"
     $T_NAME_FILE   = "  Имя файла   :"
     $T_NAME_INT    = "  Внутреннее  :"
-    $T_RENAME_PMT  = "  Переименовать? [Y/n]: "
+    $T_RENAME_PMT  = "  Переименовать @1@ в @2@? Изменится только имя файла, содержимое и архитектура не изменятся. Enter: переименовать; N: пропустить"
     $T_RENAMED     = "  ✓ Переименован в"
     $T_SKIPPED     = "  Пропущено"
     $T_DONE        = "ГОТОВО: проверено {0}, переименовано {1}, предупреждений {2}"
@@ -83,7 +83,7 @@ if ($IsRU) {
     $T_NAME_WARN   = "⚠ NAME MISMATCH"
     $T_NAME_FILE   = "  Filename   :"
     $T_NAME_INT    = "  Internal   :"
-    $T_RENAME_PMT  = "  Rename? [Y/n]: "
+    $T_RENAME_PMT  = "  Rename @1@ to @2@? Only the filename changes; package bytes and architecture stay the same. Enter: rename; N: skip"
     $T_RENAMED     = "  ✓ Renamed to"
     $T_SKIPPED     = "  Skipped"
     $T_DONE        = "DONE: {0} scanned, {1} renamed, {2} warnings"
@@ -103,7 +103,6 @@ $T_NAME_OK = Get-HelperText Scan_NameOk $T_NAME_OK
 $T_NAME_WARN = Get-HelperText Scan_NameWarn $T_NAME_WARN
 $T_NAME_FILE = Get-HelperText Scan_NameFile $T_NAME_FILE
 $T_NAME_INT = Get-HelperText Scan_NameInternal $T_NAME_INT
-$T_RENAME_PMT = Get-HelperText Scan_RenamePrompt $T_RENAME_PMT
 $T_RENAMED = Get-HelperText Scan_Renamed $T_RENAMED
 $T_SKIPPED = Get-HelperText Scan_Skipped $T_SKIPPED
 $T_DONE = Get-HelperText Scan_DonePs $T_DONE
@@ -223,7 +222,7 @@ foreach ($apk in $apkFiles) {
         $correctPath = Join-Path $apk.DirectoryName $correctName
 
         if ($correctName -ne $apkName) {
-            $choice = Read-Host $T_RENAME_PMT
+            $choice = Read-Host (Get-HelperText Scan_RenamePrompt $T_RENAME_PMT @($apkName, $correctName) -TemplateFallback)
             if ($choice -eq "N" -or $choice -eq "n") {
                 Write-Host "    $T_SKIPPED" -ForegroundColor Gray
                 $warnings++
@@ -266,14 +265,13 @@ Write-Host ($T_DONE -f $scanned, $renamed, $warnings) -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # Пауза
-if ($IsRU) {
-    Read-Host "`n Нажмите Enter"
-} else {
-    Read-Host "`n $(Get-HelperText Scan_Enter 'Press Enter')"
+if (-not [Console]::IsInputRedirected) {
+    $closePrompt = if ($IsRU) { "Нажмите Enter, чтобы закрыть сканер." } else { "Press Enter to close the scanner." }
+    $null = Read-Host "`n $(Get-HelperText Scan_Enter $closePrompt)"
 }
 
 if ($warnings -gt 0) {
     exit 1
 }
 exit 0
-# checksum:MD5=a82a34e7447d3136cb8aae7a552249ca
+# checksum:MD5=ae9b5db7da9849e6a0ec57b2ec35be00

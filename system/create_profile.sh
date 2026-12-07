@@ -60,14 +60,14 @@ if [ "$Lang" == "RU" ]; then
     L[Step5_Err]="Ошибка загрузки profiles.json."
     L[Step6_Title]="Шаг 6: Финализация"
     L[Step6_ErrIB]="ОШИБКА: ImageBuilder не найден!"
-    L[Step6_Mirror]="Выберите источник загрузки IB:"
+    L[Step6_Mirror]="Откуда скачать ImageBuilder? Меняется только сервер загрузки, не версия и не устройство:"
     L[Step6_DefPkgs]="Пакеты по умолчанию:"
-    L[Step6_AddPkgs]="Дополнительные пакеты [luci] (Z - Назад)"
-    L[Step6_FileName]="Введите имя файла конфига (без .conf)"
-    L[Step6_Exists]="[!] Файл уже существует!"
-    L[Step6_Overwrite]="Перезаписать? (y/n) [n]"
+    L[Step6_AddPkgs]="Дополнительные пакеты через пробел (Enter: добавить luci, Z: назад)"
+    L[Step6_FileName]="Имя файла без .conf (Enter: имя в скобках, Z: назад)"
+    L[Step6_Exists]="[!] Профиль уже существует:"
+    L[Step6_Overwrite]="Заменить существующий профиль? y: заменить; Enter: сохранить старый и выбрать другое имя"
     L[Step6_Saved]="Конфиг успешно сохранен:"
-    L[FinalAction]="Нажмите Enter для создания нового профиля или '0' для выхода..."
+    L[FinalAction]="Enter: создать ещё один профиль; 0: выйти"
 else
     L[HeaderTitle]="UNIVERSAL Profile Creator (v2.30 UX+)"
     L[StructureLabel]="TYPICAL FIRMWARE FILENAME STRUCTURE:"
@@ -87,14 +87,14 @@ else
     L[Step5_Err]="Error loading profiles.json."
     L[Step6_Title]="Step 6: Finalization"
     L[Step6_ErrIB]="ERROR: ImageBuilder not found!"
-    L[Step6_Mirror]="Select IB download source:"
+    L[Step6_Mirror]="Where should ImageBuilder be downloaded from? Only the download server changes, not the release or device:"
     L[Step6_DefPkgs]="Default packages:"
-    L[Step6_AddPkgs]="Additional packages [luci] (Z - Back)"
-    L[Step6_FileName]="Enter config filename (without .conf)"
-    L[Step6_Exists]="[!] File already exists!"
-    L[Step6_Overwrite]="Overwrite? (y/n) [n]"
+    L[Step6_AddPkgs]="Additional package names separated by spaces (Enter: add luci; Z: go back)"
+    L[Step6_FileName]="Profile filename without .conf (Enter: use the name in brackets; Z: go back)"
+    L[Step6_Exists]="[!] Profile already exists:"
+    L[Step6_Overwrite]="Replace the existing profile? y: replace; Enter: keep it and choose a different name"
     L[Step6_Saved]="Config successfully saved:"
-    L[FinalAction]="Press Enter for new profile or '0' to exit..."
+    L[FinalAction]="Enter: create another profile; 0: exit"
 fi
 for key in "${!L[@]}"; do
     L[$key]=$(hui "Wizard_$key" "${L[$key]}")
@@ -429,7 +429,9 @@ while true; do
                 IB_URL="${FINAL_URL}${ib_file}"
                 if [ "$SOURCE" == "ImmortalWrt" ]; then
                     echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official Official)\n 4. KyaruCloud (CDN)"
-                    read -p "Choice (1-4) [1]: " m_sel
+                    mirror_prompt="Choose 1–4 (Enter: 1, PKU)"
+                    if [ "$Lang" = RU ]; then mirror_prompt="Выберите 1–4 (Enter: 1, PKU)"; fi
+                    read -r -p "$(hui Wizard_MirrorChoice "$mirror_prompt"): " m_sel
                     case "${m_sel:-1}" in
                         2) IB_URL="${IB_URL/downloads.immortalwrt.org/mirrors.sjtug.sjtu.edu.cn/immortalwrt}" ;;
                         3) ;; # Official — не меняем
@@ -437,7 +439,13 @@ while true; do
                         *) IB_URL="${IB_URL/downloads.immortalwrt.org/mirrors.pku.edu.cn/immortalwrt}" ;;
                     esac
                 fi
-            else echo -e "${C_RED}${L[Step6_ErrIB]}${C_RST}"; read; ((STEP--)); continue; fi
+            else
+                echo -e "${C_RED}${L[Step6_ErrIB]}${C_RST}"
+                ib_continue="Press Enter to return to device selection"
+                if [ "$Lang" = RU ]; then ib_continue="Нажмите Enter, чтобы вернуться к выбору устройства"; fi
+                read -r -p "$(hui Wizard_ReturnDevice "$ib_continue") " _
+                ((STEP--)); continue
+            fi
 
             echo -e "${C_GRY}${L[Step6_DefPkgs]}\n$DEF_PKGS\n${C_RST}"
             echo -ne "${C_YEL}${L[Step6_AddPkgs]}: ${C_RST}"
@@ -465,8 +473,8 @@ while true; do
                 [ -z "$input_name" ] && profile_name="$def_name" || profile_name=$(echo "$input_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:]\-\.]+/_/g;s/[^a-z0-9_]//g')
                 conf_path="$PROFILES_DIR/$profile_name.conf"
                 if [ -f "$conf_path" ]; then
-                    echo -e " ${C_YEL}${L[Step6_Exists]}${C_RST}"
-                    read -p " ${L[Step6_Overwrite]} (y/n) [n]: " ovr
+                    echo -e " ${C_YEL}${L[Step6_Exists]} $conf_path${C_RST}"
+                    read -r -p " ${L[Step6_Overwrite]}: " ovr
                     [[ "$ovr" == "y" ]] || continue
                     allow_overwrite=yes
                 fi
@@ -485,4 +493,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=638dff4a8340335cd094d2557361f79d
+# checksum:MD5=436c3119381255399249e19474938495
