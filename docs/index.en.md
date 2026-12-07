@@ -1,6 +1,6 @@
 # file: docs\index.en.md
 <p align="center">
-  <a href="index.md"><b>🇷🇺 Русский</b></a> | <b>🇺🇸 English</b>
+  <a href="index.md"><b>🇷🇺 Русский</b></a> | <b>🇺🇸 English</b> | <a href="index.fa.md"><b>فارسی</b></a> | <a href="index.zh.md"><b>简体中文</b></a>
 </p>
 
 ---
@@ -35,6 +35,9 @@ This is a series of lessons designed to help you master the Universal Builder, f
 8.  [**Lesson 8: Embedding APK/IPK in Image Builder**](./08-ib-apk-import-embed.en.md)
     *   *Adding custom packages in IB mode, automatic APK filename validation, handling noarch/all architectures, and the APK Scanner.*
 
+9.  [**Lesson 9: File Permissions for IB and SB**](./09-file-permissions.en.md)
+    *   *The shared permission policy for overlay files and safe exceptions.*
+
 ## Project Architecture
 
 <picture>
@@ -50,4 +53,4 @@ This is a series of lessons designed to help you master the Universal Builder, f
 ---
 
 [**Project audit**](audit.md#routerfw-project-audit) — repo state, conventions, risks.
-# checksum:MD5=d4a766ec1a4ff025d506ff5e178080d7
+# checksum:MD5=5872cf76ae4240ded050d51ebf35cb56

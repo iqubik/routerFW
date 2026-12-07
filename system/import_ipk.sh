@@ -16,6 +16,10 @@ C_GRY='\033[0;90m'
 C_WHT='\033[1;37m'
 C_RST='\033[0m'
 
+# shellcheck source=system/lang/helper.sh
+source "${BASH_SOURCE[0]%/*}/lang/helper.sh"
+hui_init "${SYS_LANG:-EN}"
+
 # --- ПРОВЕРКА ЗАВИСИМОСТЕЙ ---
 resolve_container_runtime() {
     local requested="${ROUTERFW_CONTAINER_RUNTIME:-auto}"
@@ -52,7 +56,7 @@ CONTAINER_RUNTIME_NAME=""
 
 for cmd in curl jq tar ar date; do
     if ! command -v "$cmd" &> /dev/null; then
-        echo -e "${C_RED}Ошибка: утилита '$cmd' не найдена. Установите её (sudo apt install binutils)${C_RST}"
+        echo -e "${C_RED}$(hui Imp_Dependency "Ошибка: утилита '$cmd' не найдена. Установите её (sudo apt install binutils)" "$cmd")${C_RST}"
         exit 1
     fi
 done
@@ -71,27 +75,27 @@ OVERWRITE_ALL=false
 IMPORTED_COUNT=0
 
 echo -e "\n${C_CYAN}==========================================================${C_RST}"
-echo -e "  IPK IMPORT WIZARD v$SCRIPT_VERSION [$TARGET_ARCH] [Source Mode]"
+echo -e "  $(hui Imp_Title "IPK IMPORT WIZARD v$SCRIPT_VERSION [$TARGET_ARCH] [Source Mode]" "$SCRIPT_VERSION" "$TARGET_ARCH")"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 PROFILE_DISP="${PROFILE_ID:-GLOBAL}"
-echo -ne " [CONTEXT] ${C_GRY}Profile: ${C_WHT}$PROFILE_DISP${C_RST}\n"
+echo -ne " [$(hui Helper_Context CONTEXT)] ${C_GRY}$(hui Imp_Profile "Profile:") ${C_WHT}$PROFILE_DISP${C_RST}\n"
 
-echo -ne " [TARGET]  ${C_GRY}Arch   : ${C_RST}"
+echo -ne " [$(hui Helper_Target TARGET)]  ${C_GRY}$(hui Imp_Architecture "Arch   :") ${C_RST}"
 if [ -n "$TARGET_ARCH" ]; then
     echo -e "${C_GRN}$TARGET_ARCH${C_RST}"
 else
-    echo -e "${C_RED}NOT DEFINED (Validation Disabled)${C_RST}"
+    echo -e "${C_RED}$(hui Imp_Undefined "NOT DEFINED (Validation Disabled)")${C_RST}"
 fi
 
-echo -e " [PATHS]   ${C_GRY}Source : $IPK_DIR${C_RST}"
-echo -e "           ${C_GRY}Output : $OUT_DIR${C_RST}"
-echo -e "           ${C_GRY}Temp   : $TEMP_DIR${C_RST}"
+echo -e " [$(hui Helper_Paths PATHS)]   ${C_GRY}$(hui Imp_Source "Source :") $IPK_DIR${C_RST}"
+echo -e "           ${C_GRY}$(hui Imp_Output "Output :") $OUT_DIR${C_RST}"
+echo -e "           ${C_GRY}$(hui Imp_Temp "Temp   :") $TEMP_DIR${C_RST}"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # --- ПРОВЕРКИ ОКРУЖЕНИЯ ---
 if [ ! -d "$IPK_DIR" ]; then
-    echo -e "${C_YEL}[!] Folder $IPK_DIR not found.${C_RST}"
+    echo -e "${C_YEL}[!] $(hui Imp_NoFolder "Folder $IPK_DIR not found." "$IPK_DIR")${C_RST}"
     exit 0
 fi
 
@@ -101,7 +105,7 @@ IPK_FILES=("$IPK_DIR"/*.ipk "$IPK_DIR"/*.apk)
 shopt -u nullglob
 
 if [ ${#IPK_FILES[@]} -eq 0 ]; then
-    echo -e "${C_YEL}[!] No .ipk or .apk files found in $IPK_DIR${C_RST}"
+    echo -e "${C_YEL}[!] $(hui Imp_NoFiles "No .ipk or .apk files found in $IPK_DIR" "$IPK_DIR")${C_RST}"
     exit 0
 fi
 
@@ -109,7 +113,7 @@ mkdir -p "$OUT_DIR"
 
 for IPK_PATH in "${IPK_FILES[@]}"; do
     IPK_NAME=$(basename "$IPK_PATH")
-    echo -e "${C_CYAN}[+] Processing: $IPK_NAME...${C_RST}"
+    echo -e "${C_CYAN}[+] $(hui Imp_Processing "Processing: $IPK_NAME..." "$IPK_NAME")${C_RST}"
     
     IS_APK=false
     [[ "$IPK_NAME" == *.apk ]] && IS_APK=true
@@ -130,12 +134,12 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
         # 2a. Распаковка APK v3 через выбранный контейнерный runtime.
         if [ -z "$CONTAINER_RUNTIME_BIN" ]; then
             CONTAINER_RUNTIME_BIN="$(resolve_container_runtime)" || {
-                echo -e "${C_RED}Ошибка: Docker/Podman runtime не найден или недоступен.${C_RST}"
+                echo -e "${C_RED}$(hui Imp_Runtime "Ошибка: Docker/Podman runtime не найден или недоступен.")${C_RST}"
                 exit 1
             }
             CONTAINER_RUNTIME_NAME="$(basename "$CONTAINER_RUNTIME_BIN")"
         fi
-        echo -e "    ${C_CYAN}[*] APK v3 detected. Using ${CONTAINER_RUNTIME_BIN} 'apk adbdump'...${C_RST}"
+        echo -e "    ${C_CYAN}[*] $(hui Imp_AdbDump "APK v3 detected. Using ${CONTAINER_RUNTIME_BIN} 'apk adbdump'..." "$CONTAINER_RUNTIME_BIN")${C_RST}"
         
         APK_ABS_DIR=$(cd "$(dirname "$IPK_PATH")" && pwd)
         APK_FILE=$(basename "$IPK_PATH")
@@ -169,9 +173,9 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
             POSTINST_CONTENT=$(echo "$ADBDUMP_OUT" | awk '/^  post-install: \|/ {in_s=1; next} in_s {if (match($0, /^    /)) {sub(/^    /, ""); print} else if ($0 ~ /^[ \t]*$/) {print ""} else if (match($0, /^  [a-z]/)) {in_s=0}}')
             PRERM_CONTENT=$(echo "$ADBDUMP_OUT" | awk '/^  pre-deinstall: \|/ {in_s=1; next} in_s {if (match($0, /^    /)) {sub(/^    /, ""); print} else if ($0 ~ /^[ \t]*$/) {print ""} else if (match($0, /^  [a-z]/)) {in_s=0}}')
             
-            echo -e "    ${C_GRN}[+] Metadata extracted successfully via Docker.${C_RST}"
+            echo -e "    ${C_GRN}[+] $(hui Imp_Metadata "Metadata extracted successfully via Docker.")${C_RST}"
         else
-            echo -e "    ${C_RED}[!] Docker command failed. Fallback to Smart Guess...${C_RST}"
+            echo -e "    ${C_RED}[!] $(hui Imp_DockerFailed "Docker command failed. Fallback to Smart Guess...")${C_RST}"
         fi
     else
         # 2b. Распаковка IPK
@@ -202,7 +206,7 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
 
     # --- 4.5 СМАРТ-ФОЛЛБЕК ---
     if [ -z "$PKG_NAME" ]; then
-        echo -e "    ${C_YEL}[!] Activating Smart Filename Fallback...${C_RST}"
+        echo -e "    ${C_YEL}[!] $(hui Imp_Fallback "Activating Smart Filename Fallback...")${C_RST}"
         if [[ "$IPK_NAME" =~ ^(.*)-v?([0-9].*)\.(apk|ipk)$ ]]; then
             PKG_NAME="${BASH_REMATCH[1]}"
             PKG_VERSION="${BASH_REMATCH[2]}"
@@ -211,7 +215,7 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
             PKG_VERSION="binary"
         fi
         PKG_ARCH=${TARGET_ARCH:-all}
-        echo -e "    ${C_GRN}[+] Guessed Name: $PKG_NAME | Ver: $PKG_VERSION${C_RST}"
+        echo -e "    ${C_GRN}[+] $(hui Imp_Guessed "Guessed Name: $PKG_NAME | Ver: $PKG_VERSION" "$PKG_NAME" "$PKG_VERSION")${C_RST}"
     fi
     [ -z "$PKG_VERSION" ] && PKG_VERSION="binary"
 
@@ -226,22 +230,22 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
 
     # --- 5. ВАЛИДАЦИЯ АРХИТЕКТУРЫ ---
     if [ "$PKG_ARCH" == "all" ] || [ "$PKG_ARCH" == "noarch" ]; then
-        echo -e "    Architecture: $PKG_ARCH (Universal) - ${C_GRN}OK${C_RST}"
+        echo -e "    $(hui Imp_Universal "Architecture: $PKG_ARCH (Universal)" "$PKG_ARCH") - ${C_GRN}OK${C_RST}"
     elif [ -n "$TARGET_ARCH" ]; then
         if [ "$PKG_ARCH" == "$TARGET_ARCH" ]; then
-            echo -e "    Architecture: $PKG_ARCH (Match) - ${C_GRN}OK${C_RST}"
+            echo -e "    $(hui Imp_Match "Architecture: $PKG_ARCH (Match)" "$PKG_ARCH") - ${C_GRN}OK${C_RST}"
         else
             echo -e "    ${C_RED}----------------------------------------------------------"
-            echo -e "    CRITICAL ERROR: ARCHITECTURE MISMATCH!"
-            echo -e "    Package: $PKG_ARCH"
-            echo -e "    Profile: $TARGET_ARCH"
+            echo -e "    $(hui Imp_Mismatch "CRITICAL ERROR: ARCHITECTURE MISMATCH!")"
+            echo -e "    $(hui Imp_Package "Package: $PKG_ARCH" "$PKG_ARCH")"
+            echo -e "    $(hui Imp_ProfileArch "Profile: $TARGET_ARCH" "$TARGET_ARCH")"
             echo -e "    ----------------------------------------------------------${C_RST}"
-            echo -e "    ${C_GRY}[SKIP] Import of $PKG_NAME blocked to prevent bricking.${C_RST}"
+            echo -e "    ${C_GRY}[SKIP] $(hui Imp_Brick "Import of $PKG_NAME blocked to prevent bricking." "$PKG_NAME")${C_RST}"
             continue
         fi
     else
-        echo -e "    Architecture: $PKG_ARCH ${C_YEL}(Unchecked)${C_RST}"
-        echo -ne "    No arch in profile. Continue anyway?[Y/N]: "
+        echo -e "    $(hui Imp_Unchecked "Architecture: $PKG_ARCH ${C_YEL}(Unchecked)" "$PKG_ARCH")${C_RST}"
+        echo -ne "    $(hui Imp_Continue "No arch in profile. Continue anyway?[Y/N]:") "
         read -r confirm
         [[ ! "$confirm" =~ ^[Yy]$ ]] && continue
     fi
@@ -281,12 +285,12 @@ EOP
     TARGET_PKG_DIR="$OUT_DIR/$PKG_NAME"
     if [ -d "$TARGET_PKG_DIR" ]; then
         if [ "$OVERWRITE_ALL" = false ]; then
-            echo -ne "    ${C_GRY}[?] Package '$PKG_NAME' already exists. Overwrite? [Y/N/A]: ${C_RST}"
+            echo -ne "    ${C_GRY}[?] $(hui Imp_Exists "Package '$PKG_NAME' already exists." "$PKG_NAME") $(hui Imp_OverwritePrompt 'Overwrite? [Y/N/A]:') ${C_RST}"
             read -r choice
             case "$choice" in
                 [Aa]) OVERWRITE_ALL=true ;;
                 [Yy]) rm -rf "$TARGET_PKG_DIR" ;;
-                *) echo "    Skipping."; continue ;;
+                *) echo "    $(hui Imp_Skipping "Skipping.")"; continue ;;
             esac
         else
             rm -rf "$TARGET_PKG_DIR"
@@ -369,17 +373,21 @@ EOF
     } > "$TARGET_PKG_DIR/Makefile"
     
     ((IMPORTED_COUNT++))
-    echo -e "    ${C_GRN}[OK] Successfully imported.${C_RST}\n"
+    echo -e "    ${C_GRN}[OK] $(hui Imp_Success "Successfully imported.")${C_RST}\n"
 done
 
 # Очистка
 rm -rf "$TEMP_DIR"
 echo -e "${C_CYAN}==========================================================${C_RST}"
-echo -e "  DONE: $IMPORTED_COUNT packages imported."
-[ -n "$PROFILE_ID" ] && echo -e "  Location: $OUT_DIR"
+echo -e "  $(hui Imp_Done "DONE: $IMPORTED_COUNT packages imported." "$IMPORTED_COUNT")"
+[ -n "$PROFILE_ID" ] && echo -e "  $(hui Imp_Location "Location: $OUT_DIR" "$OUT_DIR")"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # Авто-определение языка для паузы
-[[ "$LANG" == *"ru"* ]] && echo -ne "\n Нажмите Enter..." || echo -ne "\n Press Enter..."
+if [[ "$LANG" == *"ru"* ]]; then
+    echo -ne "\n $(hui Imp_Enter 'Нажмите Enter...')"
+else
+    echo -ne "\n $(hui Imp_Enter 'Press Enter...')"
+fi
 read -r
-# checksum:MD5=6a3056e500fbcde0d6be5b0cae56d389
+# checksum:MD5=0883cd97f0d5f6b43b9f8d8edc8f1a77

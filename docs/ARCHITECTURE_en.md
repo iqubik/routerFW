@@ -61,7 +61,7 @@ START
   ├─ [1] Ctrl+C trap (cleanup_exit → release_locks ALL → rm .docker_tmp/)
   │
   ├─ [2] Language Detector (weighted scoring: LANG env +4, locale +3, timezone +2; in WSL +5 for Get-WinSystemLocale)
-  │        └─ loads system/lang/{ru|en}.env  →  sets L_* / H_* variables
+  │        └─ loads system/lang/{ru|en|fa|zh}.env  →  sets L_* / H_* variables
   │
   ├─ [3] Runtime parse: ROUTERFW_RUNTIME / --runtime / -r → auto, docker, or podman
   │
@@ -140,7 +140,7 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, since v4.70)
   │                when .apk files exist in custom_packages/)
   │           or MANUAL ([S] button in main menu → profile selection)
   │
-  ├─ Parameters:  $1 = PROFILE_ID,  $2 = TARGET_ARCH,  env: APK_SCANNER_LANG=RU|EN
+  ├─ Parameters:  $1 = PROFILE_ID,  $2 = TARGET_ARCH,  env: APK_SCANNER_LANG=RU|EN|FA|ZH
   │        (PowerShell: -ProfileId, -TargetArch, -Lang)
   │
   ├─ [1] Search *.apk in custom_packages/<profile>/
@@ -420,4 +420,4 @@ Packer and unpacker are covered by CI on Linux and Windows: deterministic regene
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=7ea256fa431f4c8cd7281348d2a6f57a
+# checksum:MD5=f4b24912c7f38bc586848cccaa18c078

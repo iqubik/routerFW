@@ -51,19 +51,21 @@ RUNTIME_EXPLICIT=0
 while [ $_i -le 9 ]; do
     _arg="${_cli_args[$_i]}"
     [ -z "$_arg" ] && { ((_i++)); continue; }
-    if [[ "$_arg" == --lang=* ]] && [ ${#_arg} -ge 9 ]; then
+    if [[ "${_arg,,}" == --lang=* ]]; then
         _val="${_arg:7}"
-        if [[ "${_val^^}" == "RU" ]]; then FORCE_LANG="RU"; ((_i++)); continue; fi
-        if [[ "${_val^^}" == "EN" ]]; then FORCE_LANG="EN"; ((_i++)); continue; fi
-        CLI_LANG_ERROR=1
+        case "${_val^^}" in
+            RU|EN|FA|ZH) FORCE_LANG="${_val^^}" ;;
+            *) CLI_LANG_ERROR=1 ;;
+        esac
         ((_i++))
         continue
     fi
-    if [[ "$_arg" == --lang || "$_arg" == -l ]]; then
+    if [[ "${_arg,,}" == --lang || "${_arg,,}" == -l ]]; then
         _next="${_cli_args[$((_i+1))]}"
-        if [[ -n "$_next" && "${_next^^}" == "RU" ]]; then FORCE_LANG="RU"; ((_i+=2)); continue; fi
-        if [[ -n "$_next" && "${_next^^}" == "EN" ]]; then FORCE_LANG="EN"; ((_i+=2)); continue; fi
-        CLI_LANG_ERROR=1
+        case "${_next^^}" in
+            RU|EN|FA|ZH) FORCE_LANG="${_next^^}" ;;
+            *) CLI_LANG_ERROR=1 ;;
+        esac
         [ -n "$_next" ] && ((_i++))
         ((_i++))
         continue
@@ -102,7 +104,8 @@ done
 
 # === ЯЗЫКОВОЙ МОДУЛЬ ===
 # AUTO только если язык не задан из CLI
-[ -z "$FORCE_LANG" ] && FORCE_LANG="AUTO"  # AUTO | RU | EN
+FORCE_LANG="${FORCE_LANG^^}"
+case "$FORCE_LANG" in RU|EN|FA|ZH) ;; *) FORCE_LANG="AUTO" ;; esac
 SYS_LANG="EN"
 ru_score=0
 
@@ -145,8 +148,8 @@ fi
 [ -z "$L_CHK_TZ_RES" ] && L_CHK_TZ_RES="${C_ERR}EN${C_RST}"
 
 # 4. В WSL: системная локаль Windows (5 баллов) — Get-WinSystemLocale отражает язык системы, в отличие от CurrentUICulture (в WSL даёт en)
+_win_locale=""
 if [ $ru_score -lt 5 ] && grep -qi microsoft /proc/version 2>/dev/null; then
-    _win_locale=""
     if command -v powershell.exe >/dev/null 2>&1; then
         _win_locale=$(powershell.exe -NoProfile -NonInteractive -Command '(Get-WinSystemLocale).Name' </dev/null 2>/dev/null | tr -d '\r\n')
     fi
@@ -161,9 +164,31 @@ fi
 # Логика суждения
 if [ $ru_score -ge 5 ]; then SYS_LANG="RU"; fi
 
-# === ПРИНУДИТЕЛЬНЫЙ ПЕРЕКЛЮЧАТЕЛЬ (OVERRIDE) ===
-if [ "$FORCE_LANG" == "RU" ]; then SYS_LANG="RU"; fi
-if [ "$FORCE_LANG" == "EN" ]; then SYS_LANG="EN"; fi
+# Match whole locale tags, not substrings. Do not select Simplified
+# Chinese for zh-TW/HK/MO or Iranian Persian for Dari (fa-AF).
+locale_interface_language() {
+    local tag="${1,,}"
+    tag="${tag%%.*}"
+    tag="${tag%%@*}"
+    tag="${tag//_/-}"
+    case "$tag" in
+        fa|fa-ir) printf '%s' FA ;;
+        zh-cn|zh-sg|zh-hans|zh-hans-*) printf '%s' ZH ;;
+    esac
+}
+
+if [ "$FORCE_LANG" = AUTO ]; then
+    _posix_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
+    _extra_lang=$(locale_interface_language "$_posix_locale")
+    case "${_posix_locale,,}" in
+        ''|c|c.*|posix|en|en[-_]*)
+            [ -n "$_extra_lang" ] || _extra_lang=$(locale_interface_language "$_win_locale") ;;
+    esac
+    [ -z "$_extra_lang" ] || SYS_LANG="$_extra_lang"
+else
+    SYS_LANG="$FORCE_LANG"
+fi
+REQUESTED_LANG="$SYS_LANG"
 
 # === СЛОВАРЬ (DICTIONARY) ===
 load_lang() {
@@ -183,11 +208,23 @@ load_lang() {
     done < "$1"
 }
 
-LANG_FILE="system/lang/${SYS_LANG,,}.env"
-[ ! -f "$LANG_FILE" ] && LANG_FILE="system/lang/en.env"
-load_lang "$LANG_FILE"
-[ -n "${CLI_LANG_ERROR:-}" ] && echo -e "$L_CLI_ERR_LANG" && exit 1
-[ -n "${CLI_RUNTIME_ERROR:-}" ] && echo -e "${C_ERR}[CLI] Invalid --runtime value. Use auto, docker, or podman.${C_RST}" && exit 1
+select_language_dictionary() {
+    SYS_LANG="$REQUESTED_LANG"
+    LANG_FILE="system/lang/${SYS_LANG,,}.env"
+    if [ ! -f "$LANG_FILE" ]; then
+        SYS_LANG=EN
+        LANG_FILE=system/lang/en.env
+    fi
+    export SYS_LANG
+    [ ! -f "$LANG_FILE" ] || load_lang "$LANG_FILE"
+}
+
+select_language_dictionary
+[ -n "${CLI_LANG_ERROR:-}" ] && echo -e "${L_CLI_ERR_LANG:-[CLI] Invalid or missing language. Use RU, EN, FA, or ZH.}" && exit 1
+if [ -n "${CLI_RUNTIME_ERROR:-}" ]; then
+    printf '%s[CLI] %s%s\n' "$C_ERR" "${L_CLI_ERR_RUNTIME:-Invalid --runtime value. Use auto, docker, or podman.}" "$C_RST"
+    exit 1
+fi
 
 # Language detector output — технический вывод детектора, хардкод допустим
 echo -e "${C_LBL}[INIT]${C_RST} Language detector (Weighted Detection)..."
@@ -205,7 +242,7 @@ if [ "$FORCE_LANG" == "AUTO" ]; then
     echo -e "${C_LBL}[INIT]${C_RST} ${L_VERDICT} ${C_OK}${L_LANG_NAME}${C_RST} (Score ${ru_score}/10)"
 else
     # Bootstrap — хардкод "Lang set: FORCE" допустим (информационное сообщение детектора)
-    echo -e "${C_LBL}[INIT]${C_RST} Lang set: ${C_VAL}FORCE ${FORCE_LANG}${C_RST}"
+    echo -e "${C_LBL}[INIT]${C_RST} Lang set: ${C_VAL}FORCE ${SYS_LANG}${C_RST}"
 fi
 echo ""
 
@@ -366,7 +403,7 @@ run_compose_interactive() {
     elif ( : <>/dev/tty ) 2>/dev/null; then
         run_compose "$base" "$@" </dev/tty >/dev/tty
     else
-        echo "[ERROR] Interactive container requires a terminal. Run routerFW in a terminal (not via a pipe or headless runner)." >&2
+        printf '[ERROR] %s\n' "${L_TERM_REQUIRED:-Interactive container requires a terminal. Run routerFW in a terminal, not through a pipe or headless runner.}" >&2
         return 1
     fi
 }
@@ -598,7 +635,7 @@ resolve_runtime() {
             RUNTIME_STRICT_PROBE=1 try_runtime_candidate "$ROUTERFW_RUNTIME" && return 0
             ;;
         *)
-            echo -e "${C_ERR}[CLI] Invalid runtime '${ROUTERFW_RUNTIME}'. Use auto, docker, or podman.${C_RST}"
+            printf '%s\n' "${C_ERR}[CLI] ${L_CLI_ERR_RUNTIME:-Invalid --runtime value. Use auto, docker, or podman.} [${ROUTERFW_RUNTIME}]${C_RST}"
             exit 1
             ;;
     esac
@@ -731,6 +768,11 @@ NEED_UNPACKER=0
 if [[ -z "${ROUTERFW_TEST_MODE:-}" ]] && [ "$NEED_UNPACKER" -eq 1 ] && [ -f "_unpacker.sh" ]; then
     echo -e "$L_INIT_UNPACK"
     bash _unpacker.sh
+    select_language_dictionary
+fi
+# Do not trigger an old unpacker just to look for a new optional dictionary.
+if [[ "$REQUESTED_LANG" =~ ^(FA|ZH)$ && "$SYS_LANG" != "$REQUESTED_LANG" ]]; then
+    printf '[WARN] Missing locale dictionary for %s; using EN.\n' "$REQUESTED_LANG" >&2
 fi
 
 # === 1. ИНИЦИАЛИЗАЦИЯ ПАПОК ===
@@ -863,15 +905,15 @@ build_routine() {
     # === APK SCANNER (только IB, только если есть .apk) ===
     if [ "$BUILD_MODE" == "IMAGE" ]; then
         if [ -d "$HOST_PKGS_DIR" ] && ls "$HOST_PKGS_DIR"/*.apk 1>/dev/null 2>&1; then
-            echo -e "${C_CYAN}[*] APK files detected. Running scanner...${C_RST}"
+            echo -e "${C_CYAN}[*] ${L_APK_FOUND:-APK files detected. Running scanner...}${C_RST}"
             # Извлекаем SRC_ARCH из конфига (как в ручном режиме)
             local pkg_arch=$(grep "SRC_ARCH=" "profiles/$conf_file" | sed 's/SRC_ARCH=//;s/"//g' | tr -d '\r')
             export APK_SCANNER_LANG="$SYS_LANG"
             ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$p_id" "$pkg_arch" || {
-                echo -e "${C_YEL}[!] Scanner found issues. Continue anyway? [Y/n]: ${C_RST}"
+                echo -e "${C_YEL}[!] ${L_APK_ISSUES:-Scanner found issues. Continue anyway? [Y/n]}: ${C_RST}"
                 read -r scan_choice
                 if [[ "$scan_choice" =~ ^[Nn]$ ]]; then
-                    echo -e "${C_YEL}Build cancelled.${C_RST}"
+                    echo -e "${C_YEL}${L_APK_CANCELLED:-Build cancelled.}${C_RST}"
                     return 1
                 fi
             }
@@ -1096,7 +1138,7 @@ run_build_all() {
                 running_names+="${pid_map[$pid]} "
             done
             [ ${#running_names} -gt 60 ] && running_names="${running_names:0:57}..."
-            printf "\r${C_LBL}[%s]${C_RST} ${L_WAITING_FOR_BUILDS} (%d left): ${C_VAL}%-60s${C_RST}" "${spinner[$spin_idx]}" "${#pids[@]}" "$running_names"
+            printf '\r%s[%s]%s %s (%d left): %s%-60s%s' "$C_LBL" "${spinner[$spin_idx]}" "$C_RST" "$L_WAITING_FOR_BUILDS" "${#pids[@]}" "$C_VAL" "$running_names" "$C_RST"
         fi
         sleep 0.5
         spin_idx=$(((spin_idx + 1) % 4))
@@ -1330,6 +1372,12 @@ run_menuconfig() {
     export HOST_OUTPUT_DIR="$out_path"
     export HOST_PKGS_DIR="./src_packages/$p_id"
 
+    # Quote localized strings as shell data before writing the runner.
+    local text_key
+    for text_key in L_K_SAVE L_K_SAVED L_K_STR L_K_EMPTY_DIFF L_K_FINAL L_K_STAY L_K_SHELL_H1 L_K_SHELL_H2 L_K_SHELL_H3; do
+        declare "q_$text_key"
+        printf -v "q_$text_key" '%q' "${!text_key}"
+    done
     # 3. Создаем скрипт-раннер
     cat <<EOF > "$out_path/_menuconfig_runner.sh"
 #!/bin/bash
@@ -1430,28 +1478,27 @@ echo "[START] Launching Menuconfig UI..."
 make menuconfig
 
 # --- 5. Save ---
-echo "$L_K_SAVE"
+printf '%s\n' $q_L_K_SAVE
 make defconfig > /dev/null
 ./scripts/diffconfig.sh > /tmp/compact_config
 if [ -s /tmp/compact_config ]; then
     cp /tmp/compact_config /output/manual_config
     L_COUNT=\$(cat /output/manual_config | wc -l)
-    echo -e "\033[92m[SUCCESS]\033[0m $L_K_SAVED: \033[93m\$L_COUNT\033[0m $L_K_STR."
+    printf '\033[92m[SUCCESS]\033[0m %s: \033[93m%s\033[0m %s.\n' $q_L_K_SAVED "\$L_COUNT" $q_L_K_STR
 else
-    echo -e "\033[91m[WARNING]\033[0m $L_K_EMPTY_DIFF"
+    printf '\033[91m[WARNING]\033[0m %s\n' $q_L_K_EMPTY_DIFF
     cp .config /output/manual_config
 fi
 chmod 666 /output/manual_config
 touch /output/manual_config
 
 # --- 6. Interactive Shell Option ---
-printf "\n\033[92m[SUCCESS]\033[0m $L_K_FINAL \n"
-read -p "$L_K_STAY " stay
+printf '\n\033[92m[SUCCESS]\033[0m %s \n' $q_L_K_FINAL
+read -r -p $q_L_K_STAY" " stay
 if [[ "\$stay" =~ ^[Yy]$ ]]; then
-    echo -e "\n\033[92m$L_K_SHELL_H1: \$(pwd)\033[0m"
+    printf '\n\033[92m%s: %s\033[0m\n' $q_L_K_SHELL_H1 "\$(pwd)"
     echo -e "----------------------------------------------------------"
-    echo -e "$L_K_SHELL_H2"
-    echo -e "$L_K_SHELL_H3"
+    printf '%s\n' $q_L_K_SHELL_H2 $q_L_K_SHELL_H3
     echo -e "----------------------------------------------------------\n"
     /bin/bash
 fi
@@ -2273,7 +2320,7 @@ while true; do
         printf "    ${C_LBL}[${C_KEY}K${C_LBL}] %s   ${C_LBL}[${C_KEY}I${C_LBL}] %s${C_RST}\n" "${L_BTN_MENUCONFIG}" "${L_BTN_IPK}"
     fi
     if [ "$BUILD_MODE" != "SOURCE" ]; then
-        printf "    ${C_LBL}[${C_KEY}S${C_LBL}] %s${C_RST}\n" "APK Scanner"
+        printf "    ${C_LBL}[${C_KEY}S${C_LBL}] %s${C_RST}\n" "${L_APK_MENU:-APK Scanner}"
     fi
     echo ""
 
@@ -2296,7 +2343,7 @@ while true; do
             if [ "$BUILD_MODE" == "SOURCE" ]; then continue; fi
             clear
             echo -e "${C_CYAN}==========================================================${C_RST}"
-            echo -e "  APK SCANNER — Select Profile"
+            printf '  %s\n' "${L_APK_SELECT_PROFILE:-APK Scanner: Select Profile}"
             echo -e "${C_CYAN}==========================================================${C_RST}"
             echo ""
             for ((i=1; i<=count; i++)); do
@@ -2306,7 +2353,7 @@ while true; do
             echo ""
             echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
             echo ""
-            read -p "  Profile ID: " s_choice
+            read -r -p "  ${L_APK_PROFILE_ID:-Profile ID}: " s_choice
             if [[ "$s_choice" =~ ^[0-9]+$ ]] && [ "$s_choice" -le "$count" ] && [ "$s_choice" -gt 0 ]; then
                 sel_conf="${profiles[$s_choice]}"
                 sel_id="${sel_conf%.conf}"
@@ -2462,4 +2509,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=8b881f902f481afaa5d98794660798ed
+# checksum:MD5=ebc88012ccaaff1f1308ad6e5e56c0d6

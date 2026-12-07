@@ -5,7 +5,7 @@
 </picture>
 
 # Language / Язык
-[🇷🇺 Русский язык](README.md) | [🇺🇸 English]
+[🇷🇺 Русский язык](README.md) | [🇺🇸 English] | [فارسی](README.fa.md) | [简体中文](README.zh.md)
 
 # 🚀 OpenWrtFW Builder v4.71+ (Image + Source) + IPK/APK Injection
 
@@ -76,7 +76,7 @@ Built-in scanner for automatic validation and renaming of `.apk` files before bu
 You can run the builder with arguments **without entering the interactive menu** (Windows: `_Builder.bat`, Linux: `_Builder.sh`).
 
 ### Interface language
-*   **`--lang=RU`** / **`--lang=EN`** or **`-l RU`** / **`-l EN`** — force interface language (any position on the command line). Without the key — auto-detection from the system.
+*   **`--lang=RU`**, **`--lang=EN`**, **`--lang=FA`** (فارسی) or **`--lang=ZH`** (简体中文). The short form is `-l FA` or `-l ZH`; language flags work in any position. With no flag, the builder detects the system locale. The terminal must support the script/font used; for Persian, use one with right-to-left rendering.
 
 ### Trusted profile and package model
 *   `profiles/*.conf` files are treated as **trusted input**: the builder consumes values from the profile and related shell-side resources. Do not run third-party `.conf`, `hooks.sh`, patches, or packages without reviewing them first.
@@ -437,4 +437,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=3ab53d207db500a2f086aefb4dbfb9e4
+# checksum:MD5=a22e9874f87e6b2e67539246dca0c61b

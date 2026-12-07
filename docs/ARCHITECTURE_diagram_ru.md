@@ -137,7 +137,7 @@ flowchart TD
 | `check-clear` | — | `[<id>]` | Очистить checksum:MD5 из всех файлов или одного профиля |
 | `help` | `-h`, `--help` | — | Справка по ключам и выход |
 
-**Язык интерфейса:** `--lang=RU` / `--lang=EN` или `-l RU` / `-l EN` (в любой позиции). Без ключа — автоопределение по системе.
+**Язык интерфейса:** `--lang=RU`, `--lang=EN`, `--lang=FA` или `--lang=ZH` (также `-l FA`, в любой позиции). Без ключа язык определяется автоматически.
 
 **Позиционный вызов:** `_Builder.bat 2` трактуется как `build 2` (режим по умолчанию — IB). Регистр команд не учитывается.
 
@@ -152,7 +152,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     S_START([APK Scanner\napk_scanner.sh / .ps1])
-    S_START --> S_LANG[Язык: APK_SCANNER_LANG=RU/EN\nили -Lang параметр]
+    S_START --> S_LANG[Язык: APK_SCANNER_LANG=RU/EN/FA/ZH\nили -Lang параметр]
     S_LANG --> S_PARAMS[Вход: PROFILE_ID, TARGET_ARCH]
     S_PARAMS --> S_SCAN{*.apk в\ncustom_packages/<profile>/ ?}
     S_SCAN --> |нет| S_EXIT_OK[exit 0 — тихо]
@@ -331,4 +331,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=40f9907632ea1ebb3ec0538a47c4ebf9
+# checksum:MD5=e13be3edc29d609ab610e30a0b0b3add

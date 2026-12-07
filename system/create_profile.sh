@@ -15,16 +15,6 @@ C_GRY='\033[0;90m'
 C_MAG='\033[0;35m'
 C_RST='\033[0m'
 
-# --- ПРОВЕРКА ЗАВИСИМОСТЕЙ ---
-if [ "${1:-}" != --contract-test ]; then
-for cmd in curl jq; do
-    if ! command -v $cmd &> /dev/null; then
-        echo -e "${C_RED}Error: '$cmd' not found. Install it (sudo apt install $cmd)${C_RST}"
-        exit 1
-    fi
-done
-fi
-
 # --- ЛОКАЛИЗАЦИЯ ---
 FORCE_LANG="AUTO"
 # Простая проверка локали в Linux
@@ -34,6 +24,20 @@ DetectedLang="EN"
 if [ "$FORCE_LANG" != "AUTO" ]; then Lang="$FORCE_LANG"
 elif [ -n "$SYS_LANG" ]; then Lang="$SYS_LANG"
 else Lang="$DetectedLang"; fi
+
+# shellcheck source=system/lang/helper.sh
+source "${BASH_SOURCE[0]%/*}/lang/helper.sh"
+hui_init "$Lang"
+
+# --- ПРОВЕРКА ЗАВИСИМОСТЕЙ ---
+if [ "${1:-}" != --contract-test ]; then
+for cmd in curl jq; do
+    if ! command -v $cmd &> /dev/null; then
+        echo -e "${C_RED}$(hui Wizard_Dependency "Error: '$cmd' not found. Install it (sudo apt install $cmd)" "$cmd")${C_RST}"
+        exit 1
+    fi
+done
+fi
 
 # --- СЛОВАРЬ ---
 declare -A L
@@ -92,6 +96,10 @@ else
     L[Step6_Saved]="Config successfully saved:"
     L[FinalAction]="Press Enter for new profile or '0' to exit..."
 fi
+for key in "${!L[@]}"; do
+    L[$key]=$(hui "Wizard_$key" "${L[$key]}")
+done
+[[ "${L[PathLabel]}" == *" " ]] || L[PathLabel]+=" "
 
 # --- ИНИЦИАЛИЗАЦИЯ ---
 PROFILES_DIR="./profiles"
@@ -175,7 +183,7 @@ source_details() {
     case "$1" in
         OpenWrt) printf '%s\n' 'https://downloads.openwrt.org' 'https://github.com/openwrt/openwrt.git' ;;
         ImmortalWrt) printf '%s\n' 'https://downloads.immortalwrt.org' 'https://github.com/immortalwrt/immortalwrt.git' ;;
-        *) echo "Unsupported firmware source: $1" >&2; return 2 ;;
+        *) printf '%s\n' "$(hui Wizard_SourceUnsupported "Unsupported firmware source: $1" "$1")" >&2; return 2 ;;
     esac
 }
 
@@ -184,7 +192,7 @@ target_arch() {
         ramips) echo mipsel_24kc ;;
         ath79|ar71xx|lantiq|realtek) echo mips_24kc ;;
         x86) [ "$2" = 64 ] && echo x86_64 || echo i386_pentium4 ;;
-        mediatek) [[ "$2" =~ mt798|mt7622|filogic ]] && echo aarch64_cortex-a53 || { [ "$2" = mt7623 ] && echo arm_cortex-a7_neon-vfpv4 || { echo "Unsupported target architecture: $1/$2" >&2; return 2; }; } ;;
+        mediatek) [[ "$2" =~ mt798|mt7622|filogic ]] && echo aarch64_cortex-a53 || { [ "$2" = mt7623 ] && echo arm_cortex-a7_neon-vfpv4 || { printf '%s\n' "$(hui Wizard_TargetUnsupported "Unsupported target architecture: $1/$2" "$1" "$2")" >&2; return 2; }; } ;;
         mvebu) [ "$2" = cortexa72 ] && echo aarch64_cortex-a72 || echo arm_cortex-a9_vfpv3-d16 ;;
         ipq40xx) echo arm_cortex-a7_neon-vfpv4 ;;
         ipq806x) echo arm_cortex-a15_neon-vfpv4 ;;
@@ -193,7 +201,7 @@ target_arch() {
         sunxi) echo arm_cortex-a7_neon-vfpv4 ;;
         layerscape) [ "$2" = 64b ] && echo aarch64_generic || echo arm_cortex-a7_neon-vfpv4 ;;
         *64*) echo aarch64_generic ;;
-        *) echo "Unsupported target architecture: $1/$2" >&2; return 2 ;;
+        *) printf '%s\n' "$(hui Wizard_TargetUnsupported "Unsupported target architecture: $1/$2" "$1" "$2")" >&2; return 2 ;;
     esac
 }
 
@@ -275,14 +283,14 @@ EOF
 
 write_profile_safely() {
     local path="$1" content="$2" allow_overwrite="${3:-no}" tmp_file
-    [ -d "$(dirname "$path")" ] || { echo 'Profile output directory is missing' >&2; return 2; }
-    [ ! -e "$path" ] || [ "$allow_overwrite" = yes ] || { echo 'Profile already exists; overwrite was not authorized' >&2; return 2; }
+    [ -d "$(dirname "$path")" ] || { printf '%s\n' "$(hui Wizard_NoOutputDirectory "Profile output directory is missing")" >&2; return 2; }
+    [ ! -e "$path" ] || [ "$allow_overwrite" = yes ] || { printf '%s\n' "$(hui Wizard_OverwriteUnauthorized "Profile already exists; overwrite was not authorized")" >&2; return 2; }
     tmp_file=$(mktemp "${path}.tmp.XXXXXX") || return 2
     if ! printf '%s\n' "$content" >"$tmp_file"; then rm -f -- "$tmp_file"; return 2; fi
     if [ "$allow_overwrite" = yes ]; then
         mv -f -- "$tmp_file" "$path"
     else
-        if ! ln -- "$tmp_file" "$path"; then rm -f -- "$tmp_file"; echo 'Profile already exists; overwrite was not authorized' >&2; return 2; fi
+        if ! ln -- "$tmp_file" "$path"; then rm -f -- "$tmp_file"; printf '%s\n' "$(hui Wizard_OverwriteUnauthorized "Profile already exists; overwrite was not authorized")" >&2; return 2; fi
         rm -f -- "$tmp_file"
     fi
 }
@@ -420,7 +428,7 @@ while true; do
             if [ -n "$ib_file" ]; then
                 IB_URL="${FINAL_URL}${ib_file}"
                 if [ "$SOURCE" == "ImmortalWrt" ]; then
-                    echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. Official\n 4. KyaruCloud (CDN)"
+                    echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official Official)\n 4. KyaruCloud (CDN)"
                     read -p "Choice (1-4) [1]: " m_sel
                     case "${m_sel:-1}" in
                         2) IB_URL="${IB_URL/downloads.immortalwrt.org/mirrors.sjtug.sjtu.edu.cn/immortalwrt}" ;;
@@ -441,7 +449,7 @@ while true; do
             FINAL_COMMON_LIST=$(echo "$DEF_PKGS $extra" | xargs -n1 | sort -u | xargs)
 
             # Полный Маппинг архитектуры (Mirror PS1)
-            ARCH=$(target_arch "$TARGET" "$SUBTARGET") || { echo -e "${C_RED}Unsupported architecture; profile not written.${C_RST}"; ((STEP--)); continue; }
+            ARCH=$(target_arch "$TARGET" "$SUBTARGET") || { echo -e "${C_RED}$(hui Wizard_UnsupportedArch "Unsupported architecture; profile not written.")${C_RST}"; ((STEP--)); continue; }
 
             # Имя файла (Полное)
             ver_clean=$(echo "$RELEASE" | sed 's/\.//g;s/snapshots/snap/')
@@ -467,8 +475,8 @@ while true; do
 
             branch=$([ "$RELEASE" == "snapshots" ] && echo "master" || echo "v$RELEASE")
 
-            content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}Profile render failed${C_RST}"; ((STEP--)); continue; }
-            write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}Profile save failed${C_RST}"; continue; }
+            content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}$(hui Wizard_RenderFailed "Profile render failed")${C_RST}"; ((STEP--)); continue; }
+            write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}$(hui Wizard_SaveFailed "Profile save failed")${C_RST}"; continue; }
             echo -e "\n${C_GRN}[OK] ${L[Step6_Saved]} $conf_path${C_RST}"
             echo -e "\n${L[FinalAction]}"
             read -r final_act
@@ -477,4 +485,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=0eed953eb6d92db7d9a4f8ae2ea1a5b1
+# checksum:MD5=638dff4a8340335cd094d2557361f79d

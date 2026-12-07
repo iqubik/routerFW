@@ -29,7 +29,7 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # --- БЛОК ЛОКАЛИЗАЦИИ ---
-$FORCE_LANG = "AUTO" # Варианты: AUTO, RU, EN
+$FORCE_LANG = "AUTO" # AUTO, RU, EN, FA, ZH
 $ru_score = 0
 try {
     $uiLang = Get-ItemProperty "HKCU:\Control Panel\Desktop" -Name PreferredUILanguages -ErrorAction SilentlyContinue
@@ -50,6 +50,9 @@ if ($FORCE_LANG -ne "AUTO") {
 } else {
     $Lang = $DetectedLang
 }
+
+. (Join-Path $PSScriptRoot 'lang/helper.ps1')
+Initialize-HelperMessages $Lang
 
 # --- СЛОВАРЬ (DICTIONARY) ---
 $L = @{}
@@ -109,6 +112,11 @@ if ($Lang -eq "RU") {
     $L.FinalAction    = "Press Enter for new profile or '0' to exit..."
 }
 
+foreach ($key in @($L.Keys)) {
+    $L[$key] = Get-HelperText "Wizard_$key" $L[$key]
+}
+if (-not $L.PathLabel.EndsWith(" ")) { $L.PathLabel += " " }
+
 # --- INIT ---
 $ProfilesDir = Join-Path (Split-Path -Parent $PSScriptRoot) "profiles"
 # Создаем рабочую папку для профилей, если её нет
@@ -140,7 +148,8 @@ function Show-Header {
         Название текущего шага для заголовка.
     #>
     param([string]$StepName, [int]$StepNum)
-    Clear-Host
+    # Clear-Host throws "Invalid handle" when stdout is redirected (pipes, test runners).
+    if (-not [Console]::IsOutputRedirected) { Clear-Host }
     Write-Host "==========================================================================" -ForegroundColor Cyan
     Write-Host "  $($L.HeaderTitle) [$Lang]" -ForegroundColor Cyan
     Write-Host "  $StepName" -ForegroundColor Yellow
@@ -223,17 +232,17 @@ function Get-SourceDetails($Source) {
     switch ($Source) {
         "OpenWrt" { return @{ BaseUrl = "https://downloads.openwrt.org"; RepoUrl = "https://github.com/openwrt/openwrt.git" } }
         "ImmortalWrt" { return @{ BaseUrl = "https://downloads.immortalwrt.org"; RepoUrl = "https://github.com/immortalwrt/immortalwrt.git" } }
-        default { throw "Unsupported firmware source: $Source" }
+        default { throw (Get-HelperText Wizard_SourceUnsupported "Unsupported firmware source: $Source" @($Source)) }
     }
 }
 
 function Get-ProfilePackages($Data, [string]$ModelID) {
     if (-not $Data -or -not ($Data.default_packages -is [array]) -or -not $Data.profiles -or
-        -not $Data.profiles.PSObject.Properties[$ModelID]) { throw "Invalid profiles.json or missing profile: $ModelID" }
+        -not $Data.profiles.PSObject.Properties[$ModelID]) { throw (Get-HelperText Wizard_NoProfile "Invalid profiles.json or missing profile: $ModelID" @($ModelID)) }
     $profile = $Data.profiles.PSObject.Properties[$ModelID].Value
     $devicePackages = @($profile.device_packages | Where-Object { $_ -is [string] })
     if ($profile.device_packages -and $devicePackages.Count -ne @($profile.device_packages).Count) {
-        throw "Invalid device_packages for profile: $ModelID"
+        throw (Get-HelperText Wizard_DevicePackages "Invalid device_packages for profile: $ModelID" @($ModelID))
     }
     $remove = @($devicePackages | Where-Object { $_.StartsWith('-') } | ForEach-Object { $_.Substring(1) })
     $add = @($devicePackages | Where-Object { -not $_.StartsWith('-') })
@@ -275,13 +284,13 @@ function Get-TargetArch([string]$Target, [string]$Subtarget) {
         '*64*' { 'aarch64_generic' }
         default { $null }
     }
-    if ([string]::IsNullOrWhiteSpace($arch)) { throw "Unsupported target architecture: $Target/$Subtarget" }
+    if ([string]::IsNullOrWhiteSpace($arch)) { throw (Get-HelperText Wizard_TargetUnsupported "Unsupported target architecture: $Target/$Subtarget" @($Target, $Subtarget)) }
     return $arch
 }
 
 function Get-ImageBuilderUrl([string]$Source, [string]$FinalUrl, [string]$Html, [string]$Mirror) {
     $match = [regex]::Match($Html, 'href="((openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst))"')
-    if (-not $match.Success) { throw "ImageBuilder archive is missing" }
+    if (-not $match.Success) { throw (Get-HelperText Wizard_NoImageBuilder "ImageBuilder archive is missing") }
     $url = "$FinalUrl$($match.Groups[1].Value)"
     if ($Source -eq "ImmortalWrt") {
         switch ($Mirror) {
@@ -299,7 +308,7 @@ function Normalize-ProfileName([string]$Value, [string]$Default) {
         $Value.Trim().ToLower() -replace '[\s\-\.]+', '_' -replace '[^a-z0-9_]', ''
     }
     if ([string]::IsNullOrWhiteSpace($name) -or $name -eq '.' -or $name -eq '..') {
-        throw "Profile name must contain at least one ASCII letter, digit, or underscore"
+        throw (Get-HelperText Wizard_BadName "Profile name must contain at least one ASCII letter, digit, or underscore")
     }
     return $name
 }
@@ -375,9 +384,9 @@ CONFIG_CCACHE_DIR="/ccache"'
 }
 
 function Write-ProfileSafely([string]$Path, [string]$Content, [switch]$AllowOverwrite) {
-    if ((Test-Path -LiteralPath $Path) -and -not $AllowOverwrite) { throw "Profile already exists; overwrite was not authorized" }
+    if ((Test-Path -LiteralPath $Path) -and -not $AllowOverwrite) { throw (Get-HelperText Wizard_OverwriteUnauthorized "Profile already exists; overwrite was not authorized") }
     $parent = Split-Path -Parent $Path
-    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw "Profile output directory is missing" }
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw (Get-HelperText Wizard_NoOutputDirectory "Profile output directory is missing") }
     $temporaryPath = Join-Path $parent ("." + [System.IO.Path]::GetFileName($Path) + "." + [guid]::NewGuid().ToString("N") + ".tmp")
     try {
         [System.IO.File]::WriteAllText($temporaryPath, $Content, (New-Object System.Text.UTF8Encoding($false)))
@@ -569,8 +578,8 @@ $Step = 1
                 if ($folderHtml -match 'href="((openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst))"') {
                     $mirror = "official"
                     if ($GlobalState.Source -eq "ImmortalWrt") {
-                        Write-Host "$($L.Step6_Mirror)`n 1. PKU (mirrors.pku.edu.cn)`n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)`n 3. Official`n 4. KyaruCloud (CDN)" -ForegroundColor Yellow
-                        $mirrorSel = Read-Host "`n$($L.PromptSelect) (1-4) [Default: 1]"
+                        Write-Host "$($L.Step6_Mirror)`n 1. PKU (mirrors.pku.edu.cn)`n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)`n 3. $(Get-HelperText Wizard_Official Official)`n 4. KyaruCloud (CDN)" -ForegroundColor Yellow
+                        $mirrorSel = Read-Host "`n$($L.PromptSelect) (1-4) [$(Get-HelperText Wizard_Default Default): 1]"
                         $mirror = switch ($mirrorSel) { '2' { 'sjtu' } '3' { 'official' } '4' { 'kyaru' } default { 'pku' } }
                     }
                     $GlobalState.IBUrl = Get-ImageBuilderUrl $GlobalState.Source $GlobalState.FinalUrl $folderHtml $mirror
@@ -635,8 +644,11 @@ $Step = 1
             } # <-- Закрывает Шаг 6
         } # <-- Закрывает Switch
     } catch {
-        Write-Host "`nFATAL ERROR: $($_.Exception.Message)" -ForegroundColor Red
-        Read-Host "Press Enter to retry..."
+        Write-Host "`n$(Get-HelperText Wizard_Fatal "FATAL ERROR: $($_.Exception.Message)" @($_.Exception.Message))" -ForegroundColor Red
+        # Redirected stdin has no interactive user and reaches EOF immediately.
+        # Prompting for a retry would spin forever, so fail closed instead.
+        if ([Console]::IsInputRedirected) { exit 1 }
+        Read-Host (Get-HelperText Wizard_Retry "Press Enter to retry...")
     }
 } # <-- Закрывает While
-# checksum:MD5=71ef79772085eee3f547e9b39c5c3fb2
+# checksum:MD5=e253177f4cab567745019fe6aeaca846

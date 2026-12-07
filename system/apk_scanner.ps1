@@ -46,6 +46,9 @@ $ContainerRuntime = $null
 $IsPodmanRuntime = $false
 
 # --- ЯЗЫК (передаётся от билдера) ---
+. (Join-Path $PSScriptRoot 'lang/helper.ps1')
+if (-not $Lang) { $Lang = $env:SYS_LANG }
+Initialize-HelperMessages $Lang
 $IsRU = ($Lang -eq "RU")
 
 if ($IsRU) {
@@ -88,6 +91,25 @@ if ($IsRU) {
     $T_RENAME_FAIL = "Failed to rename"
 }
 
+$T_SCAN_TITLE = Get-HelperText Scan_Title $T_SCAN_TITLE
+$T_SCANNING = Get-HelperText Scan_Scanning $T_SCANNING
+$T_NO_FILES = Get-HelperText Scan_NoFiles $T_NO_FILES
+$T_PARSE_FAIL = Get-HelperText Scan_ParseFail $T_PARSE_FAIL
+$T_ARCH_UNIV = Get-HelperText Scan_Universal $T_ARCH_UNIV
+$T_ARCH_MATCH = Get-HelperText Scan_Match $T_ARCH_MATCH
+$T_ARCH_WARN = Get-HelperText Scan_ArchWarn $T_ARCH_WARN
+$T_ARCH_DETAIL = Get-HelperText Scan_ArchDetail $T_ARCH_DETAIL
+$T_NAME_OK = Get-HelperText Scan_NameOk $T_NAME_OK
+$T_NAME_WARN = Get-HelperText Scan_NameWarn $T_NAME_WARN
+$T_NAME_FILE = Get-HelperText Scan_NameFile $T_NAME_FILE
+$T_NAME_INT = Get-HelperText Scan_NameInternal $T_NAME_INT
+$T_RENAME_PMT = Get-HelperText Scan_RenamePrompt $T_RENAME_PMT
+$T_RENAMED = Get-HelperText Scan_Renamed $T_RENAMED
+$T_SKIPPED = Get-HelperText Scan_Skipped $T_SKIPPED
+$T_DONE = Get-HelperText Scan_DonePs $T_DONE
+$T_NOT_FOUND = Get-HelperText Scan_NotFound $T_NOT_FOUND
+$T_RENAME_FAIL = Get-HelperText Scan_RenameFail $T_RENAME_FAIL
+
 # --- ПУТИ ---
 if ($ProfileID -ne "") {
     $apkDir = "custom_packages\$ProfileID"
@@ -100,20 +122,20 @@ Write-Host "`n==========================================================" -Foreg
 Write-Host "  $T_SCAN_TITLE v$ScriptVersion" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 $profDisp = if ($ProfileID) { $ProfileID } else { "GLOBAL" }
-Write-Host "[TARGET]  " -NoNewline -ForegroundColor Cyan
-Write-Host "Profile: " -NoNewline -ForegroundColor Gray
+Write-Host "[$(Get-HelperText Helper_Target TARGET)]  " -NoNewline -ForegroundColor Cyan
+Write-Host "$(Get-HelperText Scan_Profile 'Profile:') " -NoNewline -ForegroundColor Gray
 Write-Host "$profDisp" -ForegroundColor White
 Write-Host "          " -NoNewline -ForegroundColor Cyan
-Write-Host "Arch   : " -NoNewline -ForegroundColor Gray
+Write-Host "$(Get-HelperText Scan_Architecture 'Arch   :') " -NoNewline -ForegroundColor Gray
 Write-Host "$(if ($TargetArch) { $TargetArch } else { $T_NOT_FOUND })" -ForegroundColor White
-Write-Host "[PATHS]   " -NoNewline -ForegroundColor Cyan
-Write-Host "Source : " -NoNewline -ForegroundColor Gray
+Write-Host "[$(Get-HelperText Helper_Paths PATHS)]   " -NoNewline -ForegroundColor Cyan
+Write-Host "$(Get-HelperText Scan_Source 'Source :') " -NoNewline -ForegroundColor Gray
 Write-Host "$apkDir" -ForegroundColor Gray
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # --- ПРОВЕРКА ---
 if (-not (Test-Path $apkDir)) {
-    Write-Host "[!] $apkDir $T_NOT_FOUND." -ForegroundColor Yellow
+    Write-Host "[!] $(Get-HelperText Scan_MissingPath "$apkDir $T_NOT_FOUND." @($apkDir))" -ForegroundColor Yellow
     exit 0
 }
 
@@ -125,13 +147,13 @@ if ($apkFiles.Count -eq 0) {
 
 $ContainerRuntime = Resolve-ContainerRuntime
 if (-not $ContainerRuntime) {
-    Write-Host "[ERROR] Docker/Podman runtime is not available." -ForegroundColor Red
+    Write-Host "[ERROR] $(Get-HelperText Scan_Runtime "Docker/Podman runtime is not available.")" -ForegroundColor Red
     exit 1
 }
 $ContainerRuntimeName = Split-Path -Leaf $ContainerRuntime
 $IsPodmanRuntime = ($ContainerRuntimeName -match '^podman(\.exe)?$')
 
-Write-Host "[*] $T_SCANNING $apkDir ($($apkFiles.Count) files)" -ForegroundColor Cyan
+Write-Host "[*] $T_SCANNING $apkDir ($(Get-HelperText Scan_Files "$($apkFiles.Count) files" @($apkFiles.Count)))" -ForegroundColor Cyan
 Write-Host ""
 
 $scanned  = 0
@@ -232,7 +254,7 @@ foreach ($apk in $apkFiles) {
             $warnings++
         }
     } else {
-        Write-Host "    [INFO] $pkgArch (unchecked)" -ForegroundColor Gray
+        Write-Host "    [INFO] $pkgArch ($(Get-HelperText Scan_Unchecked "unchecked"))" -ForegroundColor Gray
     }
 
     Write-Host ""
@@ -247,11 +269,11 @@ Write-Host "==========================================================" -Foregro
 if ($IsRU) {
     Read-Host "`n Нажмите Enter"
 } else {
-    Read-Host "`n Press Enter"
+    Read-Host "`n $(Get-HelperText Scan_Enter 'Press Enter')"
 }
 
 if ($warnings -gt 0) {
     exit 1
 }
 exit 0
-# checksum:MD5=85778ec57ec0b20ae6dd137467e8d73b
+# checksum:MD5=a82a34e7447d3136cb8aae7a552249ca

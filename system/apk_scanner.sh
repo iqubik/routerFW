@@ -51,8 +51,12 @@ C_WHT='\033[1;37m'
 C_RST='\033[0m'
 
 # --- ЯЗЫК (автоопределение) ---
+# shellcheck source=system/lang/helper.sh
+source "${BASH_SOURCE[0]%/*}/lang/helper.sh"
+scan_lang="${APK_SCANNER_LANG:-${SYS_LANG:-EN}}"
+hui_init "$scan_lang"
 IS_RU=false
-[ "${APK_SCANNER_LANG^^}" == "RU" ] && IS_RU=true
+[ "${scan_lang^^}" == "RU" ] && IS_RU=true
 
 # Словарь
 if [ "$IS_RU" = true ]; then
@@ -93,6 +97,24 @@ else
     T_DONE="DONE: %d scanned, %d renamed, %d warnings"
 fi
 
+T_SCAN_TITLE=$(hui Scan_Title "$T_SCAN_TITLE")
+T_SCANNING=$(hui Scan_Scanning "$T_SCANNING")
+T_NO_FILES=$(hui Scan_NoFiles "$T_NO_FILES")
+T_HEADER=$(hui Scan_Header "$T_HEADER")
+T_PARSE_FAIL=$(hui Scan_ParseFail "$T_PARSE_FAIL")
+T_ARCH_UNIV=$(hui Scan_Universal "$T_ARCH_UNIV")
+T_ARCH_MATCH=$(hui Scan_Match "$T_ARCH_MATCH")
+T_ARCH_WARN=$(hui Scan_ArchWarn "$T_ARCH_WARN")
+T_ARCH_WARN_DETAIL=$(hui Scan_ArchDetail "$T_ARCH_WARN_DETAIL")
+T_NAME_OK=$(hui Scan_NameOk "$T_NAME_OK")
+T_NAME_WARN=$(hui Scan_NameWarn "$T_NAME_WARN")
+T_NAME_FILE=$(hui Scan_NameFile "$T_NAME_FILE")
+T_NAME_INTERNAL=$(hui Scan_NameInternal "$T_NAME_INTERNAL")
+T_RENAME_PROMPT=$(hui Scan_RenamePrompt "$T_RENAME_PROMPT")
+T_RENAMED=$(hui Scan_Renamed "$T_RENAMED")
+T_SKIPPED=$(hui Scan_Skipped "$T_SKIPPED")
+T_DONE=$(hui Scan_DoneSh "$T_DONE")
+
 # --- ФУНКЦИИ ---
 log_header() {
     echo -e "${C_CYAN}==========================================================${C_RST}"
@@ -124,14 +146,14 @@ else
 fi
 
 log_header
-echo -e " [TARGET]  ${C_GRY}Profile: ${C_WHT}${PROFILE_ID:-GLOBAL}${C_RST}"
-echo -e "           ${C_GRY}Arch   : ${C_WHT}${TARGET_ARCH:-NOT DEFINED}${C_RST}"
-echo -e " [PATHS]   ${C_GRY}Source : ${C_WHT}$APK_DIR${C_RST}"
+echo -e " [$(hui Helper_Target TARGET)]  ${C_GRY}$(hui Scan_Profile "Profile:") ${C_WHT}${PROFILE_ID:-GLOBAL}${C_RST}"
+echo -e "           ${C_GRY}$(hui Scan_Architecture "Arch   :") ${C_WHT}${TARGET_ARCH:-$(hui Scan_Undefined "NOT DEFINED")}${C_RST}"
+echo -e " [$(hui Helper_Paths PATHS)]   ${C_GRY}$(hui Scan_Source "Source :") ${C_WHT}$APK_DIR${C_RST}"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # --- ПРОВЕРКА ---
 if [ ! -d "$APK_DIR" ]; then
-    echo -e "${C_YEL}[!] $APK_DIR not found.${C_RST}"
+    echo -e "${C_YEL}[!] $(hui Scan_MissingPath "$APK_DIR not found." "$APK_DIR")${C_RST}"
     exit 0
 fi
 
@@ -145,12 +167,12 @@ if [ ${#APK_FILES[@]} -eq 0 ]; then
 fi
 
 CONTAINER_RUNTIME_BIN="$(resolve_container_runtime)" || {
-    echo "[ERR] Docker/Podman runtime is not available."
+    echo "[ERR] $(hui Scan_Runtime "Docker/Podman runtime is not available.")"
     exit 1
 }
 CONTAINER_RUNTIME_NAME="$(basename "$CONTAINER_RUNTIME_BIN")"
 
-echo -e "${C_CYAN}[*] $T_SCANNING $APK_DIR (${#APK_FILES[@]} files)${C_RST}"
+echo -e "${C_CYAN}[*] $T_SCANNING $APK_DIR ($(hui Scan_Files "${#APK_FILES[@]} files" "${#APK_FILES[@]}"))${C_RST}"
 echo ""
 
 SCANNED=0
@@ -184,7 +206,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
     PKG_ARCH=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  arch: " | sed 's/.*arch: //' | tr -d '\r')
 
     if [ -z "$PKG_NAME" ] || [ -z "$PKG_VERSION" ]; then
-        log_error "$T_PARSE_FAIL: $APK_NAME (empty name/version)"
+        log_error "$T_PARSE_FAIL: $APK_NAME ($(hui Scan_Empty "empty name/version"))"
         ((WARNINGS++))
         echo ""
         ((SCANNED++))
@@ -227,11 +249,8 @@ for APK_PATH in "${APK_FILES[@]}"; do
         CORRECT_PATH="$APK_DIR/$CORRECT_NAME"
 
         if [ "$CORRECT_NAME" != "$APK_NAME" ]; then
-            if [ "$IS_RU" = true ]; then
-                echo -ne "${T_RENAME_PROMPT}"
-            else
-                echo -ne "${T_RENAME_PROMPT}"
-            fi
+            printf '%s' "$T_RENAME_PROMPT"
+            [[ "$T_RENAME_PROMPT" == *" " ]] || printf ' '
             read -r choice
             if [[ "$choice" =~ ^[Nn]$ ]]; then
                 echo -e "    ${C_GRY}  $T_SKIPPED${C_RST}"
@@ -241,7 +260,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
                     echo -e "    ${C_GRN}${T_RENAMED} $CORRECT_NAME${C_RST}"
                     ((RENAMED++))
                 else
-                    log_error "Failed to rename $APK_NAME"
+                    log_error "$(hui Scan_RenameFail "Failed to rename") $APK_NAME"
                     ((WARNINGS++))
                 fi
             fi
@@ -262,7 +281,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
             ((WARNINGS++))
         fi
     else
-        log_info "$PKG_ARCH (unchecked)"
+        log_info "$PKG_ARCH ($(hui Scan_Unchecked "unchecked"))"
     fi
 
     echo ""
@@ -274,10 +293,10 @@ printf "${T_DONE}\n" "$SCANNED" "$RENAMED" "$WARNINGS"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # Язык для паузы (передаётся от билдера)
-if [ "${APK_SCANNER_LANG^^}" == "RU" ]; then
+if [ "${scan_lang^^}" == "RU" ]; then
     echo -ne "\n Нажмите Enter..."
 else
-    echo -ne "\n Press Enter..."
+    echo -ne "\n $(hui Scan_Enter "Press Enter...")"
 fi
 read -r
 
@@ -285,4 +304,4 @@ if [ "$WARNINGS" -gt 0 ]; then
     exit 1
 fi
 exit 0
-# checksum:MD5=7e4d0dd7d2abb884ebe5bac0c30d9e4e
+# checksum:MD5=b1076ac476b700c90ffb02d3babdbd9a

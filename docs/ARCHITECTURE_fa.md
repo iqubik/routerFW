@@ -1,0 +1,423 @@
+# file: docs/ARCHITECTURE_fa.md
+<p align="center">
+  <a href="ARCHITECTURE_ru.md">🇷🇺 Русский</a> | <a href="ARCHITECTURE_en.md">🇺🇸 English</a> | <b>فارسی</b> | <a href="ARCHITECTURE_zh.md">简体中文</a>
+</p>
+
+---
+
+# معماری و جریان پردازش routerFW
+
+> نسخهٔ مرجع: 4.71؛ آخرین به‌روزرسانی معماری پایه: 2026-11.
+
+---
+
+## ۱. نقطه‌های ورود اصلی
+
+```
+کاربر
+ ├── ویندوز → _Builder.bat (PowerShell/Batch؛ منوی تعاملی یا CLI)
+ └── لینوکس → _Builder.sh (Bash؛ منوی تعاملی با ساخت موازی، یا CLI)
+```
+
+هر دو راه‌انداز از نظر قابلیت برابرند: منو و منطق یکسان، با نحو پوستهٔ متفاوت. آرگومان خط فرمان را هم برای اجرای غیرتعاملی در اسکریپت و CI می‌پذیرند.
+
+**فرمان‌های CLI مستقل از بزرگی حروف‌اند.** آرگومان نخست اختیاری، حالت ساخت را تعیین می‌کند: `ib` یا `image` برای Image Builder و `src` یا `source` برای Source Builder. پس از آن فرمان و آرگومان‌هایش می‌آیند:
+
+| فرمان (نام مستعار) | آرگومان‌ها | توضیح |
+|-------------------|-----------|-------------|
+| `build`، `b` | `<id>` | ساخت پروفایل انتخاب‌شده (شناسه شماره یا نام است). |
+| `build-all`، `a`، `all` | — | فقط Image Builder؛ Bash موازی (پیش‌فرض `ROUTERFW_JOBS` برابر ۶) و ویندوز ترتیبی اجرا می‌کنند. در Source Builder رد می‌شود. |
+| `edit`، `e` | `[id]` | ویرایش پروفایل در $EDITOR؛ بدون شناسه، انتخاب تعاملی. |
+| `menuconfig`، `k` | `<id>` | اجرای menuconfig، فقط Source Builder. |
+| `import`، `i` | `<id>` | ورود .ipk/.apk به درخت پروفایل؛ فقط Source Builder. پشتیبانی APK از v4.50. |
+| `wizard`، `w` | — | راهنمای ساخت پروفایل جدید. |
+| `clean`، `c` | `[type] [id\|A]` | پاک‌سازی؛ نوع ۱–۶ در Source یا ۱–۳ در Image؛ شناسه یا A برای همه. |
+| `state`، `s` | — | نمایش علامت‌های وضعیت پروفایل F/P/S/M/H/X/OI/OS؛ فایل، بسته و خروجی ساخت. |
+| `check` | `<id>` | افزودن یا به‌روزرسانی جمع کنترلی در profiles/ID.conf. |
+| `check-all` | — | افزودن یا به‌روزرسانی checksum:MD5 در فایل‌های بازکننده. |
+| `check-clear` | `[<id>]` | پاک‌کردن checksum:MD5 از همهٔ فایل‌ها یا یک پروفایل. |
+| `help`، `-h`، `--help` | — | چاپ راهنمای CLI. |
+| *آرگومان موقعیتی* | `<id>` | یک شماره یعنی ساخت پروفایل با همان شماره. |
+
+**انتخاب محیط اجرای کانتینر:** `--runtime=auto|docker|podman`، شکل کوتاه `-r auto|docker|podman` یا متغیر `ROUTERFW_RUNTIME`. در `auto`، اگر Docker و Podman هر دو باشند، اجرای تعاملی از کاربر می‌پرسد و فرمان غیرتعاملی بدون بازکردن منو یکی را انتخاب می‌کند. در WSL در نبود فرمان‌های بومی لینوکس، Bash می‌تواند از `docker.exe` یا `podman.exe` استفاده کند.
+
+**مجوزهای فایل در IB/SB:** [درس ۹](09-file-permissions.fa.md) سیاست مشترک مجوز `custom_files`، استثناهای امن و اعتبارسنجی محیط آماده‌سازی را توضیح می‌دهد.
+
+**آزمون محلی و CI:** GitHub Actions همان `tester.bat` و `tester.sh` را اجرا می‌کند و نسخهٔ جداگانه‌ای از آزمون‌ها در YAML ندارد. برچسب سیستم‌عامل میزبان به `ubuntu-24.04` و `windows-2025` محدود است، ولی این خانوادهٔ ایمیج‌ها همچنان به‌روز می‌شوند. هر دو مجموعه CLI، بسته‌بندی و بازکردن رفت‌وبرگشتی، قطعیت بسته‌بند و رد دادهٔ خراب را می‌سنجند. مجموعهٔ Bash نحو و ShellCheck را نیز بررسی می‌کند؛ `shellcheck` باید نصب شده باشد.
+
+- ویندوز: `tester.bat` مجموعهٔ کامل ویندوز را اجرا می‌کند. `ROUTERFW_TEST_SKIP_PACKER=1` عمداً بسته‌بندی را رد می‌کند و نتیجه کامل نیست.
+- لینوکس: `bash ./tester.sh` بدون راه‌اندازی کانتینر بررسی می‌کند؛ `bash ./tester.sh --ci` کل مجموعه، شامل Docker و Podman، را اجرا می‌کند.
+- آزمون مجزا: `bash ./tester.sh "Docker Smoke"` و `bash ./tester.sh "Podman Smoke"`. همان فرمان‌ها در کارهای CI اجرا می‌شوند.
+
+آزمون اولیه ایمیج‌های سازنده را می‌سازد و نوشتن در حجم IB/SRC، مجوز کاربر و سازگاری glibc را می‌سنجد. به محیط اجرای سالم، Compose، Python 3 و شبکه نیاز دارد؛ نبود وابستگی باعث شکست آزمون انتخابی است. هر آزمون پروژهٔ Compose خود را دارد و فقط کانتینر، حجم و خروجی خودش را حذف می‌کند. این آزمون‌ها میان‌افزار نمی‌سازند و Menuconfig را باز نمی‌کنند. برای بازتولید وضعیت checkout تمیز، از یک کپی کاری جدا و تازه استفاده کنید. گزارش‌ها: `tmp/tester_log_win.md` و `tmp/tester_log_lin.md`؛ CI حتی در شکست آن‌ها را بارگذاری می‌کند.
+
+---
+
+## ۲. ترتیب آغاز به کار (هر دو سکو)
+
+```
+آغاز
+  │
+  ├─ [1] مدیریت Ctrl+C (cleanup_exit → release_locks ALL → rm .docker_tmp/)
+  │
+  ├─ [2] تشخیص زبان: گزینهٔ CLI، localeهای FA/ZH و امتیازدهی RU (LANG +4، locale +3، منطقهٔ زمانی +2؛ WSL: Get-WinSystemLocale +5)
+  │        └─ بارگذاری system/lang/{ru|en|fa|zh}.env ← مقداردهی L_* / H_*
+  │
+  ├─ [3] پردازش محیط اجرا: ROUTERFW_RUNTIME / --runtime / -r → auto، docker یا podman
+  │
+  ├─ [4] resolve_runtime:
+  │        Docker: docker compose / docker-compose / docker.exe compose
+  │        Podman: podman compose / podman-compose / podman.exe compose
+  │        auto: در حالت تعاملی، اگر هر دو موتور حاضر باشند از کاربر بپرس
+  │
+  ├─ [5] اصلاح اعتبارنامه‌ها فقط در Docker
+  │        (.docker_tmp/config.json با حذف credsStore/credHelpers)
+  │
+  ├─ [6] بازکردن گزینشی (_unpacker.sh / _unpacker.bat):
+  │        فقط در راه‌اندازی، ROUTERFW_REPAIR=1 یا نبود فایل کلیدی
+  │
+  ├─ [7] ایجاد پوشه‌ها (profiles/، custom_files/، firmware_output/، custom_packages/،
+  │                  src_packages/، custom_patches/؛
+  │                  firmware_output/imagebuilder/ و firmware_output/sourcebuilder/،
+  │                  به‌علاوهٔ زیرپوشهٔ imagebuilder/<profile> و sourcebuilder/<profile> از 4.45 در هر دو سکو)
+  │
+  ├─ [8] مهاجرت متغیر پروفایل PKGS→IMAGE_PKGS، EXTRA_IMAGE_NAME→IMAGE_EXTRA_NAME
+  │        (تکرارپذیر و در هر راه‌اندازی)
+  │
+  └─ [9] نگاشت معماری؛ پرکردن SRC_ARCH از SRC_TARGET/SRC_SUBTARGET
+          فقط در پروفایل فاقد SRC_ARCH
+```
+
+**محلی‌سازی (گام [2]):** رشته‌های رابط در فرهنگ‌های `system/lang/ru.env`، `en.env`، `fa.env` و `zh.env` هستند (قالب یکسان `KEY={C_VAL}text{C_RST}`، بدون نقل‌قول؛ `#` برای توضیح). دو بارگذار جداگانه جای‌نگهدارندهٔ رنگ مانند `{C_VAL}`، `{C_RST}` و `{C_ERR}` را جایگزین و متغیرهای `L_*` و `H_*` را مقداردهی می‌کنند:
+- **_Builder.sh:** تابع `load_lang()` خط‌به‌خط می‌خواند، با `${val//\{C_VAL\}/$C_VAL}` و مانند آن رنگ را جایگزین می‌کند و با `printf -v "$key"` متغیر می‌سازد.
+- **_Builder.bat:** حلقهٔ `for /f` با `tokens=1,* delims==` فایل را می‌خواند و با `!_v:{C_VAL}=%C_VAL%!` و موارد مشابه جایگزینی تأخیری انجام می‌دهد؛ به `setlocal enabledelayedexpansion` نیاز دارد. اگر فایل زبان انتخابی موجود نباشد، `system/lang/en.env` استفاده می‌شود.
+
+---
+
+## ۳. فرمان‌های منوی تعاملی
+
+```
+منوی اصلی
+  ├─ [شماره]       ساخت پروفایل انتخاب‌شده
+  ├─ [M]          تغییر حالت ساخت: IMAGE ↔ SOURCE
+  ├─ [E]          ویرایش: گشودن پوشه و پروفایل در $EDITOR
+  ├─ [A]          ساخت همهٔ پروفایل‌ها فقط در حالت IMAGE
+  │               Bash: موازی (`ROUTERFW_JOBS`، پیش‌فرض ۶)؛ ویندوز: ترتیبی
+  │               SOURCE build-all در هر دو سازنده رد می‌شود
+  ├─ [K]          Menuconfig فقط در Source Builder
+  ├─ [C]          راهنمای پاک‌سازی (کش، حجم‌ها، بازنشانی کامل)
+  ├─ [W]          راهنمای پروفایل جدید → system/create_profile.sh / .ps1 (خروج: 0 مانند منوی اصلی)
+  ├─ [I]          واردکردن .ipk/.apk → system/import_ipk.sh / .ps1 (APK از v4.50)
+  ├─ [S]          پویشگر و نام‌گذاری .apk → system/apk_scanner.sh / .ps1 (از v4.70)
+  ├─ [F]          به‌روزرسانی checksum:MD5 همهٔ فایل‌های بازکننده
+  ├─ [P]          اجرای _packer.bat / _packer.sh برای بسته‌بندی منابع
+  └─ [0]          خروج
+```
+
+### نشانگرهای پروفایل `[F P S M H X | OI OS]`
+
+منوی اصلی نشانگرهای منابع هر پروفایل را برای بررسی سریع نمایش می‌دهد:
+
+| نشانگر | توضیح |
+|-----------|-------------|
+| **F** (Files) | پوشش فایل در `custom_files/%ID%/` حاضر است؛ تنظیمات و فایل‌ها به ریشهٔ روتر می‌روند. |
+| **P** (Packages) | بستهٔ ثالث `.ipk` یا `.apk` در `custom_packages/%ID%/` برای واردکردن یافت شد. |
+| **S** (Source) | کد منبع بسته در `src_packages/%ID%/` موجود است. |
+| **M** (Manual Config) | `manual_config` فعال، یعنی نتیجهٔ ذخیره‌شدهٔ Menuconfig، موجود است. |
+| **H** (Hooks) | اسکریپت خودکارسازی `hooks.sh` در `custom_files/%ID%/`. |
+| **X** (Patches) | وصلهٔ کد منبع در `custom_patches/%ID%/`. |
+| **OI** | میان‌افزار Image Builder در `firmware_output/imagebuilder/%ID%/`. |
+| **OS** | میان‌افزار Source Builder در `firmware_output/sourcebuilder/%ID%/`. |
+
+---
+
+## ۴. پویشگر APK: اعتبارسنجی بسته در Image Builder
+
+```
+system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0، از v4.70)
+  │
+  ├─ اجرا: خودکار، پیش از Compose در حالت IB،
+  │        وقتی در custom_packages/ فایل .apk باشد؛
+  │        یا دستی با دکمهٔ [S] منوی اصلی و انتخاب پروفایل
+  │
+  ├─ پارامترها: $1 = PROFILE_ID، $2 = TARGET_ARCH، متغیر APK_SCANNER_LANG=RU|EN|FA|ZH
+  │        (PowerShell: -ProfileId, -TargetArch, -Lang)
+  │
+  ├─ [1] جست‌وجوی *.apk در custom_packages/<profile>/
+  │        └─ نبود فایل → exit 0 بدون پیام
+  │
+  ├─ [2] برای هر APK:
+  │        محیط اجرای انتخاب‌شده: run --rm alpine:latest apk adbdump -- /input/<file>.apk
+  │        │
+  │        ├─ خواندن .PKGINFO از کانتینر (بدون unzip، تنها روش قابل اطمینان)
+  │        ├─ استخراج: Package (نام)، Version، Arch
+  │        └─ خطای پردازش → exit 1 (APK نامعتبر)
+  │
+  ├─ [3] اعتبارسنجی معماری:
+  │        ├─ pkg_arch == "all" || "noarch"  →  همگانی (رد بررسی، تأیید)
+  │        ├─ pkg_arch == target_arch        →  هم‌خوان (تأیید)
+  │        └─ pkg_arch ≠ target_arch        →  هشدار غیرمسدودکننده
+  │
+  ├─ [4] مقایسهٔ نام فایل با فراداده:
+  │        قالب مورد انتظار: <name>-<version>-<release>.apk
+  │        ├─ هم‌خوان → نام درست (تأیید)
+  │        └─ ناهماهنگ → پرسش تغییر نام [Y/n]
+  │              ├─ Y → mv / Rename-Item → ✓ تغییر نام
+  │              └─ n → بدون تغییر (هشدار)
+  │
+  └─ [5] خلاصه: N پویش، M تغییرنام، W هشدار
+          ├─ تغییر نام موفق → exit 0 (هشدار نیست)
+          ├─ رد تغییر نام   → exit 1 (هشدار)
+          └─ ناهماهنگی معماری → exit 1 (هشدار)
+```
+
+**یکپارچگی با build_routine():**
+```
+build_routine(profile.conf)  [حالت IB]
+  │
+  ├─ استخراج SRC_ARCH از پیکربندی پروفایل
+  │
+  ├─ اگر custom_packages/<profile>/*.apk موجود باشد:
+  │     ├─ اجرای apk_scanner.sh / .ps1
+  │     │     APK_SCANNER_LANG="$SYS_LANG"  (sh) یا -Lang "!SYS_LANG!"  (bat)
+  │     ├─ exit 0 → ادامهٔ ساخت
+  │     └─ exit 1 → پرسش ادامهٔ ساخت [Y/n]
+  │           ├─ Y → ادامه
+  │           └─ n → توقف
+  │
+  └─ run_compose up → اجرای معمول IB با Docker یا Podman
+```
+
+**چرا `alpine:latest` حذف نمی‌شود؟** این ایمیج خدماتیِ پویش است. `run --rm` کانتینرها را پاک می‌کند، ولی ایمیج حدوداً ۷ مگابایتی برای اجراهای بعدی می‌ماند.
+
+**وابستگی‌ها:** Docker یا Podman انتخاب‌شده برای `apk adbdump` و دسترسی به `alpine:latest` (در اجرای نخست دریافت می‌شود). `unzip`، `jq` یا ابزارهای دیگر نیاز نیست؛ پردازش داخل کانتینر Alpine است.
+
+---
+
+## ۵. جریان ساخت در حالت Image Builder
+
+```
+_Builder.sh/bat  →  build_routine(profile.conf)
+  │
+  ├─ خواندن متغیر پروفایل: IMAGEBUILDER_URL، IMAGE_PKGS، IMAGE_EXTRA_NAME،
+  │                       ROOTFS_SIZE, KERNEL_SIZE, CUSTOM_REPOS, CUSTOM_KEYS,
+  │                       DISABLED_SERVICES
+  │
+  ├─ بررسی حالت قدیمی: URL شامل /17. یا /18. یا /19. → builder-oldwrt (Ubuntu 20.04)
+  │                 در غیر این صورت                 → builder-openwrt (Ubuntu 24.04)
+  │
+  ├─ صادرکردن متغیرهای SELECTED_CONF، HOST_FILES_DIR، HOST_PKGS_DIR، HOST_OUTPUT_DIR
+  │
+  ├─ run_compose -f system/docker-compose.yaml up --build
+  │     (برای Podman، system/podman-compose.yaml اضافه می‌شود؛
+  │      پسوند اتصال :z / :ro,z است؛ واسط .exe از --env-file استفاده می‌کند)
+  │     │
+  │     │  اتصال حجم‌ها:
+  │     │    imagebuilder-cache:/cache
+  │     │    ipk-cache:/builder_workspace/dl
+  │     │    custom_packages/<profile>:/input_packages     ← فایل‌های .ipk [خصوصی]
+  │     │    custom_files/<profile>:/overlay_files         ← پوشش فایل [خصوصی]
+  │     │    firmware_output:/output
+  │     │    profiles:/profiles
+  │     │
+  │     └─ اجرا: /bin/bash /ib_builder.sh
+  │
+  │  امنیت: make فعلی در IB بررسی امضای APK را برای پذیرش فایل محلیِ بی‌امضا
+  │  غیرفعال می‌کند؛ بررسی امضای APK شبکه نیز تحت تأثیر است.
+  │               │
+  │               ├─ [1] عادی‌سازی پروفایل (حذف BOM و \r)
+  │               ├─ [2] پاک‌سازی فضای کاری بدون حذف dl/ و دریافت یا کش SDK (.tar.zst یا .tar.xz)
+  │               │        URL شبکه → wget → /cache/
+  │               │        مسیر محلی → firmware_output/... → /cache/
+  │               ├─ [3] بازکردن SDK (tar -I zstd یا tar -xJf، --strip-components=1)
+  │               ├─ [4] اصلاح OpenSSL (کپی openssl.cnf برای SSL قدیمی)
+  │               ├─ [5] کپی .ipk سفارشی به packages/ و پاک‌سازی محتاطانهٔ نمایهٔ بستهٔ محلی
+  │               ├─ [6] تنظیم ROOTFS_SIZE / KERNEL_SIZE در .config
+  │               ├─ [7] دانلود کلیدهای امضا (CUSTOM_KEYS)
+  │               ├─ [8] افزودن مخزن سفارشی (CUSTOM_REPOS → repositories.conf)
+  │               ├─ [9] آماده‌سازی پوشش (/tmp/clean_overlay بدون hooks.sh/README.md)
+  │               ├─[10] make image (دو تلاش؛ اگر دانلود نمایهٔ رسمی بسته شکست خورد،
+  │               │        اولین تکرار فقط خوراک‌های OpenWrt را به archive.openwrt.org هدایت می‌کند)
+  │               └─[11] کپی خروجی‌ها به firmware_output/imagebuilder/<profile>/<timestamp>/
+  │
+  └─ اصلاح مجوز خروجی با UID میزبان، مطابق محیط اجرا
+```
+
+---
+
+## ۶. جریان ساخت در حالت Source Builder
+
+```
+_Builder.sh/bat  →  build_routine(profile.conf)
+  │
+  ├─ خواندن متغیر پروفایل: SRC_REPO، SRC_BRANCH، SRC_TARGET، SRC_SUBTARGET،
+  │                       SRC_ARCH, SRC_CORES, SRC_PACKAGES, SRC_EXTRA_CONFIG,
+  │                       ROOTFS_SIZE، KERNEL_SIZE، و SRC_PREBUILT* اختیاری
+  │
+  ├─ بررسی قدیمی‌بودن: شاخه شامل 19.07 یا 18.06 → builder-src-oldwrt (Ubuntu 18.04)
+  │                 در غیر این صورت             → builder-src-openwrt (Ubuntu 24.04)
+  │
+  ├─ run_compose -f system/docker-compose-src.yaml up --build
+  │     (برای Podman، system/podman-compose-src.yaml اضافه می‌شود؛
+  │      Source Builder برای کاربر ساخت از keep-id uid/gid استفاده می‌کند)
+  │     │
+  │     │  اتصال حجم‌های نام‌دارِ پایدار محیط اجرا:
+  │     │    src-workdir:/home/build/openwrt        ← درخت منبع OpenWrt
+  │     │    src-dl-cache:/home/build/openwrt/dl    ← کش tarballهای دریافت‌شده (از اجرای نخست)
+  │     │    src-ccache:/ccache                      ← کش کامپایلر (۲۰ گیگابایت)
+  │     │    profiles:/profiles
+  │     │    src_packages/<profile>:/input_packages  ← بستهٔ منبع [خصوصی]
+  │     │    custom_patches/<profile>:/patches        ← وصله [خصوصی]
+  │     │    custom_files/<profile>:/overlay_files   ← پوشش فایل [خصوصی]
+  │     │    firmware_output/sourcebuilder/<profile>:/output
+  │     │
+  │     └─ اجرا: /bin/bash /src_builder.sh (ابتدا root، سپس sudo -u build)
+  │               │
+  │               ├─ [1] اصلاح مجوز (chown -R build:build در اجرای نخست)
+  │               ├─ [2] اعتبارسنجی SRC_REPO/شاخه، دریافت و بررسی برابری کامیت HEAD با FETCH_HEAD
+  │               │        تغییر بالادست در پوشهٔ کاریِ پُر بدون حذف داده رد می‌شود
+  │               ├─ [3] آینهٔ خوراک‌های استاندارد (git.openwrt.org → github.com)
+  │               ├─ [4] تازه‌سازی و نصب feed: SHA256 پیکربندی + مخزن/شاخه/کامیت
+  │               │        + TTL بیست‌وچهارساعته (SRC_FEEDS_MAX_AGE_HOURS)؛ شکست کش نمی‌شود
+  │               ├─ [5] وصله‌ها (/patches به منبع؛ وضعیت مالکیت SHA256 فایل ثبت‌نشدهٔ اضافه)
+  │               ├─ [6] همگام‌سازی /overlay_files به files/ بدون --delete؛ به‌جز hooks.sh
+  │               │        و پوشهٔ خالی منبع؛ پوشهٔ جدید در manifest جداشده با NUL ثبت می‌شود
+  │               │        و تنها پوشهٔ خالیِ متعلق به سازنده با rmdir حذف می‌شود، نه پوشهٔ قدیمی ناشناخته
+  │               ├─ [7] بر اساس وجود hooks.sh:
+  │               │        اگر هست اجرا کن؛ اگر نیست نشانگرهای Vermagic را بررسی کن
+  │               │        و تغییرات پشتیبانی‌شده را بازگردان
+  │               ├─ [8] ردیابی فایل و پوشهٔ تولیدشده توسط قلاب و تولید .config از پروفایل
+  │               │        (یا در صورت وجود از manual_config استفاده کن)
+  │               ├─ [9] make defconfig؛ کپی src_packages به package/
+  │               ├─[10] ابزار آمادهٔ اختیاری (SRC_PREBUILT=off|auto|required)
+  │               │        راهنما و پروفایل‌های عادی: off؛ تثبیت به کامیت و هدف مشخص،
+  │               │        تأیید GPG OpenWrt یا نمایهٔ usign ImmortalWrt و digest OCI، ثبت در snapshot
+  │               │        auto فقط در پوشهٔ کاری تمیز و بدون حالت prebuilt پیشین برمی‌گردد؛
+  │               │        required یا حالت مبهم/ناقص به‌صورت ایمن شکست می‌خورد
+  │               ├─[11] make download با تلاش مجدد
+  │               ├─[12] نصب ابزار میزبان یا زنجیره‌ابزار خارجی قبل از ساخت کامل
+  │               ├─[13] make -j<SRC_CORES> → یک بار make -j1 V=s پس از شکست موازی
+  │               │        (مگر SRC_CORES=debug از ابتدا)؛ تکرار EROFS/EIO را رفع نمی‌کند
+  │               └─[14] صدور غیرتخریبی (cp، نه mv) → firmware_output/sourcebuilder/<profile>/<timestamp>/
+  │
+  ├─ اصلاح مجوز خروجی با UID میزبان و بر اساس محیط اجرا مانند Image Builder
+  ├─ پس از ساخت: یک خروجی جدید + CONFIG_IB=y + آرشیو → پیشنهاد اصلاح IMAGEBUILDER_URL
+  └─ پس از ساخت: پیشنهاد پوستهٔ تعاملی (run_compose run --rm -it /bin/bash)
+```
+
+پروفایل‌های عرضه‌شدهٔ عادی از `SRC_PREBUILT=off` استفاده می‌کنند. وقتی فعال شود، یافتن زنجیره‌ابزار و LLVM بر هویت انتشار رسمی و نمایهٔ جمع کنترلی تأییدشده متکی است. ابزارهای میزبان OCI در انتظار مدرک منشأ تولیدکننده‌اند. هر اجرای prebuilt به حجم کاری تمیز نیاز دارد. [درس ۴](04-adv-source-build.fa.md#-prebuilt-source-builder-components-src_prebuilt) را ببینید.
+
+---
+
+
+**صدور محصولات ساخت SB در BAT و SH:** پس از `make` موفق، صادرکننده درخت میان‌افزار را از `bin/targets/<target>/<subtarget>/` کپی می‌کند و **فقط `packages/` سطح اول را کنار می‌گذارد**. مسیرهای تودرتوی دیگر، پسوندهای دلخواه و پوشه‌های خالی حفظ می‌شوند. مسیر نسبی باقی می‌ماند؛ نام پایهٔ یکسان در پوشه‌های مختلف تداخل نیست. خروجی‌گیری با `rsync -a` غیرتخریبی و استثنای `/packages`، محصولات و کش‌های ساخت را حفظ می‌کند. پیش از انتشار اتمی در پوشهٔ دارای مُهر زمان، همسانی بایت‌به‌بایت فایل‌های عادی، پیوندهای نسبی امن، پوشه‌ها، تعداد ورودی‌ها و manifest بازگشتی SHA256 بررسی می‌شود. `sha256sums` بالادستی با نام `.routerfw-upstream.sha256sums` حفظ می‌شود و `sha256sums` منتشرشده همهٔ فایل‌های عادی، از جمله `build.config`، را پوشش می‌دهد. پیوند مطلق، شکسته یا خارج‌شونده، نوع فایل ناشناخته، برخورد با نام رزروشده، خطای ورودی/خروجی و مُهر زمانی موجود به شکست امن می‌انجامد. درختی که فقط فراداده یا `packages/` دارد میان‌افزار موفق به شمار نمی‌آید.
+
+**مرز تضمین:** انتقال بدون اتلاف **همهٔ فایل‌های موجود در BIN_DIR انتخابی بعد از `make`، به‌جز بسته‌های ساخت در `packages/` که عمداً مستثنا می‌شوند** بررسی می‌شود. نمی‌توان اثبات کرد بالادست همهٔ ایمیج‌های مورد انتظار را ساخته یا محصول دست‌نخوردهٔ ساخت افزایشی تازه است. `bin/targets` را خودکار پاک نکنید؛ مُهرهای ساخت افزایشی بی‌اعتبار می‌شوند و روند می‌شکند. `bin/packages/<architecture>/` خارج از BIN_DIR انتخاب‌شده است و در این تصویر وضعیت نیست.
+
+
+## ۷. جریان Menuconfig (فقط Source Builder)
+
+```
+منو [K] → run_menuconfig(profile.conf)
+  │
+  ├─ تولید firmware_output/sourcebuilder/<profile>/_menuconfig_runner.sh
+  ├─ run_compose run --rm -it builder-src-openwrt /bin/bash
+  │     │
+  │     └─ _menuconfig_runner.sh:
+  │           ├─ git init / checkout اگر پوشهٔ کاری خالی باشد
+  │           ├─ افزودن src_packages به package/custom-imports/
+  │           ├─ ساخت .config از متغیرهای پروفایل
+  │           ├─ make menuconfig (رابط تعاملی متنی)
+  │           ├─ make defconfig → diffconfig.sh → /output/manual_config
+  │           └─ اختیاری: ماندن در کانتینر (/bin/bash)
+  │
+  └─ پس از menuconfig: پیشنهاد اعمال manual_config در SRC_EXTRA_CONFIG پروفایل
+        (عبارت منظم perl بلوک موجود SRC_EXTRA_CONFIG را جایگزین می‌کند یا می‌افزاید)
+```
+
+---
+
+## ۸. scripts/hooks.sh: قلاب پیش از ساخت در Source Builder
+
+```
+hooks.sh (HOOKS_VERSION=1.7؛ در کانتینر پیش از make defconfig اجرا می‌شود)
+  │
+  ├─ بخش ۱: نمونهٔ تغییر فایل (وصلهٔ تکرارپذیر README)
+  ├─ بخش ۲: مدیریت خوراک (خوراک سفارشی → feeds.conf)
+  ├─ بخش ۳: افزودن بستهٔ منبع (پوشه‌های بستهٔ سفارشی)
+  ├─ بخش ۴: Vermagic Hack
+  │     ├─ استخراج هش vermagic از openwrt.org
+  │     ├─ پشتیبان‌گیری از include/kernel-defaults.mk
+  │     ├─ اعمال وصله برای تثبیت هش
+  │     └─ نوشتن نشانگر .last_vermagic برای بازگردانی
+  └─ بخش ۵: پاک‌سازی هوشمند کش (تشخیص تغییر ساختاری → rm -rf build_dir/target-*)
+```
+
+---
+
+## ۹. سامانهٔ پروفایل
+
+```
+profiles/*.conf (مشترک بین Image Builder و Source Builder)
+  │
+  ├─ متغیرهای Image Builder: IMAGEBUILDER_URL، IMAGE_PKGS، IMAGE_EXTRA_NAME،
+  │                        CUSTOM_REPOS, CUSTOM_KEYS, DISABLED_SERVICES
+  ├─ متغیرهای Source Builder: SRC_REPO، SRC_BRANCH، SRC_TARGET، SRC_SUBTARGET،
+  │                        SRC_ARCH, SRC_CORES, SRC_PACKAGES, SRC_EXTRA_CONFIG,
+  │                        TARGET_PROFILE, PROFILE_NAME
+  └─ متغیرهای مشترک: ROOTFS_SIZE، KERNEL_SIZE
+```
+
+---
+
+## ۱۰. ایمیج‌های کانتینر و Compose
+
+```
+Image Builder:
+  system/dockerfile         → Ubuntu 24.04  (builder-openwrt)
+  system/dockerfile.legacy  → Ubuntu 20.04  (builder-oldwrt)
+
+Source Builder:
+  system/src.dockerfile         → Ubuntu 24.04  (builder-src-openwrt)
+  system/src.dockerfile.legacy  → Ubuntu 18.04  (builder-src-oldwrt)
+
+Compose:
+  system/docker-compose.yaml      → Compose پایهٔ Image Builder
+  system/docker-compose-src.yaml  → Compose پایهٔ Source Builder
+  system/podman-compose.yaml      → جایگزین Podman برای Image Builder
+  system/podman-compose-src.yaml  → جایگزین Podman برای Source Builder
+```
+
+---
+
+## ۱۱. پوشه‌های خصوصیِ مستثناشده در Git
+
+```
+custom_files/     ← کلید SSH، گذرواژه، /etc/shadow و تنظیم خصوصی؛ هرگز commit نکنید
+custom_packages/  ← باینری .ipk و بستهٔ مجوزدار/محدود؛ هرگز commit نکنید
+src_packages/     ← بستهٔ منبع؛ هرگز commit نکنید
+custom_patches/   ← وصلهٔ اختصاصی؛ هرگز commit نکنید
+firmware_output/  ← میان‌افزار کامپایل‌شده (۱۰+ گیگابایت)؛ هرگز commit نکنید
+nl_test/ nw_test/ ← پوشهٔ آزمون بازکردن (تصویر توزیع)، نه مرجع اصلی
+```
+
+---
+
+## ۱۲. بسته‌بند، توزیع و محصولات تولیدی
+
+```
+_packer.sh / _packer.bat  (v2.7MT)
+  └─ بسته‌بندی پروژه در توزیع خودبازشوندهٔ تک‌فایلی
+        _unpacker.sh  (لینوکس) ← نخوانید، payload بزرگ base64 است
+        _unpacker.bat (ویندوز) ← نخوانید، payload بزرگ base64 است
+
+```
+
+CI در هر دو سکوی لینوکس و ویندوز بسته‌بند و بازکننده را می‌سنجد: تولید مجدد قطعی، رفت‌وبرگشت فایل‌های کلیدی، اعتبارسنجی سخت‌گیرانهٔ Base64/MD5 و عدم اعلام موفقیت کاذب وقتی بازیابی ممکن نیست. بسته‌بند ویندوز از کارگر PowerShell برای بسته‌بندی موازی امن، بدون نقل‌قول شکنندهٔ CMD استفاده می‌کند.
+
+---
+
+## ۱۳. نقشهٔ کامل فرایند (Mermaid)
+
+[نمودارهای معماری](ARCHITECTURE_diagram_fa.md): **۱** آغاز، **۲** همهٔ گزینه‌های منوی اصلی، **۳** روال ساخت و کارهای پس از آن، **۴** پاک‌سازی، **۵** جریان Menuconfig و راهنما. [نمودارهای روسی](ARCHITECTURE_diagram_ru.md).
+# checksum:MD5=2aabee4261c3554a4323677146b82c96

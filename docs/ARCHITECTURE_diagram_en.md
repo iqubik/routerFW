@@ -120,7 +120,7 @@ To choose mode in one command, use the `ib`/`src` prefix. Mode toggle (key **M**
 
 **Runtime:** `--runtime=auto|docker|podman`, `-r auto|docker|podman`, or `ROUTERFW_RUNTIME`. In `auto`, an interactive launch asks when both Docker and Podman are available. Bash in WSL can use `docker.exe` / `podman.exe` if no native CLI exists.
 
-**Interface language:** `--lang=RU` / `--lang=EN` or `-l RU` / `-l EN` (any position). No key = auto-detect.
+**Interface language:** `--lang=RU`, `--lang=EN`, `--lang=FA` or `--lang=ZH` (also `-l FA`; any position). No flag = auto-detect.
 
 | Command | Short | Arguments | Action |
 |--------|--------|-----------|--------|
@@ -150,7 +150,7 @@ To choose mode in one command, use the `ib`/`src` prefix. Mode toggle (key **M**
 ```mermaid
 flowchart TD
     S_START([APK Scanner\napk_scanner.sh / .ps1])
-    S_START --> S_LANG[Language: APK_SCANNER_LANG=RU/EN\nor -Lang parameter]
+    S_START --> S_LANG[Language: APK_SCANNER_LANG=RU/EN/FA/ZH\nor -Lang parameter]
     S_LANG --> S_PARAMS[Input: PROFILE_ID, TARGET_ARCH]
     S_PARAMS --> S_SCAN{*.apk in\ncustom_packages/<profile>/ ?}
     S_SCAN --> |no| S_EXIT_OK[exit 0 — silent]
@@ -329,4 +329,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=6ba169c34fad8988a0985fd32eb8642a
+# checksum:MD5=995319b23f02c1b360d2496383331098

@@ -1,6 +1,6 @@
 # file: docs\index.md
 <p align="center">
-  <b>🇷🇺 Русский</b> | <a href="index.en.md"><b>🇺🇸 English</b></a>
+  <b>🇷🇺 Русский</b> | <a href="index.en.md"><b>🇺🇸 English</b></a> | <a href="index.fa.md"><b>فارسی</b></a> | <a href="index.zh.md"><b>简体中文</b></a>
 </p>
 
 ---
@@ -35,6 +35,9 @@
 8.  [**Урок 8: Встраивание APK/IPK в Image Builder**](./08-ib-apk-import-embed.md)
     *   *Добавление кастомных пакетов в IB-режим, автоматическая валидация имён APK, работа с архитектурами noarch/all и APK Scanner.*
 
+9.  [**Урок 9: Права файлов в IB и SB**](./09-file-permissions.md)
+    *   *Общие правила для прав файлов оверлея и безопасные исключения.*
+
 ## Архитектура проекта
 
 <picture>
@@ -50,4 +53,4 @@
 ---
 
 [**Аудит проекта**](audit.md#аудит-проекта-routerfw) — состояние репо, конвенции, риски.
-# checksum:MD5=7ccc5f020161829907969159dc06151d
+# checksum:MD5=9c0f0f208a03516412e7bdd20c7ac861

@@ -59,7 +59,7 @@ Smoke-проверки действительно собирают образы 
   ├─ [1] Ловушка Ctrl+C (cleanup_exit → release_locks ALL → rm .docker_tmp/)
   │
   ├─ [2] Детектор языка (взвешенная оценка: LANG env +4, locale +3, timezone +2; в WSL ещё +5 по Get-WinSystemLocale)
-  │        └─ загружает system/lang/{ru|en}.env  →  устанавливает переменные L_* / H_*
+  │        └─ загружает system/lang/{ru|en|fa|zh}.env  →  устанавливает переменные L_* / H_*
   │
   ├─ [3] Разбор runtime: ROUTERFW_RUNTIME / --runtime / -r → auto, docker или podman
   │
@@ -138,7 +138,7 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, с v4.70)
   │                при наличии .apk в custom_packages/)
   │           или РУЧНОЙ (кнопка [S] в главном меню → выбор профиля)
   │
-  ├─ Параметры:  $1 = PROFILE_ID,  $2 = TARGET_ARCH,  env: APK_SCANNER_LANG=RU|EN
+  ├─ Параметры:  $1 = PROFILE_ID,  $2 = TARGET_ARCH,  env: APK_SCANNER_LANG=RU|EN|FA|ZH
   │        (PowerShell: -ProfileId, -TargetArch, -Lang)
   │
   ├─ [1] Поиск *.apk в custom_packages/<профиль>/
@@ -419,4 +419,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. Полная карта процессов (Mermaid)
 
 См. [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md): **§1** Старт · **§2** Главное меню (все команды) · **§3** Сборка + пост-действия · **§4** Cleanup Wizard · **§5** Поток Menuconfig + легенда. EN-диаграммы: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md).
-# checksum:MD5=687537d6756bdf969fcd90bfd9ae06d8
+# checksum:MD5=0774a1e7e8fd9c84b0a1721eed07f311
