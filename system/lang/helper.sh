@@ -1,20 +1,20 @@
 #!/bin/bash
+# file: system/lang/helper.sh
 # Non-executable UTF-8 data reader for user-facing helper messages.
-declare -A HUI_MESSAGES=()
 
 hui_init() {
     local language="${1:-EN}" domain="${2:-helper}" line key value file
-    language="${language^^}"
-    HUI_MESSAGES=()
+    language="$(printf '%s' "$language" | LC_ALL=C tr 'a-z' 'A-Z')"
+    for key in "${!HUI_MSG_@}"; do unset "$key"; done
     case "$language" in RU|EN|FA|ZH) ;; *) language=EN ;; esac
-    file="${BASH_SOURCE[0]%/*}/$domain.${language,,}.env"
+    file="${BASH_SOURCE[0]%/*}/$domain.$(printf '%s' "$language" | LC_ALL=C tr 'A-Z' 'a-z').env"
     [ -r "$file" ] || { printf '[i18n] %s\n' "$file" >&2; return 1; }
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         [[ "$line" != \#* && "$line" == *=* ]] || continue
         key="${line%%=*}"
         value="${line#*=}"
-        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && HUI_MESSAGES["$key"]="$value"
+        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && printf -v "HUI_MSG_$key" '%s' "$value"
     done < "$file"
     # Catalogs shipped by the packers end with a checksum comment.
     # Successful loading must not depend on the last record.
@@ -39,12 +39,12 @@ hui_format() {
 }
 
 hui() {
-    local key="$1"
+    local key="$1" variable="HUI_MSG_$1"
     shift
-    if [[ ! -v HUI_MESSAGES[$key] ]]; then
+    if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ || -z ${!variable+x} ]]; then
         printf '[i18n:%s]\n' "$key"
         return 1
     fi
-    hui_format "${HUI_MESSAGES[$key]}" "$@"
+    hui_format "${!variable}" "$@"
 }
-# checksum:MD5=8f7d980fa8fa13fb979bbc1801b1f5ed
+# checksum:MD5=f3050bdd64ae8e57bfda8e1ada884e75

@@ -9,12 +9,14 @@ cd "$(dirname "$0")" || exit 1
 source system/lang/helper.sh || exit 1
 release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}"
 release_lang="${release_lang%%[-_.@]*}"
-case "${release_lang,,}" in en|ru|fa|zh) ;; *) release_lang=en ;; esac
+case "$(printf '%s' "$release_lang" | LC_ALL=C tr 'A-Z' 'a-z')" in en|ru|fa|zh) ;; *) release_lang=en ;; esac
 hui_init "$release_lang" release || exit 1
-bash ./_Builder.sh "--lang=${release_lang^^}" check-all
+if [[ -f _unpacker.sh ]]; then
+    bash ./_Builder.sh "--lang=$release_lang" check-all || exit 1
+fi
 if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
     pack_reply=
-    if ! read -r -p "$(hui Packer_Start) " pack_reply || [[ -n "$pack_reply" && "${pack_reply^^}" != Y ]]; then
+    if ! read -r -p "$(hui Packer_Start) " pack_reply || [[ -n "$pack_reply" && "$pack_reply" != [Yy] ]]; then
         printf '%s\n' "$(hui Packer_Cancelled)"
         exit 0
     fi
@@ -30,7 +32,7 @@ if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
     clear
 fi
 echo -e "${C_LBL}========================================${C_RST}"
-echo -e "  $(hui Packer_Title) (v${PACKER_VER} Linux)"
+echo -e "  $(hui Packer_Title) (v${PACKER_VER} macOS)"
 echo -e "${C_LBL}========================================${C_RST}"
 echo ""
 
@@ -146,7 +148,7 @@ FILES=(
     "profiles/friendlyarm_nanopi_r3s_24105_ow_full.conf"
 )
 
-TEMP_DIR="temp_packer_sh"
+TEMP_DIR="temp_packer_macos_sh"
 NEW_UNPACKER="_unpacker.sh"
 
 cleanup() {
@@ -170,23 +172,22 @@ echo -e "[PACKER] $(hui Packer_Structure)"
     cat << 'EOF'
 release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}"
 release_lang="${release_lang%%[-_.@]*}"
-declare -A RF_RELEASE
-case "${release_lang,,}" in
+case "$(printf '%s' "$release_lang" | LC_ALL=C tr 'A-Z' 'a-z')" in
 EOF
     for _lang in ru fa zh en; do
         if [ "$_lang" = en ]; then printf '* )\n'; else printf '%s )\n' "$_lang"; fi
         while IFS='=' read -r _key _value; do
             [[ "$_key" == Unpack_* ]] || continue
-            printf 'RF_RELEASE[%s]=%q\n' "$_key" "$_value"
+            printf 'RF_RELEASE_%s=%q\n' "$_key" "$_value"
         done < "system/lang/release.$_lang.env"
         printf ';;\n'
     done
     cat << 'EOF'
 esac
 release_text() {
-    local key="$1"
+    local key="RF_RELEASE_$1"
     shift
-    printf '%s' "${RF_RELEASE[$key]}"
+    printf '%s' "${!key}"
     if (( $# )); then printf ' %s' "$@"; fi
     printf '\n'
 }
@@ -213,8 +214,8 @@ decode_file() {
 
     if [ -f "$target" ]; then
         if [ -n "$hash" ] && [ "$hash" != "unknown" ]; then
-            actual_hash=$(md5sum "$target" | cut -d' ' -f1)
-            actual_hash="${actual_hash,,}"
+            actual_hash=$(md5 -q < "$target")
+
             if [ "$actual_hash" = "$hash" ]; then
                 return 0
             fi
@@ -244,8 +245,8 @@ decode_file() {
     fi
 
     if [ -n "$hash" ] && [ "$hash" != "unknown" ]; then
-        actual_hash=$(md5sum "$tmp" | cut -d' ' -f1)
-        actual_hash="${actual_hash,,}"
+        actual_hash=$(md5 -q < "$tmp")
+
         if [ "$actual_hash" != "$hash" ]; then
             rm -f "$tmp"
             release_text Unpack_ChecksumMismatch "$target" >&2
@@ -323,12 +324,12 @@ process_file() {
 
     # Считаем хеш (для staged версии без checksum строки)
     local hash
-    if ! hash=$(md5sum < "$staged" | cut -d' ' -f1); then
+    if ! hash=$(md5 -q < "$staged"); then
         rm -f "$staged"
         echo -e "${C_ERR}   [ERROR] $(hui Packer_HashFailed) $file${C_RST}" >&2
         return 1
     fi
-    hash="${hash,,}"
+
 
     local prefix
     prefix=$(checksum_comment_prefix "$file")
@@ -342,12 +343,12 @@ process_file() {
 
     # Распаковщик проверяет целостность фактически встроенного payload.
     local payload_hash
-    if ! payload_hash=$(md5sum < "$staged" | cut -d' ' -f1); then
+    if ! payload_hash=$(md5 -q < "$staged"); then
         rm -f "$staged"
         echo -e "${C_ERR}   [ERROR] $(hui Packer_PayloadHashFailed) $file${C_RST}" >&2
         return 1
     fi
-    payload_hash="${payload_hash,,}"
+
     if ! echo "$payload_hash" > "$hash_out"; then
         rm -f "$staged"
         echo -e "${C_ERR}   [ERROR] $(hui Packer_PayloadHashWriteFailed) $file${C_RST}" >&2
@@ -357,7 +358,8 @@ process_file() {
     {
         echo ""
         echo "# BEGIN_B64_ $file"
-        base64 "$staged"
+        base64 < "$staged" || return 1
+        printf '\n'
         echo "# END_B64_ $file"
     } > "$out"
     local rc=$?
@@ -475,7 +477,7 @@ cleanup
 
 # --- 5. Создание архива ---
 ZIP_DATE=$(date +"%d.%m.%Y_%H-%M")
-ARCHIVE_NAME="routerFW_LinuxDockerBuilder_v$ZIP_DATE.tar.gz"
+ARCHIVE_NAME="routerFW_macOSDockerBuilder_v$ZIP_DATE.tar.gz"
 
 echo -e "[PACKER] $(hui Packer_Archive) $ARCHIVE_NAME"
 tar -czf "$ARCHIVE_NAME" "$NEW_UNPACKER" || {
@@ -488,4 +490,4 @@ echo -e "  $(hui Packer_Updated) $NEW_UNPACKER"
 echo -e "  $(hui Packer_Archived)  $ARCHIVE_NAME"
 echo -e "  $(hui Packer_Done) (v${PACKER_VER} SH)"
 echo -e "${C_OK}========================================${C_RST}"
-# checksum:MD5=803a27bf194c38be85f6900df48fe991
+# checksum:MD5=ec7988e14c159e753ad4068e637230a5

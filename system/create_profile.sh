@@ -40,11 +40,10 @@ done
 fi
 
 # --- СЛОВАРЬ ---
-declare -A L
 for key in HeaderTitle StructureLabel PathLabel PromptSelect PromptBack PromptExit ErrInput Step1_Title Step1_OW Step1_IW Step2_Title Step2_Fetch Step3_Title Step4_Title Step5_Title Step5_Err Step6_Title Step6_ErrIB Step6_Mirror Step6_DefPkgs Step6_AddPkgs Step6_FileName Step6_Exists Step6_Overwrite Step6_Saved FinalAction; do
-    L[$key]=$(hui "Wizard_$key")
+    printf -v "L_$key" '%s' "$(hui "Wizard_$key")"
 done
-[[ "${L[PathLabel]}" == *" " ]] || L[PathLabel]+=" "
+[[ "${L_PathLabel}" == *" " ]] || L_PathLabel+=" "
 
 # --- ИНИЦИАЛИЗАЦИЯ ---
 PROFILES_DIR="./profiles"
@@ -78,11 +77,11 @@ out_part() {
 show_header() {
     clear
     echo -e "${C_CYAN}==========================================================================${C_RST}"
-    echo -e "  ${L[HeaderTitle]} [$Lang]"
+    echo -e "  ${L_HeaderTitle} [$Lang]"
     echo -e "  $1"
     echo -e "${C_CYAN}==========================================================================${C_RST}"
     # Визуализация структуры имени
-    echo -e "  ${C_GRY}${L[StructureLabel]}${C_RST}"
+    echo -e "  ${C_GRY}${L_StructureLabel}${C_RST}"
     echo -ne "  "
     out_part "$SOURCE" "source" 1; echo -ne "${C_GRY}-${C_RST}"
     out_part "$TARGET" "target" 3; echo -ne "${C_GRY}-${C_RST}"
@@ -91,7 +90,7 @@ show_header() {
 
     # Хлебные крошки
     if [ -n "$SOURCE" ]; then
-        echo -ne "  ${C_GRY}${L[PathLabel]}${C_RST}"
+        echo -ne "  ${C_GRY}${L_PathLabel}${C_RST}"
         local crumbs=("$SOURCE" "$RELEASE" "$TARGET" "$SUBTARGET" "$MODEL_NAME")
         local first=1
         for c in "${crumbs[@]}"; do
@@ -112,14 +111,14 @@ read_selection() {
     local input_val
     WIZARD_SELECTION=
     while true; do
-        echo -ne "\n${C_YEL}${L[PromptSelect]} (1-$max)"
-        [ "$allow_back" == "true" ] && echo -ne ", [Z] ${L[PromptBack]}"
-        echo -ne ", [0] ${L[PromptExit]}: ${C_RST}"
+        echo -ne "\n${C_YEL}${L_PromptSelect} (1-$max)"
+        [ "$allow_back" == "true" ] && echo -ne ", [Z] ${L_PromptBack}"
+        echo -ne ", [0] ${L_PromptExit}: ${C_RST}"
         read -r input_val || exit 1
         input_val="${input_val#"${input_val%%[![:space:]]*}"}"
         input_val="${input_val%"${input_val##*[![:space:]]}"}"
         [ "$input_val" == "0" ] && exit 0
-        [ "$allow_back" == "true" ] && [[ "${input_val,,}" == z ]] && return 255
+        [ "$allow_back" == "true" ] && [[ "$input_val" == [Zz] ]] && return 255
         if [[ "$input_val" =~ ^[0-9]{1,9}$ ]]; then
             local index_value=$((10#$input_val))
             if (( index_value >= 1 && index_value <= max )); then
@@ -127,7 +126,7 @@ read_selection() {
                 return 0
             fi
         fi
-        echo -e "${C_RED}${L[ErrInput]}${C_RST}"
+        echo -e "${C_RED}${L_ErrInput}${C_RST}"
     done
 }
 
@@ -251,10 +250,18 @@ wizard_contract_test() {
     local fixture_root="$1" case_id="$2" out_dir="$3" overwrite="${4:-no}"
     local repo_root source release target subtarget model profile mirror listing base repo release_path final_url ib_file ib_url branch arch packages extra
     repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-    [ "$(realpath "$fixture_root")" = "$(realpath "$repo_root/tests/wizard/fixtures")" ] || { echo "Fixture root is not checked-in fixture directory" >&2; return 2; }
-    case "$(realpath -m "$out_dir")" in "$(realpath -m "$repo_root/tmp")"/*) ;; *) echo "Contract output must stay under repository tmp" >&2; return 2;; esac
     local python="${ROUTERFW_CONTRACT_PYTHON:-python3}"
-    mapfile -t fixture_data < <("$python" -B "$repo_root/tests/wizard/fixture_data.py" "$fixture_root" "$case_id") || return 2
+    "$python" -B - "$repo_root" "$fixture_root" "$out_dir" <<'PY_PATHS' || return 2
+from pathlib import Path
+import sys
+root, fixtures, output = (Path(arg).resolve() for arg in sys.argv[1:])
+if fixtures != root / 'tests/wizard/fixtures' or root / 'tmp' not in output.parents:
+    sys.exit('Invalid wizard fixture or output directory')
+PY_PATHS
+    local -a fixture_data
+    local line
+    fixture_data=()
+    while IFS= read -r line || [[ -n "$line" ]]; do fixture_data+=("$line"); done < <("$python" -B "$repo_root/tests/wizard/fixture_data.py" "$fixture_root" "$case_id")
     [ "${#fixture_data[@]}" -eq 10 ] || { echo 'Invalid wizard fixture data' >&2; return 2; }
     local i; for i in "${!fixture_data[@]}"; do fixture_data[$i]="${fixture_data[$i]%$'\r'}"; done
     source="${fixture_data[0]}"; release="${fixture_data[1]}"; target="${fixture_data[2]}"; subtarget="${fixture_data[3]}"
@@ -290,20 +297,21 @@ fi
 while true; do
     case $STEP in
         1) # Выбор источника
-            SOURCE=""; show_header "${L[Step1_Title]}" 1
+            SOURCE=""; show_header "${L_Step1_Title}" 1
             printf '%s\n' "$(hui Wizard_ExplainSource)"
-            echo " 1. ${L[Step1_OW]}"; echo " 2. ${L[Step1_IW]}"
+            echo " 1. ${L_Step1_OW}"; echo " 2. ${L_Step1_IW}"
             read_selection 2 false
             sel=$WIZARD_SELECTION
             [ $sel -eq 1 ] && SOURCE="OpenWrt" || SOURCE="ImmortalWrt"
-            mapfile -t source_data < <(source_details "$SOURCE") || exit 2
+            source_data=()
+            while IFS= read -r line || [[ -n "$line" ]]; do source_data+=("$line"); done < <(source_details "$SOURCE")
             BASE_URL="${source_data[0]}"; REPO_URL="${source_data[1]}"
             LAST_STEP=1; ((STEP++))
             ;;
         2) # Выбор релиза
-            RELEASE=""; show_header "${L[Step2_Title]} ($SOURCE)" 2
+            RELEASE=""; show_header "${L_Step2_Title} ($SOURCE)" 2
             printf '%s\n' "$(hui Wizard_ExplainRelease)"
-            echo -e "${L[Step2_Fetch]}"
+            echo -e "${L_Step2_Fetch}"
             html=$(curl -s "$BASE_URL/releases/")
             # Парсинг ссылок вида "23.05.0/" или "snapshots/"
             releases=($(echo "$html" | grep -oE 'href="([0-9]{2}\.[0-9]{2}\.[^"/]+/|snapshots/)"' | sed -E 's/href="([^"/]+)\/?"/\1/' | sort -rV | uniq))
@@ -313,7 +321,7 @@ while true; do
             RELEASE="${releases[$((idx-1))]}"; LAST_STEP=2; ((STEP++))
             ;;
         3) # Выбор Target
-            TARGET=""; show_header "${L[Step3_Title]}" 3
+            TARGET=""; show_header "${L_Step3_Title}" 3
             printf '%s\n' "$(hui Wizard_ExplainTarget)"
             [ "$RELEASE" == "snapshots" ] && t_url="$BASE_URL/snapshots/targets/" || t_url="$BASE_URL/releases/$RELEASE/targets/"
             html=$(curl -s "$t_url")
@@ -333,7 +341,7 @@ while true; do
                 [ "$LAST_STEP" -eq 5 ] && { ((STEP--)); continue; }
                 SUBTARGET="${subtargets[0]:-generic}"; LAST_STEP=4; ((STEP++)); continue
             else
-                show_header "${L[Step4_Title]}" 4
+                show_header "${L_Step4_Title}" 4
                 printf '%s\n' "$(hui Wizard_ExplainSubtarget)"
                 for i in "${!subtargets[@]}"; do printf " %2d. %s\n" "$((i+1))" "${subtargets[$i]}"; done
                 if ! read_selection "${#subtargets[@]}"; then ((STEP--)); continue; fi
@@ -342,12 +350,12 @@ while true; do
             fi
             ;;
         5) # Модель и Пакеты
-            MODEL_ID=""; MODEL_NAME=""; show_header "${L[Step5_Title]}" 5
+            MODEL_ID=""; MODEL_NAME=""; show_header "${L_Step5_Title}" 5
             printf '%s\n' "$(hui Wizard_ExplainModel)"
             FINAL_URL="${FINAL_BASE_URL}${SUBTARGET}/"
             p_json=$(curl -s "${FINAL_URL}profiles.json")
             if [ -z "$p_json" ] || [ "$p_json" == "null" ]; then 
-                echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; sleep 2; ((STEP--)); continue; 
+                echo -e "${C_RED}${L_Step5_Err}${C_RST}"; sleep 2; ((STEP--)); continue; 
             fi
             
             # Получаем ID профилей
@@ -376,21 +384,21 @@ while true; do
             for p in $device_pkgs; do if [[ $p == -* ]]; then pkgs_to_remove+=" ${p:1}"; else pkgs_to_add+=" $p"; fi; done
             final_list=""
             for p in $DEF_PKGS; do [[ " $pkgs_to_remove " == *" $p "* ]] || final_list+=" $p"; done
-            DEF_PKGS=$(profile_packages <(printf '%s\n' "$p_json") "$MODEL_ID") || { echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; ((STEP--)); continue; }
+            DEF_PKGS=$(profile_packages <(printf '%s\n' "$p_json") "$MODEL_ID") || { echo -e "${C_RED}${L_Step5_Err}${C_RST}"; ((STEP--)); continue; }
             LAST_STEP=5; ((STEP++))
             ;;
         6) # Финализация
-            show_header "${L[Step6_Title]}" 6
+            show_header "${L_Step6_Title}" 6
             folder_html=$(curl -s "$FINAL_URL")
             ib_file=$(echo "$folder_html" | grep -oE '(openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst)' | head -n 1)
             if [ -n "$ib_file" ]; then
                 IB_URL="${FINAL_URL}${ib_file}"
                 if [ "$SOURCE" == "ImmortalWrt" ]; then
-                    echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official)\n 4. KyaruCloud (CDN)"
+                    echo -e "${C_YEL}${L_Step6_Mirror}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official)\n 4. KyaruCloud (CDN)"
                     while true; do
                         read -r -p "$(hui Wizard_MirrorChoice): " m_sel || exit 1
                         [[ "${m_sel:-1}" =~ ^[1-4]$ ]] && break
-                        printf '%s\n' "${L[ErrInput]}"
+                        printf '%s\n' "${L_ErrInput}"
                     done
                     case "${m_sel:-1}" in
                         2) IB_URL="${IB_URL/downloads.immortalwrt.org/mirrors.sjtug.sjtu.edu.cn/immortalwrt}" ;;
@@ -400,14 +408,14 @@ while true; do
                     esac
                 fi
             else
-                echo -e "${C_RED}${L[Step6_ErrIB]}${C_RST}"
+                echo -e "${C_RED}${L_Step6_ErrIB}${C_RST}"
                 read -r -p "$(hui Wizard_ReturnDevice) " _ || exit 1
                 ((STEP--)); continue
             fi
 
-            echo -e "${C_GRY}${L[Step6_DefPkgs]}\n$DEF_PKGS\n${C_RST}"
+            echo -e "${C_GRY}${L_Step6_DefPkgs}\n$DEF_PKGS\n${C_RST}"
             printf '%s\n' "$(hui Wizard_ExplainPackages)"
-            echo -ne "${C_YEL}${L[Step6_AddPkgs]}: ${C_RST}"
+            echo -ne "${C_YEL}${L_Step6_AddPkgs}: ${C_RST}"
             read -r input_pkgs || exit 1
             [ "$(echo "$input_pkgs" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue; }
             
@@ -427,16 +435,16 @@ while true; do
 
             while true; do
                 printf '\n%s\n' "$(hui Wizard_ExplainFilename)"
-                echo -ne "${C_GRY}${L[Step6_FileName]} [$def_name]: ${C_RST}"
+                echo -ne "${C_GRY}${L_Step6_FileName} [$def_name]: ${C_RST}"
                 read -r input_name || exit 1
                 [ "$(echo "$input_name" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue 2; }
                 [ -z "$input_name" ] && profile_name="$def_name" || profile_name=$(echo "$input_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:]\-\.]+/_/g;s/[^a-z0-9_]//g')
                 conf_path="$PROFILES_DIR/$profile_name.conf"
                 if [ -f "$conf_path" ]; then
-                    echo -e " ${C_YEL}${L[Step6_Exists]} $conf_path${C_RST}"
+                    echo -e " ${C_YEL}${L_Step6_Exists} $conf_path${C_RST}"
                     printf '%s\n' "$(hui Wizard_OverwriteNote)"
-                    read -r -p " ${L[Step6_Overwrite]}: " ovr || exit 1
-                    [[ "${ovr,,}" == "y" ]] || continue
+                    read -r -p " ${L_Step6_Overwrite}: " ovr || exit 1
+                    [[ "$ovr" == [Yy] ]] || continue
                     allow_overwrite=yes
                 fi
                 break
@@ -446,12 +454,12 @@ while true; do
 
             content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}$(hui Wizard_RenderFailed)${C_RST}"; ((STEP--)); continue; }
             write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}$(hui Wizard_SaveFailed)${C_RST}"; continue; }
-            echo -e "\n${C_GRN}[OK] ${L[Step6_Saved]} $conf_path${C_RST}"
-            echo -e "\n${L[FinalAction]}"
+            echo -e "\n${C_GRN}[OK] ${L_Step6_Saved} $conf_path${C_RST}"
+            echo -e "\n${L_FinalAction}"
             read -r final_act || exit 0
             [[ "$(echo "$final_act" | xargs)" == "0" ]] && exit 0
             STEP=1
             ;;
     esac
 done
-# checksum:MD5=c2df2dc892116e1c78ace438887a2f9f
+# checksum:MD5=ea380ff856f49fa8560423c8c2cb2e0a
