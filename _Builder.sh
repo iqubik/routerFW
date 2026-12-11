@@ -41,6 +41,9 @@ C_OK="${ESC}[92m"    # Bright Green
 C_ERR="${ESC}[91m"   # Bright Red
 C_RST="${ESC}[0m"    # Reset
 
+ascii_upper() { printf '%s' "$1" | LC_ALL=C tr 'a-z' 'A-Z'; }
+ascii_lower() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
+
 # === CLI: lang/runtime flags in any position; strip them and keep effective args ===
 effective_1="" effective_2="" effective_3="" effective_4="" effective_5="" effective_6="" effective_7="" effective_8="" effective_9=""
 _cli_args=("" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9")
@@ -52,19 +55,21 @@ RUNTIME_EXPLICIT=0
 while [ $_i -le 9 ]; do
     _arg="${_cli_args[$_i]}"
     [ -z "$_arg" ] && { ((_i++)); continue; }
-    if [[ "${_arg,,}" == --lang=* ]]; then
+    if [[ "$_arg" == --[Ll][Aa][Nn][Gg]=* ]]; then
         _val="${_arg:7}"
-        case "${_val^^}" in
-            RU|EN|FA|ZH) FORCE_LANG="${_val^^}" ;;
+        _val="$(ascii_upper "$_val")"
+        case "$_val" in
+            RU|EN|FA|ZH) FORCE_LANG="$_val" ;;
             *) CLI_LANG_ERROR=1 ;;
         esac
         ((_i++))
         continue
     fi
-    if [[ "${_arg,,}" == --lang || "${_arg,,}" == -l ]]; then
+    if [[ "$_arg" == --[Ll][Aa][Nn][Gg] || "$_arg" == -[Ll] ]]; then
         _next="${_cli_args[$((_i+1))]}"
-        case "${_next^^}" in
-            RU|EN|FA|ZH) FORCE_LANG="${_next^^}" ;;
+        _next="$(ascii_upper "$_next")"
+        case "$_next" in
+            RU|EN|FA|ZH) FORCE_LANG="$_next" ;;
             *) CLI_LANG_ERROR=1 ;;
         esac
         [ -n "$_next" ] && ((_i++))
@@ -73,9 +78,9 @@ while [ $_i -le 9 ]; do
     fi
     if [[ "$_arg" == --runtime=* ]] && [ ${#_arg} -ge 11 ]; then
         _val="${_arg:10}"
-        _val="${_val,,}"
+        _val="$(ascii_lower "$_val")"
         if [[ "$_val" =~ ^(auto|docker|podman)$ ]]; then
-            RUNTIME_OVERRIDE="${_val,,}"
+            RUNTIME_OVERRIDE="$_val"
             RUNTIME_EXPLICIT=1
         else
             CLI_RUNTIME_ERROR=1
@@ -85,9 +90,9 @@ while [ $_i -le 9 ]; do
     fi
     if [[ "$_arg" == --runtime || "$_arg" == -r ]]; then
         _next="${_cli_args[$((_i+1))]}"
-        _next="${_next,,}"
+        _next="$(ascii_lower "$_next")"
         if [[ -n "$_next" && "$_next" =~ ^(auto|docker|podman)$ ]]; then
-            RUNTIME_OVERRIDE="${_next,,}"
+            RUNTIME_OVERRIDE="$_next"
             RUNTIME_EXPLICIT=1
             ((_i+=2))
             continue
@@ -105,7 +110,7 @@ done
 
 # === ЯЗЫКОВОЙ МОДУЛЬ ===
 # AUTO только если язык не задан из CLI
-FORCE_LANG="${FORCE_LANG^^}"
+FORCE_LANG="$(ascii_upper "$FORCE_LANG")"
 case "$FORCE_LANG" in RU|EN|FA|ZH) ;; *) FORCE_LANG="AUTO" ;; esac
 SYS_LANG="EN"
 ru_score=0
@@ -168,7 +173,8 @@ if [ $ru_score -ge 5 ]; then SYS_LANG="RU"; fi
 # Match whole locale tags, not substrings. Do not select Simplified
 # Chinese for zh-TW/HK/MO or Iranian Persian for Dari (fa-AF).
 locale_interface_language() {
-    local tag="${1,,}"
+    local tag
+    tag="$(ascii_lower "$1")"
     tag="${tag%%.*}"
     tag="${tag%%@*}"
     tag="${tag//_/-}"
@@ -181,7 +187,7 @@ locale_interface_language() {
 if [ "$FORCE_LANG" = AUTO ]; then
     _posix_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
     _extra_lang=$(locale_interface_language "$_posix_locale")
-    case "${_posix_locale,,}" in
+    case "$(ascii_lower "$_posix_locale")" in
         ''|c|c.*|posix|en|en[-_]*)
             [ -n "$_extra_lang" ] || _extra_lang=$(locale_interface_language "$_win_locale") ;;
     esac
@@ -211,7 +217,7 @@ load_lang() {
 
 select_language_dictionary() {
     SYS_LANG="$REQUESTED_LANG"
-    LANG_FILE="system/lang/${SYS_LANG,,}.env"
+    LANG_FILE="system/lang/$(ascii_lower "$SYS_LANG").env"
     if [ ! -f "$LANG_FILE" ]; then
         SYS_LANG=EN
         LANG_FILE=system/lang/en.env
@@ -262,7 +268,7 @@ PODMAN_MACHINE_HINT=""
 RUNTIME_ERROR_MESSAGE_1=""
 RUNTIME_ERROR_MESSAGE_2=""
 RUNTIME_ERROR_MESSAGE_3=""
-ROUTERFW_RUNTIME="${RUNTIME_OVERRIDE,,}"
+ROUTERFW_RUNTIME="$(ascii_lower "$RUNTIME_OVERRIDE")"
 RUNTIME_READY=0
 DOCKER_CONFIG_CREATED=0
 DOCKER_CONFIG_DIR=""
@@ -632,7 +638,7 @@ prompt_runtime_choice() {
     echo -e "  ${C_KEY}[P]${C_RST} ${L_RUNTIME_SELECT_PODMAN}"
     while true; do
         read -r -p "$(printf '%b ' "$prompt")" choice || choice="D"
-        case "${choice^^}" in
+        case "$(ascii_upper "$choice")" in
             ""|D|DOCKER) RUNTIME_MENU_CHOICE="docker"; return 0 ;;
             P|PODMAN) RUNTIME_MENU_CHOICE="podman"; return 0 ;;
             *) echo -e "${L_RUNTIME_SELECT_INVALID}" ;;
@@ -756,7 +762,7 @@ fix_output_ownership() {
         [ -w "$output_dir" ] || return 1
         uid="$(id -u)"
         if find "$output_dir" -type f -print -quit | grep -q .; then
-            find "$output_dir" -type f ! -writable -print -quit | grep -q . && return 1
+            find "$output_dir" -type f ! -exec test -w '{}' \; -print -quit | grep -q . && return 1
             find "$output_dir" -type f ! -uid "$uid" -print -quit | grep -q . && return 1
         fi
         return 0
@@ -764,13 +770,13 @@ fix_output_ownership() {
 }
 
 _runtime_cmd="$effective_1"
-case "${_runtime_cmd^^}" in
+case "$(ascii_upper "$_runtime_cmd")" in
     IB|IMAGE|SRC|SOURCE)
         _runtime_cmd="$effective_2"
         ;;
 esac
 RUNTIME_REQUIRED=1
-case "${_runtime_cmd^^}" in
+case "$(ascii_upper "$_runtime_cmd")" in
     HELP|-H|--HELP|STATE|S|CHECK-ALL|CHECK-CLEAR|CHECK|EDIT|E|WIZARD|W)
         RUNTIME_REQUIRED=0
         ;;
@@ -791,7 +797,9 @@ if [ "$RUNTIME_REQUIRED" -eq 1 ]; then
                 echo -e "${C_ERR}[TEST] python3 is required to parse ROUTERFW_TEST_COMPOSE_ARGS safely.${C_RST}"
                 exit 1
             fi
-            mapfile -d '' -t compose_test_args < <(
+            while IFS= read -r -d '' arg; do
+                compose_test_args+=("$arg")
+            done < <(
                 ROUTERFW_TEST_COMPOSE_ARGS_PAYLOAD="$ROUTERFW_TEST_COMPOSE_ARGS" python3 -B -c '
 import os
 import shlex
@@ -1131,7 +1139,7 @@ build_routine() {
                     local new_url_line="IMAGEBUILDER_URL=\"${ib_archive}\""
                     if grep -qE '^IMAGEBUILDER_URL=' "$prof_path"; then
                         # Комментируем старую строку и вставляем новую после неё
-                        sed -i -E "s|^(IMAGEBUILDER_URL=.*)$|#\1\n${new_url_line}|" "$prof_path"
+                        NEW_URL="$new_url_line" perl -pi -e 's/^(IMAGEBUILDER_URL=.*)/#$1\n$ENV{NEW_URL}/' "$prof_path" || return 1
                     elif grep -qE '^#.*IMAGEBUILDER_URL=' "$prof_path"; then
                         # Добавляем новую строку в конец файла
                         echo "$new_url_line" >> "$prof_path"
@@ -1265,7 +1273,7 @@ run_build_all() {
     printf '%s\n' "[ROUTERFW_IB_BATCH] runtime=${CONTAINER_RUNTIME:-unknown} client=${CONTAINER_CMD[0]:-unknown} compose=${COMPOSE_LABEL:-unknown} timeout_seconds=$job_timeout"
 
     local pids=() batch_active=1 kill_grace=75 monitor_was_set=0
-    local -A pid_map=() start_time_map=() timed_out=() kill_sent=()
+    local -a pid_map=() start_time_map=() timed_out=() kill_sent=()
     local batch_watchdog_failed=0
     [[ "$-" != *m* ]] || monitor_was_set=1
     set -m
@@ -1275,12 +1283,12 @@ run_build_all() {
         local pid status duration dm ds time_str
         for pid in "${pids[@]}"; do
             if kill -0 "$pid" 2>/dev/null; then
-                if [[ -v kill_sent[$pid] ]]; then
+                if [[ ${kill_sent[$pid]+set} ]]; then
                     if (( SECONDS - kill_sent[$pid] >= 5 )); then
                         printf '[ERROR] %s: %s\n' "$L_IB_BATCH_WORKER_UNRESPONSIVE" "${pid_map[$pid]}" >&2
                         batch_watchdog_failed=1
                     fi
-                elif [[ -v timed_out[$pid] ]]; then
+                elif [[ ${timed_out[$pid]+set} ]]; then
                     if (( SECONDS - timed_out[$pid] >= kill_grace )); then
                         signal_batch_worker "$pid" KILL || true
                         kill_sent[$pid]=$SECONDS
@@ -1301,7 +1309,7 @@ run_build_all() {
 
             status=0
             wait "$pid" || status=$?
-            if [[ -v timed_out[$pid] ]]; then
+            if [[ ${timed_out[$pid]+set} ]]; then
                 status=124
                 printf '[TIMEOUT] %s: %s (%s s)\n' "${pid_map[$pid]}" "$L_IB_BATCH_TIMED_OUT" "$job_timeout"
             fi
@@ -1344,7 +1352,8 @@ run_build_all() {
             printf "    %-65s | %s\n" "${C_KEY}${L_LOG_START} $p_id${C_RST}" "${C_LBL}${log_file}${C_RST}"
             (
                 set +m
-                if ! batch_worker_group "$BASHPID"; then
+                # In Bash 3, $$ still identifies the scheduler inside this subshell.
+                if ! batch_worker_group "$(exec /bin/sh -c 'echo "$PPID"')"; then
                     printf '[ERROR] %s\n' "$L_IB_BATCH_NO_PROCESS_GROUP" >&2
                     exit 1
                 fi
@@ -1422,7 +1431,7 @@ add_checksum_to_file() {
     # 1. Пытаемся извлечь старый хэш (если есть)
     local old_hash
     old_hash=$(grep -oE "checksum:MD5=[0-9a-fA-F]{32}" "$file" 2>/dev/null | tail -1 | cut -d= -f2)
-    old_hash="${old_hash,,}" # приводим к нижнему регистру
+    old_hash="$(ascii_lower "$old_hash")" # приводим к нижнему регистру
 
     local staged
     staged=$(mktemp)
@@ -1454,8 +1463,7 @@ add_checksum_to_file() {
     }' "$file" > "$staged"
 
     local hash
-    hash=$(md5sum < "$staged" | cut -d' ' -f1)
-    hash="${hash,,}"
+    hash=$(md5 -q < "$staged")
 
     # 2. Сравнение
     local status_msg=""
@@ -1556,7 +1564,7 @@ do_checksum_clear() {
     local arg="$1"
     
     # Если аргумент "all" или пустой — очищаем всё (включая распаковщик)
-    if [ -z "$arg" ] || [ "${arg,,}" = "all" ]; then
+    if [[ -z "$arg" || "$arg" == [Aa][Ll][Ll] ]]; then
         local unpacker=""
         [ -f "_unpacker.sh" ] && unpacker="_unpacker.sh"
         if [ -z "$unpacker" ]; then
@@ -1606,7 +1614,7 @@ confirm_saved_menuconfig() {
     printf '  %s\n  %s\n' "$L_K_WARN_L1" "$L_K_WARN_L2"
     printf '%s ' "${L_K_CONT}"
     read -r answer || answer=
-    if [[ "${answer^^}" != Y ]]; then
+    if [[ "$answer" != [Yy] ]]; then
         printf '%s\n' "${L_K_CANCELLED}"
         return 1
     fi
@@ -1846,11 +1854,11 @@ cleanup_projects() {
     if [[ "$target" == ALL ]]; then
         for conf in "${profiles[@]}"; do
             id="${conf%.conf}"
-            is_safe_profile_token "$id" && [[ "${id^^}" != ALL ]] || continue
+            is_safe_profile_token "$id" && [[ "$id" != [Aa][Ll][Ll] ]] || continue
             printf '%s%s\n' "$prefix" "$id"
         done
     else
-        is_safe_profile_token "$target" && [[ "${target^^}" != ALL ]] || return 1
+        is_safe_profile_token "$target" && [[ "$target" != [Aa][Ll][Ll] ]] || return 1
         printf '%s%s\n' "$prefix" "$target"
     fi
 }
@@ -1869,7 +1877,8 @@ cleanup_runtime_failed() {
 
 release_locks() {
     local projects project label ids id
-    local -A selected=()
+    local -a selected=()
+    local seen_ids=' '
     projects=$(cleanup_projects "$1") || return 1
     while IFS= read -r project; do
         [[ -n "$project" ]] || continue
@@ -1879,19 +1888,21 @@ release_locks() {
                 id="${id%$'\r'}"
                 [[ -n "$id" ]] || continue
                 [[ "$id" =~ ^[[:xdigit:]]{12,64}$ ]] || return 1
-                selected["$id"]=1
+                [[ "$seen_ids" == *" $id "* ]] && continue
+                selected+=("$id")
+                seen_ids+="$id "
             done <<< "$ids"
         done < <(cleanup_project_labels)
     done <<< "$projects"
     printf '  %s %s\n' "$L_LOCK_REL" "$1"
-    for id in "${!selected[@]}"; do
+    for id in "${selected[@]}"; do
         run_container rm -f "$id" || return 1
     done
 }
 
 cleanup_logic() {
     local type="$1" target="$2" projects project volumes name expected label labeled
-    local -A available=()
+    local available
     local -a selected=()
     case "$BUILD_MODE:$type" in
         SOURCE:src-workdir|SOURCE:src-dl-cache|SOURCE:src-ccache|IMAGE:imagebuilder-cache|IMAGE:ipk-cache) ;;
@@ -1899,15 +1910,11 @@ cleanup_logic() {
     esac
     projects=$(cleanup_projects "$target") || return 1
     volumes=$(run_container volume ls -q) || return 1
-    while IFS= read -r name; do
-        name="${name%$'\r'}"
-        [[ -n "$name" ]] || continue
-        available["$name"]=1
-    done <<< "$volumes"
+    available="${volumes//$'\r'/}"
     while IFS= read -r project; do
         [[ -n "$project" ]] || continue
         expected="${project}_${type}"
-        [[ -n "${available[$expected]:-}" ]] || continue
+        grep -Fxq -- "$expected" <<< "$available" || continue
         labeled=0
         while IFS= read -r label; do
             volumes=$(run_container volume ls -q --filter "label=$label=$project") || return 1
@@ -2037,7 +2044,7 @@ cleanup_wizard_cli() {
         return 1
     fi
     local target_id="ALL"
-    if [ -n "$t_choice" ] && [[ "${t_choice^^}" != "A" ]]; then
+    if [ -n "$t_choice" ] && [[ "$t_choice" != [Aa] ]]; then
         if [[ "$t_choice" =~ ^[0-9]+$ ]] && [ -n "${profiles[$t_choice]}" ]; then
             target_id="${profiles[$t_choice]%.conf}"
             target_id=$(echo "$target_id" | tr -d '\r')
@@ -2061,7 +2068,7 @@ cleanup_wizard_cli() {
             *) echo -e "${L_CLI_ERR_INVALID_CLEAN_TYPE}${c_choice}${C_RST}${L_CLI_ERR_CLEAN_TYPE_HINT}"; return 1 ;;
         esac
     fi
-    if [[ "$target_id" == ALL && -n "$t_choice" && "${t_choice^^}" != A ]]; then
+    if [[ "$target_id" == ALL && -n "$t_choice" && "$t_choice" != [Aa] ]]; then
         printf '%s: %s\n' "$L_ERR_PROF_IDX" "$target_id" >&2
         return 1
     fi
@@ -2115,7 +2122,7 @@ cleanup_wizard() {
     done
     printf ' [A] %s\n [0] %s\n' "$L_CLEAN_ALL_PROF" "$L_BACK"
     read -r -p "${L_TARGET_PROMPT}: " t_choice || return 0
-    case "${t_choice^^}" in
+    case "$(ascii_upper "$t_choice")" in
         ''|0) return 0 ;;
         A)
             if [ "$BUILD_MODE" == "SOURCE" ] && [[ "$c_choice" == 1 || "$c_choice" == 5 ]]; then
@@ -2161,7 +2168,7 @@ cleanup_wizard() {
     if (( full_reset )) || [ "$target_id" == ALL ]; then
         printf '%s: ' "$L_CONFIRM_YES"
         read -r answer || answer=
-        if [[ "${answer^^}" != YES ]]; then
+        if [[ "$answer" != [Yy][Ee][Ss] ]]; then
             printf '%s\n' "$L_CLEAN_CANCELLED"
             read -r -p "$L_PRESS_ENTER" || true
             return 0
@@ -2220,17 +2227,17 @@ migrate_profile_vars() {
 
         # PKGS= -> IMAGE_PKGS= (только если IMAGE_PKGS ещё не существует)
         if echo "$content" | grep -qE '^#?PKGS=' && ! echo "$content" | grep -qE '^#?IMAGE_PKGS='; then
-            sed -i \
+            sed -i '' \
                 -e 's/^PKGS=/IMAGE_PKGS=/' \
                 -e 's/^#PKGS=/#IMAGE_PKGS=/' \
-                -e 's/\$PKGS\b/$IMAGE_PKGS/g' \
+                -e 's/\$PKGS\([^[:alnum:]_]\)/$IMAGE_PKGS\1/g; s/\$PKGS$/$IMAGE_PKGS/' \
                 "$p"
             changed=1
         fi
 
         # EXTRA_IMAGE_NAME= -> IMAGE_EXTRA_NAME= (только если IMAGE_EXTRA_NAME ещё не существует)
         if echo "$content" | grep -qE '^#?EXTRA_IMAGE_NAME=' && ! echo "$content" | grep -qE '^#?IMAGE_EXTRA_NAME='; then
-            sed -i \
+            sed -i '' \
                 -e 's/^EXTRA_IMAGE_NAME=/IMAGE_EXTRA_NAME=/' \
                 -e 's/^#EXTRA_IMAGE_NAME=/#IMAGE_EXTRA_NAME=/' \
                 "$p"
@@ -2304,7 +2311,7 @@ p8="$effective_8"
 p9="$effective_9"
 if [ -n "$p1" ]; then
     mode_shift=0
-    case "${p1^^}" in
+    case "$(ascii_upper "$p1")" in
         IB|IMAGE)   BUILD_MODE="IMAGE";  mode_shift=1 ;;
         SRC|SOURCE) BUILD_MODE="SOURCE"; mode_shift=1 ;;
     esac
@@ -2313,7 +2320,7 @@ if [ -n "$p1" ]; then
     else
         c1="$p1"; c2="$p2"; c3="$p3"
     fi
-    _cmd="${c1^^}"
+    _cmd="$(ascii_upper "$c1")"
     case "$_cmd" in
         BUILD|B)          CLI_CMD="BUILD";     CLI_ARG1="$c2"; CLI_ARG2="$c3" ;;
         BUILD-ALL|BUILD_ALL|ALL|A) CLI_CMD="BUILD_ALL"; CLI_ARG1="$c2"; CLI_ARG2="$c3" ;;
@@ -2357,7 +2364,7 @@ resolve_profile_by_id() {
     for ((i=1; i<=count; i++)); do
         local pbase="${profiles[$i]%.conf}"
         pbase=$(echo "$pbase" | tr -d '\r')
-        if [[ "${pbase^^}" == "${arg_trim^^}" ]]; then
+        if [[ "$(ascii_upper "$pbase")" == "$(ascii_upper "$arg_trim")" ]]; then
             SELECTED_CONF="${profiles[$i]}"
             validate_selected_conf "$SELECTED_CONF" || {
                 SELECTED_CONF=""
@@ -2413,11 +2420,7 @@ dispatch_cli() {
         STATE)
             # Optional phase profiling; keep normal state output unchanged.
             state_now_us() {
-                if [[ -n "${EPOCHREALTIME:-}" ]]; then
-                    printf '%s' "${EPOCHREALTIME/./}"
-                else
-                    date +%s%6N
-                fi
+                perl -MTime::HiRes=time -e 'printf "%.0f", time * 1000000'
             }
             state_file_present() {
                 [[ -d "$1" && -n "$(find "$1" -type f -print -quit 2>/dev/null)" ]]
@@ -2652,7 +2655,7 @@ while true; do
 
     if [ -z "$CLI_CMD" ]; then
         echo -e "${C_GRY}┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐${C_RST}"
-        echo -e "  ${C_VAL}OpenWrt FW Linux Builder ${VER_NUM}${C_RST} [${C_VAL}${SYS_LANG}${C_RST}]          ${C_LBL}https://github.com/iqubik/routerFW${C_RST}"
+        echo -e "  ${C_VAL}OpenWrt FW macOS Builder ${VER_NUM}${C_RST} [${C_VAL}${SYS_LANG}${C_RST}]          ${C_LBL}https://github.com/iqubik/routerFW${C_RST}"
         echo -e "  ${L_CUR_MODE}: [${MODE_TITLE} ${L_BY} ${C_VAL}${CONTAINER_LABEL}${C_RST}]"
         echo -e "${C_GRY}└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘${C_RST}"
         echo ""
@@ -2766,7 +2769,7 @@ while true; do
     echo ""
 
     read -p "${C_LBL}${L_CHOICE}${C_VAL} ⚡ ${C_RST}" choice
-    choice="${choice^^}"
+    choice="$(ascii_upper "$choice")"
 
     case "$choice" in
         0) 
@@ -2954,4 +2957,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=f8b292a87a725bf01f6459de64991d86
+# checksum:MD5=356f7b00b3239fdcdcbdd029ef0ea0ef

@@ -253,7 +253,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
             ((WARNINGS++))
         elif [ "$CORRECT_NAME" != "$APK_NAME" ]; then
             printf '%s: ' "$(hui Scan_RenamePrompt "$APK_NAME" "$CORRECT_NAME")"
-            if ! read -r choice || [[ -n "$choice" && "${choice,,}" != y ]]; then
+            if ! read -r choice || [[ -n "$choice" && "$choice" != [Yy] ]]; then
                 echo -e "    ${C_GRY}  $T_SKIPPED${C_RST}"
                 ((WARNINGS++))
             else
@@ -309,4 +309,4 @@ if [ "$WARNINGS" -gt 0 ]; then
     exit 1
 fi
 exit 0
-# checksum:MD5=6bd039f33ff306c527338ce436787e8a
+# checksum:MD5=539c268df6c714c600c6c8320dacbb6b
