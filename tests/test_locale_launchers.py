@@ -20,6 +20,57 @@ MARKERS = {
 }
 
 
+class RuntimeChoiceTests(unittest.TestCase):
+    def assert_choices(self, invoke):
+        for answer, runtime in (("", "docker"), ("d", "docker"), ("p", "podman"), ("P", "podman")):
+            with self.subTest(answer=answer):
+                result = invoke(answer)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("[D] Docker", result.stdout)
+                self.assertIn("[p] Podman", result.stdout)
+                self.assertIn(f"CHOSEN={runtime}", result.stdout)
+
+    def test_choice_label_is_the_same_in_four_locales(self):
+        for lang in ("en", "ru", "fa", "zh"):
+            entries = (REPO / f"system/lang/{lang}.env").read_text(encoding="utf-8").splitlines()
+            prompt, = (line for line in entries if line.startswith("L_RUNTIME_SELECT_PROMPT="))
+            with self.subTest(lang=lang):
+                self.assertIn("[D/p]", prompt)
+
+    def test_bash_runtime_prompt_enter_accepts_docker(self):
+        source = (REPO / "_Builder.sh").read_text(encoding="utf-8")
+        function = source.split("\nprompt_runtime_choice() {", 1)[1].split("\nresolve_runtime()", 1)[0]
+        script = ("prompt_runtime_choice() {" + function
+                  + "\nL_RUNTIME_SELECT_DOCKER=Docker; L_RUNTIME_SELECT_PODMAN=Podman\n"
+                  "prompt_runtime_choice\n"
+                  'printf "CHOSEN=%s\\n" "$RUNTIME_MENU_CHOICE"\n')
+
+        def invoke(answer):
+            # Send POSIX LF even when Git Bash is invoked from Windows.
+            raw = subprocess.run([bash_executable(), "-c", script], input=(answer + "\n").encode(),
+                                 capture_output=True, timeout=10, env=bash_environment(os.environ.copy()))
+            return subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode("utf-8", "replace"))
+
+        self.assert_choices(invoke)
+
+    @unittest.skipUnless(os.name == "nt", "requires native CMD")
+    def test_batch_runtime_prompt_enter_accepts_docker(self):
+        source = (REPO / "_Builder.bat").read_text(encoding="utf-8-sig")
+        function = source.split("\n:PROMPT_RUNTIME_CHOICE\n", 1)[1].split("\n:TRY_RUNTIME_DOCKER", 1)[0]
+        script = ("@echo off\nsetlocal EnableDelayedExpansion\n"
+                  "set L_RUNTIME_SELECT_DOCKER=Docker\nset L_RUNTIME_SELECT_PODMAN=Podman\n"
+                  "set L_RUNTIME_SELECT_PROMPT=Runtime [D/p]:\n"
+                  "call :PROMPT_RUNTIME_CHOICE\necho CHOSEN=!RUNTIME_MENU_CHOICE!\n"
+                  "exit /b\n:PROMPT_RUNTIME_CHOICE\n" + function)
+        with tempfile.TemporaryDirectory(prefix="routerfw-runtime-choice-") as directory:
+            (Path(directory) / "runtime-choice.bat").write_bytes(script.replace("\n", "\r\n").encode())
+
+            def invoke(answer):
+                return subprocess.run(["cmd.exe", "/d", "/c", "runtime-choice.bat"], cwd=directory,
+                                      input=answer + "\n", capture_output=True, text=True, timeout=10)
+
+            self.assert_choices(invoke)
+
 class LauncherLocaleTests(unittest.TestCase):
     def setUp(self):
         fixture = tempfile.TemporaryDirectory(prefix="routerfw-locale-")

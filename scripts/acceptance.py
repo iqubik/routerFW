@@ -6,6 +6,7 @@ import ast
 import base64
 import copy
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import fnmatch
 from functools import lru_cache, partial
@@ -1088,6 +1089,56 @@ def verify_prebuilt_request(request, effective_profile, snapshot, build_config=N
         return "UNVERIFIED"
 
 
+def compiler_observation_id(run_root):
+    return hashlib.sha256(f"{run_root.parent.name}/{run_root.name}".encode("utf-8")).hexdigest()[:32]
+
+
+def preserve_compiler_observation(scratch, report_root, scenario_id, exit_code):
+    evidence = scratch / "compiler-observation"
+    if not evidence.is_dir():
+        return None
+    expected = compiler_observation_id(scratch)
+    receipt = evidence / "status"
+    trace = evidence / "processes.tsv"
+    result = {"status": "UNVERIFIED", "run_id": expected}
+    try:
+        if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 512:
+            return {**result, "reason": "observer wrapper did not publish a complete receipt"}
+        lines = receipt.read_text(encoding="ascii").splitlines()
+        if (len(lines) != 3 or lines[0] != f"run_id={expected}" or
+                not re.fullmatch(r"build_exit_code=(?:0|[1-9][0-9]{0,2})", lines[1]) or
+                not re.fullmatch(r"observer_exit_code=(?:0|[1-9][0-9]{0,2})", lines[2])):
+            return {**result, "reason": "invalid observer receipt or mismatched run ID"}
+        wrapper_exit = int(lines[1].split("=", 1)[1])
+        code = int(lines[2].split("=", 1)[1])
+        if max(wrapper_exit, code) > 255:
+            return {**result, "reason": "invalid exit code in observer receipt"}
+        result.update({"wrapper_exit_code": wrapper_exit, "observer_exit_code": code})
+        if wrapper_exit != exit_code:
+            return {**result, "reason": "wrapper and frontend exit codes differ"}
+        if trace.is_symlink() or not trace.is_file() or trace.stat().st_size > 64 * 1024**2:
+            return {**result, "reason": "missing or oversized observer trace"}
+        with trace.open(encoding="utf-8", errors="surrogateescape") as stream:
+            if stream.readline().rstrip("\n") != "run_id\tutc\tpid\tstart_ticks\tsha256\texecutable\tcommand":
+                return {**result, "reason": "invalid observer trace header"}
+            count = 0
+            for line in stream:
+                row = line.rstrip("\n").split("\t")
+                if (len(row) != 7 or row[0] != expected or not row[2].isascii() or not row[2].isdigit()
+                        or not row[3].isascii() or not row[3].isdigit()
+                        or not re.fullmatch(r"[a-f0-9]{64}", row[4]) or not row[5].startswith("/")):
+                    return {**result, "reason": "invalid observer trace row"}
+                count += 1
+        target = report_root / f"{scenario_id}-compiler-processes.tsv"
+        with trace.open("rb") as source, target.open("xb") as destination:
+            shutil.copyfileobj(source, destination)
+        result.update({"trace": relative(target), "trace_sha256": sha256(target), "records": count,
+                       "status": "CAPTURED" if code == 0 and count else "UNVERIFIED"})
+    except (OSError, ValueError) as error:
+        result["reason"] = str(error)
+    return result
+
+
 def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_request=None):
     from audit_firmware import docker_path
     builder, profile_id = scenario["builder"], scenario["profile"]
@@ -1105,6 +1156,10 @@ def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_req
     output_mount = (stage / "firmware_output" / "sourcebuilder" / profile_id
                     if builder == "sourcebuilder" else stage / "firmware_output")
     output_mount.mkdir(parents=True, exist_ok=True)
+    request = build_prebuilt_request(scenario) if prebuilt_request is None else prebuilt_request
+    observe = builder == "sourcebuilder" and request.get(
+        PREBUILT_MODE_ENV, values.get("SRC_PREBUILT", "off")) in {"auto", "required"}
+    observation_id = compiler_observation_id(run_root) if observe else None
     mounts = [
         (stage / "profiles", "/profiles", "ro"),
         (stage / "input_packages", "/input_packages", "ro"),
@@ -1119,10 +1174,19 @@ def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_req
     if builder == "sourcebuilder":
         mounts.insert(2, (stage / "patches", "/patches", "ro"))
         mounts.append((ROOT / "system" / "src_prebuilt.sh", "/src_prebuilt.sh", "ro"))
+        if observe:
+            evidence_dir = run_root / "compiler-observation"
+            evidence_dir.mkdir()
+            mounts.extend([
+                (ROOT / "scripts" / "acceptance", "/routerfw-observer", "ro"),
+                (evidence_dir, "/routerfw-observer-output", "rw"),
+            ])
         if (stage / "feeds.lock.json").is_file():
             mounts.append((stage / "feeds.lock.json", "/tmp/acceptance-feeds.lock.json", "ro"))
-    elif (stage / "locked-apk-feed").is_dir():
-        mounts.append((stage / "locked-apk-feed", "/routerfw-locked-apk-feed", "ro"))
+    else:
+        mounts.append((ROOT / "system" / "ib_download.py", "/ib_download.py", "ro"))
+        if (stage / "locked-apk-feed").is_dir():
+            mounts.append((stage / "locked-apk-feed", "/routerfw-locked-apk-feed", "ro"))
     lines = ["services:", f"  {service}:", "    build:", f"      context: {_yaml_quote(docker_path(build_context.resolve(), docker_cli))}",
              f"      dockerfile: {_yaml_quote(dockerfile)}", "    user: \"root\""]
     if builder == "sourcebuilder":
@@ -1131,7 +1195,7 @@ def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_req
     env = {"CONF_FILE": f"{profile_id}.conf"}
     if builder == "sourcebuilder":
         env.update({"CCACHE_DIR": "/ccache", "ROUTERFW_SRC_PROFILE": "1"})
-        env.update(build_prebuilt_request(scenario) if prebuilt_request is None else prebuilt_request)
+        env.update(request)
         lock = scenario.get("feed_lock")
         if isinstance(lock, (str, dict)):
             env["ROUTERFW_ACCEPTANCE_FEEDS_LOCK"] = "/tmp/acceptance-feeds.lock.json"
@@ -1150,7 +1214,12 @@ def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_req
         lines.extend([f"      - type: volume\n        source: acceptance-cache-{suffix}\n        target: /cache",
                       f"      - type: volume\n        source: acceptance-dl-{suffix}\n        target: /builder_workspace/dl"])
     script = "/src_builder.sh" if builder == "sourcebuilder" else "/ib_builder.sh"
-    lines.append(f"    command: [\"/bin/bash\", {_yaml_quote(script)}]")
+    command = ["/bin/bash", script]
+    if observe:
+        command = ["/bin/bash", "/routerfw-observer/run_observed_build.sh",
+                   "/routerfw-observer/observe_compilers.sh", observation_id,
+                   "/routerfw-observer-output", "--", *command]
+    lines.append("    command: [" + ", ".join(_yaml_quote(arg) for arg in command) + "]")
     lines.append("volumes:")
     for name in ((f"acceptance-work-{suffix}", f"acceptance-cache-{suffix}") if builder == "sourcebuilder"
                  else (f"acceptance-cache-{suffix}", f"acceptance-dl-{suffix}")):
@@ -1445,7 +1514,7 @@ def preflight(scenario_id, online=True):
                 else:
                     checks.append({"check": "locked package inputs", "status": "pass" if package_details else "fail",
                                    "detail": package_details})
-    required_free = 100 * 1024**3 if scenario.get("builder") == "sourcebuilder" else 25 * 1024**3
+    required_free = 50 * 1024**3 if scenario.get("builder") == "sourcebuilder" else 25 * 1024**3
     free = shutil.disk_usage(ROOT).free
     checks.append({"check": "free disk", "status": "pass" if free >= required_free else "fail",
                    "free_bytes": free, "required_bytes": required_free})
@@ -2691,6 +2760,10 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
               "effective_profile_sha256": effective_profile_hash,
               "prebuilt_request": prebuilt_request,
               "package_inputs": package_inputs, "images": [], "status": "FAIL"}
+    if not reuse_from:
+        observed = preserve_compiler_observation(scratch, report_root, scenario_id, exit_code)
+        if observed is not None:
+            result["compiler_observation"] = observed
     collection = reuse_collection
     try:
         if timed_out:
@@ -2994,6 +3067,36 @@ def load_reference_report(path, scenario_id):
             "frontend": source_report.get("frontend")}
 
 
+ACCEPTANCE_HEARTBEAT_SECONDS = 10
+
+
+def acceptance_progress(message):
+    print(f"[ACCEPTANCE] {message}", file=sys.stderr, flush=True)
+
+
+@contextmanager
+def acceptance_phase(label):
+    """Report a synchronous phase without contaminating its JSON/stdout."""
+    acceptance_progress(label)
+    started = perf_counter()
+    stopped = threading.Event()
+    # Resolve the selected locale on the calling thread.
+    waiting = tr("accept_phase_wait", elapsed="{elapsed}")
+
+    def heartbeat():
+        while not stopped.wait(ACCEPTANCE_HEARTBEAT_SECONDS):
+            acceptance_progress(f"{label} | {waiting.format(elapsed=int(perf_counter() - started))}")
+
+    worker = threading.Thread(target=heartbeat, daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        worker.join()
+    acceptance_progress(f"{label} | {tr('accept_phase_done', elapsed=f'{perf_counter() - started:.1f}')}")
+
+
 def routerfw_build_provenance(root=None):
     root = Path(__file__).resolve().parents[1] if root is None else root
     build_inputs = (
@@ -3002,13 +3105,14 @@ def routerfw_build_provenance(root=None):
         "system/podman-compose.yaml", "system/podman-compose-src.yaml",
         "system/dockerfile", "system/dockerfile.legacy", "system/src.dockerfile",
         "system/src.dockerfile.legacy", "system/openssl.cnf",
-        "system/ib_builder.sh", "system/src_builder.sh", "system/src_prebuilt.sh",
+        "system/ib_builder.sh", "system/ib_download.py", "system/src_builder.sh", "system/src_prebuilt.sh",
         "system/overlay_permissions.sh", "system/lang/helper.sh",
         "system/lang/build.en.env", "system/lang/build.ru.env",
         "system/lang/build.fa.env", "system/lang/build.zh.env",
     )
     audit_inputs = (
-        "scripts/acceptance.py",
+        "scripts/acceptance.py", "scripts/acceptance/observe_compilers.sh",
+        "scripts/acceptance/run_observed_build.sh",
         "scripts/audit_firmware.py", "scripts/validate_build.py",
         "system/lang/operator.py",
         "system/lang/cli.en.env", "system/lang/cli.ru.env",
@@ -3021,8 +3125,9 @@ def routerfw_build_provenance(root=None):
                      if path.is_file() and (path.suffix == ".py" or path.name == "Dockerfile")))
     hashes = {name: sha256(root / name) for name in (*build_inputs, *audit_inputs)}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    status = subprocess.check_output(
-        ["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "-z"], cwd=root)
+    with acceptance_phase(tr("accept_phase_git")):
+        status = subprocess.check_output(
+            ["git", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=normal", "-z"], cwd=root)
     digest = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
     def scoped_digest(names):
@@ -3053,6 +3158,9 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
             if origin is not None:
                 reusable_scenarios[scenario_key] = origin
     root = acceptance_run_dir(run_id, create=True)
+    launcher = {"bat": "_Builder.bat", "sh": "_Builder.sh", "compose": "docker compose"}[frontend]
+    acceptance_progress(tr("accept_progress_start", run=run_id, scenario=scenario_id, launcher=launcher))
+    acceptance_progress(tr("accept_phase_inputs_start"))
     routerfw = routerfw_build_provenance()
     preflights = {}
     for scenario in selected:
@@ -3063,7 +3171,9 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
             # build time; mutable remote feeds are not silently re-resolved.
             preflights[scenario_key] = copy.deepcopy(saved)
         else:
-            preflights[scenario_key] = preflight(scenario_key, online=True)
+            with acceptance_phase(tr("accept_phase_preflight", scenario=scenario_key)):
+                preflights[scenario_key] = preflight(scenario_key, online=True)
+        acceptance_progress(f"{scenario_key}: {preflights[scenario_key]['status']}")
     results = []
     def save_sh_progress(active=None, state="IN_PROGRESS"):
         if frontend == "sh":
@@ -3126,6 +3236,8 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
                 results.append(result)
                 save_sh_checkpoint()
                 continue
+            if scenario["id"] not in reusable_scenarios:
+                acceptance_progress(tr("accept_phase_build", scenario=scenario["id"], launcher=launcher))
             if frontend in {"sh", "bat"}:
                 result = run_build_scenario(scenario, root, references, frontend=frontend,
                                            reuse_from=reusable_scenarios.get(scenario["id"]))
@@ -3167,6 +3279,7 @@ def run_acceptance(scenario_id, run_id, reference_report=None, *, frontend="comp
                             "preflight": check, "reason": reason})
             save_sh_checkpoint()
     statuses = [item["status"] for item in results]
+    acceptance_progress(tr("accept_phase_inputs_end"))
     final_identity = routerfw_build_provenance()
     provenance_finalized = _same_routerfw_identity(routerfw, final_identity)
     report = {"schema": 1, "type": "acceptance-run", "run_id": run_id, "frontend": frontend,
@@ -3361,7 +3474,8 @@ def _main(argv):
                               "counts": result["counts"]}, indent=2, sort_keys=True))
             return 0
         if args.command == "preflight":
-            result = preflight(args.scenario, online=not args.offline)
+            with acceptance_phase(tr("accept_phase_preflight", scenario=args.scenario)):
+                result = preflight(args.scenario, online=not args.offline)
             if args.output:
                 path = write_json(args.output, result)
                 result["output"] = relative(path)

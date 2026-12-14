@@ -151,6 +151,43 @@ def finalize(capture_file, output, mode, config, overlay=None, hook=None, hooks_
     ), encoding="utf-8")
 
 
+def kconfig_options(text):
+    """Distinguish explicitly disabled Kconfig symbols from unknown symbols."""
+    options = {}
+    for line in text.splitlines():
+        enabled = re.fullmatch(r"\s*(CONFIG_[A-Za-z0-9_]+)=(.*)", line)
+        disabled = re.fullmatch(r"\s*# (CONFIG_[A-Za-z0-9_]+) is not set\s*", line)
+        if enabled:
+            options[enabled[1]] = enabled[2]
+        elif disabled:
+            options[disabled[1]] = "n"
+    return options
+
+
+def config_export_differences(expected, actual, output, mode):
+    """Allow only explicitly understood absent symbols, with artifact evidence."""
+    differences = {key for key, value in expected.items() if actual.get(key) != value}
+    if mode != "sourcebuilder":
+        return sorted(differences)
+    names = [p.name.lower() for p in output.rglob("*")
+             if p.is_file() and re.search(r"\.tar(?:\.(?:gz|bz2|xz|zst|lzma))?$|\.tgz$", p.name, re.I)]
+    for key, kind in (("CONFIG_IB", "imagebuilder"), ("CONFIG_IB_STANDALONE", "imagebuilder"),
+                      ("CONFIG_SDK", "sdk")):
+        if expected.get(key) != "n":
+            continue
+        present = any(re.search(rf"(?:^|[-_]){kind}(?:[-_.]|$)", name) for name in names)
+        if present and key != "CONFIG_IB_STANDALONE":
+            differences.add(key)
+        elif not present and key not in actual:
+            differences.discard(key)
+    return sorted(differences)
+
+
+def matches_config_hash(path, expected):
+    return (isinstance(expected, str) and re.fullmatch(r"[0-9a-fA-F]{64}", expected)
+            is not None and path.is_file() and sha256(path).lower() == expected.lower())
+
+
 def verify(output, profile_id, strict_profile=False, selected_image=None):
     checks = []
     def add(name, ok, detail):
@@ -271,6 +308,7 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
 
     snapshot_file = output / SNAPSHOT
     build_mode = None
+    trusted_build_config = False
     if not snapshot_file.is_file():
         add("build snapshot", False, "missing; available on builds made with this validator")
     else:
@@ -300,18 +338,27 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
             config_name = "config.buildinfo" if (output / "config.buildinfo").is_file() else "build.config"
             config = output / config_name
             expected = snapshot.get("config_sha256")
-            # Missing config hash is unverifiable, not a successful check.
-            config_ok = (isinstance(expected, str)
-                         and re.fullmatch(r"[0-9a-fA-F]{64}", expected) is not None
-                         and config.is_file() and sha256(config).lower() == expected.lower())
+            config_ok = matches_config_hash(config, expected)
             add("build config snapshot", config_ok,
                 f"{config_name}: " + ("matches" if config_ok else "hash missing or config differs"))
+            if build_mode == "sourcebuilder":
+                full_config = output / "build.config"
+                # Historical snapshots may have hashed build.config directly as config_sha256.
+                full_hash = snapshot.get("build_config_sha256", expected)
+                trusted_build_config = matches_config_hash(full_config, full_hash)
+                if "build_config_sha256" in snapshot or full_config.is_file():
+                    add("full Source Builder config snapshot", trusted_build_config,
+                        "build.config: " + ("matches" if trusted_build_config else "hash missing or config differs"))
         except (ValueError, OSError) as error:
             add("build snapshot", False, str(error))
     if profile_id:
         profile = ROOT / "profiles" / f"{profile_id}.conf"
-        config = output / ("config.buildinfo" if (output / "config.buildinfo").is_file() else "build.config")
-        if profile.is_file() and config.is_file():
+        config = output / ("build.config" if build_mode == "sourcebuilder" else
+                           ("config.buildinfo" if (output / "config.buildinfo").is_file() else "build.config"))
+        if profile.is_file() and build_mode == "sourcebuilder" and not trusted_build_config:
+            add("current profile build options", not strict_profile,
+                "undetermined: no snapshot-verified full build.config")
+        elif profile.is_file() and config.is_file():
             profile_text = profile.read_text(encoding="utf-8-sig")
             if build_mode == "imagebuilder":
                 lines = []
@@ -330,12 +377,8 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
                 r"(?m)^\s*(CONFIG_[A-Za-z0-9_]+)=(.*)$", profile_text))
             expected_options = {key: (value[:-1] if value.endswith("'") else value)
                                 for key, value in expected_options.items()}
-            actual_options = dict(re.findall(
-                r"(?m)^\s*(CONFIG_[A-Za-z0-9_]+)=(.*)$",
-                config.read_text(encoding="utf-8", errors="replace"),
-            ))
-            differences = [key for key, value in expected_options.items()
-                           if actual_options.get(key) != value]
+            actual_options = kconfig_options(config.read_text(encoding="utf-8", errors="replace"))
+            differences = config_export_differences(expected_options, actual_options, output, build_mode)
             detail = ("not applicable: SRC_EXTRA_CONFIG is used by Source Builder"
                       if build_mode == "imagebuilder" and not expected_options else
                       "all currently declared CONFIG options match" if not differences else

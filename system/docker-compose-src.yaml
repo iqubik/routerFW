@@ -15,6 +15,7 @@ services:
       - CCACHE_DIR=/ccache
       - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
       - ROUTERFW_SRC_PREBUILT=${ROUTERFW_SRC_PREBUILT:-}
+      - ROUTERFW_SB_SHARED_DL=${ROUTERFW_SB_SHARED_DL:-0}
       - ROUTERFW_SRC_PREBUILT_HOST_TOOLS=${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}
       - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
       - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
@@ -30,6 +31,8 @@ services:
       - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-}
       - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ./sb_download_cache.py:/sb_download_cache.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
+      - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-}
       - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
     command: /bin/bash /src_builder.sh
@@ -49,6 +52,7 @@ services:
       - CCACHE_DIR=/ccache
       - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
       - ROUTERFW_SRC_PREBUILT=${ROUTERFW_SRC_PREBUILT:-}
+      - ROUTERFW_SB_SHARED_DL=${ROUTERFW_SB_SHARED_DL:-0}
       - ROUTERFW_SRC_PREBUILT_HOST_TOOLS=${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}
       - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
       - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
@@ -64,6 +68,8 @@ services:
       - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-}
       - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ./sb_download_cache.py:/sb_download_cache.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
+      - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-}
       - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
     command: /bin/bash /src_builder.sh
@@ -72,4 +78,4 @@ volumes:
   src-dl-cache:
   src-workdir:
   src-ccache:
-# checksum:MD5=3b0a246bcdcf00c9aabeb845fc26efad
+# checksum:MD5=56f72138508d70991e6112961e843e8d

@@ -7,6 +7,7 @@ set "VER_NUM=4.71"
 setlocal enabledelayedexpansion
 set "ROUTERFW_QUEUE_CHILD="
 set "ROUTERFW_BATCH_BAT="
+set "ROUTERFW_SINGLE_BUILD_LOG="
 if /i "%~1"=="--child-build-window" goto CHILD_BUILD_WINDOW
 if /i "%~1"=="--queued-build" goto QUEUED_BUILD
 if exist "system\version.env" (
@@ -1566,7 +1567,7 @@ set "RUNTIME_MENU_CHOICE="
 echo.
 echo !L_RUNTIME_SELECT_TITLE!
 echo   !C_KEY![D]!C_RST! !L_RUNTIME_SELECT_DOCKER!
-echo   !C_KEY![P]!C_RST! !L_RUNTIME_SELECT_PODMAN!
+echo   !C_KEY![p]!C_RST! !L_RUNTIME_SELECT_PODMAN!
 :PROMPT_RUNTIME_CHOICE_LOOP
 set "RUNTIME_MENU_CHOICE="
 set /p "RUNTIME_MENU_CHOICE=!L_RUNTIME_SELECT_PROMPT! "
@@ -1653,6 +1654,13 @@ if errorlevel 1 (
     exit /b 1
 )
 
+:RUN_COMPOSE_SINGLE
+setlocal
+set "ROUTERFW_SINGLE_BUILD_LOG=1"
+call :RUN_COMPOSE %*
+set "rc=!errorlevel!"
+endlocal & exit /b %rc%
+
 :RUN_COMPOSE
 setlocal EnableDelayedExpansion
 set "base_file=%COMPOSE_BASE_FILE%"
@@ -1668,8 +1676,17 @@ if /i "%CONTAINER_EXE%"=="podman" (
     set "ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z"
 )
 if defined ROUTERFW_TEST_COMPOSE_LOG goto RUN_COMPOSE_CAPTURE
+if defined ROUTERFW_SINGLE_BUILD_LOG goto RUN_COMPOSE_LOGGED
 if "%COMPOSE_IS_PLUGIN%"=="1" goto RUN_COMPOSE_PLUGIN_ROUTE
 goto RUN_COMPOSE_STANDALONE_ROUTE
+
+:RUN_COMPOSE_LOGGED
+set "ROUTERFW_SINGLE_COMPOSE_BASE=!base_file!"
+set "ROUTERFW_SINGLE_COMPOSE_OVERRIDE="
+if /i "!CONTAINER_EXE!"=="podman" set "ROUTERFW_SINGLE_COMPOSE_OVERRIDE=!override_file!"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "system\build_queue.ps1" -SingleBuild
+set "rc=!errorlevel!"
+endlocal & exit /b %rc%
 
 :RUN_COMPOSE_CAPTURE
 if "%COMPOSE_IS_PLUGIN%"=="1" goto RUN_COMPOSE_CAPTURE_PLUGIN
@@ -2356,7 +2373,11 @@ if defined ROUTERFW_QUEUE_CHILD (
 if defined ROUTERFW_ACCEPTANCE_PROJECT (
     call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
 ) else (
-    call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans !SERVICE_NAME!
+    if defined ROUTERFW_BATCH_BAT (
+        call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
+    ) else (
+        call :RUN_COMPOSE_SINGLE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
+    )
 )
 set "BUILD_STATUS=%errorlevel%"
 exit /b %BUILD_STATUS%
@@ -2435,7 +2456,7 @@ if "%BUILD_MODE%"=="SOURCE" (
         set "SOURCE_OUTPUT_SNAPSHOT="
     )
 )
-call :RUN_COMPOSE -p %PROJ_NAME% up --build --force-recreate --remove-orphans %SERVICE_NAME%
+call :RUN_COMPOSE_SINGLE -p %PROJ_NAME% up --build --force-recreate --remove-orphans --exit-code-from %SERVICE_NAME% %SERVICE_NAME%
 set "BUILD_STATUS=%errorlevel%"
 if not "%BUILD_STATUS%"=="0" (
     if exist "!SOURCE_OUTPUT_SNAPSHOT!" del "!SOURCE_OUTPUT_SNAPSHOT!" >nul 2>&1
@@ -2593,4 +2614,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=ef4923869ed5f1fecc9c5fbda822c643
+:: checksum:MD5=583eec93b1b70d5eef74b5c0e9391a05

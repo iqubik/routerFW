@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Contract tests for representative acceptance planning and preflight."""
 import base64
+from contextlib import redirect_stderr, redirect_stdout
 import json
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -10,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -20,6 +23,49 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import acceptance
 import validate_build
 from firmware_audit.rootfs_inventory import inventory_sha256
+
+
+class AcceptanceProgressTests(unittest.TestCase):
+    def test_slow_phase_heartbeats_on_stderr_in_selected_locale(self):
+        for locale in ("RU", "EN", "FA", "ZH"):
+            with self.subTest(locale=locale), acceptance.using_locale(locale):
+                waiting = acceptance.tr("accept_phase_wait", elapsed=0)
+                label = acceptance.tr("accept_phase_git")
+                received = threading.Event()
+
+                class Stream(io.StringIO):
+                    def write(self, value):
+                        if f"{label} | {waiting}" in value:
+                            received.set()
+                        return super().write(value)
+
+                out, err = io.StringIO(), Stream()
+                with (redirect_stdout(out), redirect_stderr(err),
+                      mock.patch.object(acceptance, "ACCEPTANCE_HEARTBEAT_SECONDS", 0.01),
+                      mock.patch.object(acceptance, "perf_counter", return_value=0)):
+                    with acceptance.acceptance_phase(label):
+                        self.assertTrue(received.wait(2))
+                self.assertEqual(out.getvalue(), "")
+                lines = err.getvalue().splitlines()
+                self.assertEqual(lines[0], f"[ACCEPTANCE] {label}")
+                self.assertEqual(lines[-1], f"[ACCEPTANCE] {label} | "
+                                 f"{acceptance.tr('accept_phase_done', elapsed='0.0')}")
+
+    def test_interrupted_phase_does_not_claim_completion(self):
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(KeyboardInterrupt):
+            with acceptance.acceptance_phase("git status"):
+                raise KeyboardInterrupt
+        self.assertEqual(err.getvalue().splitlines(), ["[ACCEPTANCE] git status"])
+
+    def test_preflight_cli_leaves_stdout_as_valid_json(self):
+        out, err = io.StringIO(), io.StringIO()
+        with (redirect_stdout(out), redirect_stderr(err),
+              mock.patch.object(acceptance, "preflight", return_value={"status": "READY"}) as preflight):
+            self.assertEqual(acceptance.main(["--lang", "EN", "preflight", "R03", "--offline"]), 0)
+        preflight.assert_called_once_with("R03", online=False)
+        self.assertEqual(json.loads(out.getvalue()), {"status": "READY"})
+        self.assertIn("Preflight for R03.", err.getvalue())
 
 
 class AcceptanceTests(unittest.TestCase):
@@ -308,6 +354,34 @@ class AcceptanceTests(unittest.TestCase):
             text = compose.read_text(encoding="utf-8")
             for name, value in request.items():
                 self.assertIn(f'      {name}: "{value}"', text)
+            self.assertIn('target: "/routerfw-observer-output"', text)
+            self.assertIn('"/routerfw-observer/run_observed_build.sh"', text)
+            self.assertIn(acceptance.compiler_observation_id(run_root), text)
+
+
+    def test_compiler_receipt_requires_run_and_wrapper_exit_match(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as temp:
+            reports = Path(temp)
+            scratch = reports / "R01"
+            evidence = scratch / "compiler-observation"
+            evidence.mkdir(parents=True)
+            run_id = acceptance.compiler_observation_id(scratch)
+            trace = evidence / "processes.tsv"
+            trace.write_text("run_id\tutc\tpid\tstart_ticks\tsha256\texecutable\tcommand\n" +
+                             f"{run_id}\t2026-01-01T00:00:00Z\t1\t42\t{'a'*64}\t/test/clang-21\tclang\n",
+                             encoding="ascii")
+            receipt = evidence / "status"
+            for run, code in (("wrong", 0), (run_id, 23)):
+                receipt.write_text(f"run_id={run}\nbuild_exit_code={code}\nobserver_exit_code=0\n",
+                                   encoding="ascii")
+                self.assertEqual(acceptance.preserve_compiler_observation(scratch, reports, "R01", 0)["status"],
+                                 "UNVERIFIED")
+            self.assertFalse((reports / "R01-compiler-processes.tsv").exists())
+            receipt.write_text(f"run_id={run_id}\nbuild_exit_code=0\nobserver_exit_code=0\n", encoding="ascii")
+            result = acceptance.preserve_compiler_observation(scratch, reports, "R01", 0)
+            self.assertEqual(result["status"], "CAPTURED")
+            self.assertEqual(result["records"], 1)
+            self.assertEqual(result["trace_sha256"], acceptance.sha256(trace))
 
     def test_sh_acceptance_project_is_set_inside_the_launched_shell(self):
         project = "routerfw-accept-123456789abc-r04"
@@ -1232,6 +1306,23 @@ class AcceptanceTests(unittest.TestCase):
             self.assertTrue((run_root / "build-context/system/dockerfile.legacy").is_file())
             self.assertIn("system/dockerfile.legacy", compose_path.read_text(encoding="utf-8"))
 
+    def test_generated_compose_mounts_imagebuilder_downloader_read_only(self):
+        scenarios = {item["id"]: item for item in acceptance.load_scenarios()["scenarios"]}
+        for case in ("R03", "R04", "R06", "R10", "R05"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+                run_root = Path(scratch) / case
+                run_root.mkdir()
+                stage = acceptance.stage_scenario(scenarios[case], run_root)
+                compose, _ = acceptance.compose_file(scenarios[case], stage, run_root)
+                config = compose.read_text(encoding="utf-8")
+                if case == "R05":
+                    self.assertNotIn('target: "/ib_download.py"', config)
+                else:
+                    source = (ROOT / "system" / "ib_download.py").resolve()
+                    self.assertTrue(source.is_file())
+                    self.assertIn(f"source: {acceptance._yaml_quote(str(source))}\n"
+                                  '        target: "/ib_download.py"\n        read_only: true', config)
+
     def test_profile_preflight_is_read_only_and_records_resolved_source(self):
         scenario = acceptance.load_scenarios()["scenarios"][0]
         pinned = scenario["source"]["commit"]
@@ -1325,6 +1416,19 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("insufficient free disk for the scenario budget", result["blockers"])
         disk_check = next(item for item in result["checks"] if item["check"] == "free disk")
         self.assertEqual(disk_check["status"], "fail")
+
+    def test_preflight_disk_budget_at_exact_boundary_for_both_builders(self):
+        for scenario, threshold_gib in (("R05", 50), ("R03", 25)):
+            minimum = threshold_gib * 1024**3
+            for free, status in ((minimum - 1, "fail"), (minimum, "pass")):
+                with self.subTest(scenario=scenario, free=free), mock.patch.object(
+                        acceptance.shutil, "disk_usage", return_value=mock.Mock(free=free)):
+                    report = acceptance.preflight(scenario, online=False)
+                    check = next(c for c in report["checks"] if c["check"] == "free disk")
+                    self.assertEqual((check["free_bytes"], check["required_bytes"]), (free, minimum))
+                    self.assertEqual(check["status"], status)
+                    self.assertEqual("insufficient free disk for the scenario budget" in report["blockers"],
+                                     status == "fail")
 
     def test_postconditions_require_passed_audit_evidence_and_exact_values(self):
         scenario = {"postconditions": [

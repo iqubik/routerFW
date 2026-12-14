@@ -21,6 +21,12 @@ awk '
     END { if (!count) exit 1 }
 ' "$ROOT/_Builder.sh" > "$TMP/production.sh"
 awk '
+    /^run_single_build_compose\(\) \{$/ { inside=1 }
+    inside { print; count++ }
+    inside && /^}$/ { inside=0 }
+    END { if (!count) exit 1 }
+' "$ROOT/_Builder.sh" >> "$TMP/production.sh"
+awk '
     /^build_routine\(\) \{$/ { inside=1 }
     /^is_safe_profile_token\(\) \{$/ { inside=0 }
     inside { print; count++ }

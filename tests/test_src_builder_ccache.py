@@ -35,7 +35,7 @@ END = "# 5. СБОРКА"
 
 
 class SourceCacheContract(unittest.TestCase):
-    def _run_config(self, manual=False, reject=False, overrides=False):
+    def _run_config(self, manual=False, reject=False, overrides=False, legacy=False):
         # Build all test fixtures in Bash's own filesystem, not in Python's
         # Windows TEMP. When invoked by Windows Python, "bash" may be WSL Bash;
         # Windows filesystem paths and PATH separators are not interchangeable.
@@ -44,6 +44,8 @@ class SourceCacheContract(unittest.TestCase):
         profile_helpers = "\n".join(
             SRC[SRC.index(f"{name}() {{"):SRC.index("\n}\n", SRC.index(f"{name}() {{")) + 2]
             for name in ("source_now_ms", "source_record_phase"))
+        repro_helpers = SRC.split("# BEGIN SOURCE REPRODUCIBILITY HELPERS\n", 1)[1].split(
+            "# END SOURCE REPRODUCIBILITY HELPERS", 1)[0]
         block = block.replace('/output/manual_config', 'out/manual_config')
         extra = ('# CONFIG_CCACHE is not set\nCONFIG_CCACHE_DIR=""\n'
                  '# CONFIG_DEVEL is not set') if overrides else ''
@@ -63,6 +65,7 @@ cd "$work"
 mkdir -p out dl
 make() {
     [ "$1" = defconfig ] || return 12
+    if [ "${OLD_KCONFIG:-0}" = 1 ]; then sed -i '/^CONFIG_CCACHE_DIR=/d' .config; fi
     if [ "${REJECT_CCACHE:-0}" = 1 ] || ! grep -qx CONFIG_DEVEL=y .config; then
         sed -i -e '/^CONFIG_CCACHE=/d' -e '/^CONFIG_CCACHE_DIR=/d' .config
         printf '%s\n' '# CONFIG_CCACHE is not set' >> .config
@@ -71,13 +74,21 @@ make() {
 """
         if reject:
             fixture += "REJECT_CCACHE=1\n"
+        if legacy:
+            fixture += r"""
+OLD_KCONFIG=1
+mkdir -p config include
+printf '%s\n' 'config CCACHE' > config/Config-devel.in
+printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR)/ccache)' > include/package.mk
+printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR_HOST)/ccache)' > include/host-build.mk
+"""
         if manual:
             fixture += """printf '%s\n' '# CONFIG_CCACHE is not set' 'CONFIG_CCACHE_DIR=""' \
     '# CONFIG_DEVEL is not set' 'CONFIG_PACKAGE_abc=y' > out/manual_config
 """
         # Run the actual extracted SB config code in a subshell: the wrapper
         # can still inspect .config even when Source Builder deliberately exits.
-        script = (fixture + variables + "\nSOURCE_PHASE_ROWS=()\n" + profile_helpers
+        script = (fixture + variables + "\nSOURCE_PHASE_ROWS=()\n" + profile_helpers + "\n" + repro_helpers
                   + "\nSOURCE_PREP_START_MS=$(source_now_ms)\nset +e\n( set -e\n" + block
                   + "\n)\nrc=$?\nset -e\nprintf '__ROUTERFW_RC__=%s\\n' \"$rc\"\n"
                   + "if [ -f .config ]; then cat .config; fi\n")
@@ -110,6 +121,13 @@ make() {
         self.assertNotEqual(p.returncode, 0)
         self.assertIn('[CONFIG ERROR]', p.stderr)
         self.assertNotIn('CONFIG_CCACHE=y', config)
+
+    def test_legacy_config_without_ccache_dir_is_not_rejected(self):
+        p, config = self._run_config(legacy=True, overrides=True)
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertIn('CONFIG_DEVEL=y', config)
+        self.assertIn('CONFIG_CCACHE=y', config)
+        self.assertNotIn('CONFIG_CCACHE_DIR=', config)
 
     def test_source_and_two_interactive_runners_match(self):
         for symbol in ('CONFIG_DEVEL=y', 'CONFIG_CCACHE=y', 'CONFIG_CCACHE_DIR="/ccache"'):

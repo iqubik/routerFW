@@ -19,6 +19,20 @@ else
     echo "[INIT] $(hui Sb_PermsFine)"
 fi
 
+# Provision the prebuilt namespace independently of the optional make-download cache.
+if [[ -z "${ROUTERFW_BUILD_RUN_ID:-}" && -z "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" &&
+      -d /sb-download-cache && ! -L /sb-download-cache ]]; then
+    for cache_namespace in prebuilt-v1 v1; do
+        if [[ "$cache_namespace" == v1 && "${ROUTERFW_SB_SHARED_DL:-0}" != 1 ]]; then
+            continue
+        fi
+        cache_directory="/sb-download-cache/$cache_namespace"
+        if [[ ! -e "$cache_directory" && ! -L "$cache_directory" ]]; then
+            install -d -m 0755 -o build -g build "$cache_directory" || true
+        fi
+    done
+fi
+
 # 2. Основная логика от пользователя build
 sudo -E -u build bash -s -- "$i18n_base" "${SYS_LANG:-EN}" << 'EOF'
 set -e
@@ -104,9 +118,11 @@ elif action == "finalize":
                 if not path.is_dir() or not (path / ".git").exists():
                     continue
                 commit = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"],
-                                        capture_output=True, text=True, check=False)
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        universal_newlines=True, check=False)
                 remote = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"],
-                                        capture_output=True, text=True, check=False)
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        universal_newlines=True, check=False)
                 if commit.returncode == 0 and remote.returncode == 0:
                     feeds.append({"name": path.name, "url": remote.stdout.strip(),
                                   "commit": commit.stdout.strip()})
@@ -258,8 +274,170 @@ source_print_slowest_phases() {
 }
 # END SOURCE BUILD PROFILE HELPERS
 
+# BEGIN SOURCE REPRODUCIBILITY HELPERS
+source_repro_kernel_host() {
+    # OpenWrt passes this Kconfig string explicitly to Kbuild. An empty value
+    # falls back to the container hostname in Linux's mkcompile_h.
+    local value
+    SOURCE_REPRO_KERNEL_DEFAULT=0
+    grep -Eq '^[[:space:]]*config[[:space:]]+KERNEL_BUILD_DOMAIN([[:space:]]|$)' config/Config-kernel.in 2>/dev/null || return 0
+    value=$(sed -n 's/^CONFIG_KERNEL_BUILD_DOMAIN=//p; /^# CONFIG_KERNEL_BUILD_DOMAIN is not set$/s/.*/""/p' .config | tail -n 1)
+    [[ -z "$value" || "$value" == '""' ]] || return 0
+    sed -i -e '/^CONFIG_KERNEL_BUILD_DOMAIN=/d' -e '/^# CONFIG_KERNEL_BUILD_DOMAIN is not set$/d' .config || return 1
+    printf '%s\n' 'CONFIG_KERNEL_BUILD_DOMAIN="routerfw"' >> .config || return 1
+    SOURCE_REPRO_KERNEL_DEFAULT=1
+}
+
+source_repro_ca_restore() {
+    if [[ -n "${SOURCE_REPRO_CA_BACKUP:-}" ]]; then
+        mv -fT -- "$SOURCE_REPRO_CA_BACKUP" package/system/ca-certificates/Makefile || return 1
+        SOURCE_REPRO_CA_BACKUP=
+    fi
+}
+
+source_repro_ca_prepare() {
+    local recipe=package/system/ca-certificates/Makefile updated rollback
+    # Match the audited generator, and leave explicitly customized recipes alone.
+    [[ -f "$recipe" && ! -L "$recipe" && ! -L "${recipe%/*}" ]] || return 0
+    grep -qx 'PKG_HASH:=33b44ef78653ecd3f0f2f13e5bba6be466be2e7da72182f737912b81798ba5d2' "$recipe" || return 0
+    grep -qx 'PKG_NAME:=ca-certificates' "$recipe" || return 0
+    grep -Eq '^CONFIG_PACKAGE_ca-(bundle|certificates)=[ym]$' .config || return 0
+    grep -qx 'define Build/Install' "$recipe" || return 0
+    if grep -Eq '^[[:space:]]*(define[[:space:]]+Build/Compile([[:space:]]|$)|Build/Compile[[:space:]]*[:?+]?=|Hooks/Compile/Pre[[:space:]]*[:?+]?=)' "$recipe"; then
+        return 0
+    fi
+    updated=$(mktemp -- "${recipe%/*}/.routerfw-ca-recipe.XXXXXX") || return 1
+    # Keep temporary files out of the package directory while make hashes it.
+    # Store the rollback copy inside Git metadata on the same filesystem.
+    rollback=$(mktemp -- .git/routerfw-ca-original.XXXXXX) || {
+        rm -f -- "$updated"; return 1;
+    }
+    if ! cp -p -- "$recipe" "$rollback" ||
+       ! awk '
+           /^define Build\/Install$/ {
+               count++
+               print "define RouterFW/CleanMozillaCertificates"
+               print "\t+$(MAKE) -C \"$(PKG_BUILD_DIR)/mozilla\" clean"
+               print "\tif [ -n \"$(PKG_INSTALL_DIR)\" ]; then rm -f -- \"$(PKG_INSTALL_DIR)/usr/share/ca-certificates/mozilla/\"*.crt; fi"
+               print "endef"
+               print "Hooks/Compile/Pre += RouterFW/CleanMozillaCertificates"
+           }
+           { print }
+           END { if (count != 1) exit 1 }
+       ' "$rollback" > "$updated" ||
+       ! chmod --reference="$rollback" "$updated"; then
+        rm -f -- "$rollback" "$updated"
+        return 1
+    fi
+    SOURCE_REPRO_CA_BACKUP=$rollback
+    if ! mv -fT -- "$updated" "$recipe"; then
+        rm -f -- "$updated"
+        return 1
+    fi
+    printf '%s\n' '[ROUTERFW_SB_REPRO] ca_bundle=clean_before_compile'
+}
+# Old OpenWrt sets CCACHE_DIR in per-target make exports instead of Kconfig.
+# Recognize the actual upstream wiring, not a profile name or release number.
+source_ccache_legacy_supported() {
+    [[ -f config/Config-devel.in ]] || return 1
+    ! grep -Eq '^[[:space:]]*config[[:space:]]+CCACHE_DIR([[:space:]]|$)' config/Config-devel.in || return 1
+    grep -Fq ': export CCACHE_DIR:=$(STAGING_DIR)/ccache)' include/package.mk &&
+        grep -Fq ': export CCACHE_DIR:=$(STAGING_DIR_HOST)/ccache)' include/host-build.mk
+}
+
+source_ccache_legacy_restore() {
+    local state="${SOURCE_CCACHE_BACKUP:-}" file
+    [[ -n "$state" ]] || return 0
+    for file in package.mk host-build.mk; do
+        if [[ -f "$state/$file" ]]; then
+            mv -fT -- "$state/$file" "include/$file" || return 1
+        fi
+    done
+    rmdir -- "$state" || return 1
+    SOURCE_CCACHE_BACKUP=
+}
+
+source_ccache_legacy_patch() {
+    local state file slot
+    source_ccache_legacy_supported || return 1
+    state=$(mktemp -d -- .git/routerfw-ccache.XXXXXX) || return 1
+    SOURCE_CCACHE_BACKUP=$state
+    for file in package.mk host-build.mk; do
+        case "$file" in
+            package.mk) slot='STAGING_DIR' ;;
+            host-build.mk) slot='STAGING_DIR_HOST' ;;
+        esac
+        [[ -f "include/$file" && ! -L "include/$file" ]] || return 1
+        if ! cp -p -- "include/$file" "$state/$file.copy" ||
+            ! mv -fT -- "$state/$file.copy" "$state/$file"; then
+            rm -f -- "$state/$file.copy"
+            return 1
+        fi
+        if ! sed 's@\(: export CCACHE_DIR:=\)\$('"$slot"')/ccache)@\1/ccache)@' \
+                "$state/$file" > "$state/$file.new" ||
+            ! grep -Fq ': export CCACHE_DIR:=/ccache)' "$state/$file.new" ||
+            ! chmod --reference="$state/$file" "$state/$file.new" ||
+            ! mv -fT -- "$state/$file.new" "include/$file"; then
+            rm -f -- "$state/$file.new"
+            return 1
+        fi
+    done
+    printf '%s\n' '[ROUTERFW_SB_CCACHE] legacy_dir=/ccache'
+}
+# END SOURCE REPRODUCIBILITY HELPERS
+
+# BEGIN SOURCE DOWNLOAD CACHE HELPERS
+source_download_cache_restore() {
+    if [[ -n "${SOURCE_DOWNLOAD_MK_BACKUP:-}" ]]; then
+        mv -f -- "$SOURCE_DOWNLOAD_MK_BACKUP" include/download.mk || return 1
+        SOURCE_DOWNLOAD_MK_BACKUP=
+    fi
+}
+
+source_download_cache_enable() {
+    [[ "${ROUTERFW_SB_SHARED_DL:-0}" == 1 && -z "${ROUTERFW_BUILD_RUN_ID:-}" &&
+       -z "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]] || return 0
+    local original=include/download.mk changed backup
+    local needle='$(SCRIPT_DIR)/download.pl'
+    if [[ ! -w /sb-download-cache/v1 || -L /sb-download-cache/v1 ||
+          ! -r /sb_download_cache.py || ! -f "$original" || -L "$original" ]] ||
+       ! grep -Fq "$needle" "$original"; then
+        printf '%s\n' '[ROUTERFW_SB_DOWNLOAD_CACHE] result=unavailable' >&2
+        return 0
+    fi
+    backup=$(mktemp include/.routerfw-download-original.XXXXXX) || return 0
+    changed=$(mktemp include/.routerfw-download-wrapper.XXXXXX) || {
+        rm -f -- "$backup"; return 0;
+    }
+    if ! cp -p -- "$original" "$backup" ||
+       ! sed 's@$(SCRIPT_DIR)/download[.]pl@python3 -B /sb_download_cache.py "$(SCRIPT_DIR)/download.pl"@g' "$backup" > "$changed" ||
+       ! chmod --reference="$backup" "$changed" ||
+       ! mv -f -- "$changed" "$original"; then
+        rm -f -- "$backup" "$changed"
+        printf '%s\n' '[ROUTERFW_SB_DOWNLOAD_CACHE] result=unavailable' >&2
+        return 0
+    fi
+    SOURCE_DOWNLOAD_MK_BACKUP=$backup
+    export ROUTERFW_SB_CACHE_ROOT=/sb-download-cache/v1 ROUTERFW_SB_DL_DIR="$PWD/dl"
+    printf '%s\n' '[ROUTERFW_SB_DOWNLOAD_CACHE] result=enabled'
+}
+
+# END SOURCE DOWNLOAD CACHE HELPERS
+
 source_profile_exit() {
     local status=$? end_ms elapsed_ms
+    if [[ -n "${SOURCE_CCACHE_BACKUP:-}" ]] && ! source_ccache_legacy_restore; then
+        printf '%s\n' '[ROUTERFW_SB_CCACHE] legacy_restore_failed' >&2
+        status=1
+    fi
+    if [[ -n "${SOURCE_REPRO_CA_BACKUP:-}" ]] && ! source_repro_ca_restore; then
+        printf '%s\n' '[ROUTERFW_SB_REPRO] ca_bundle=restore_failed' >&2
+        status=1
+    fi
+    if ! source_download_cache_restore; then
+        printf '%s\n' '[ROUTERFW_SB_DOWNLOAD_CACHE] result=restore_failed' >&2
+        status=1
+    fi
     rm -f -- "$BUILD_CAPTURE"
     if (( status != 0 && ${SOURCE_PROFILE_SUMMARY_DONE:-0} != 1 )); then
         end_ms=$(source_now_ms 2>/dev/null || true)
@@ -269,6 +447,7 @@ source_profile_exit() {
         fi
         source_print_slowest_phases
     fi
+    return "$status"
 }
 trap source_profile_exit EXIT
 
@@ -441,9 +620,12 @@ if configured != set(expected) or unexpected:
     raise SystemExit(re.sub(r"@([1-3])@", lambda m: str(sorted((configured, unexpected, expected)[int(m[1]) - 1])), sys.argv[2]))
 def git(feed, *args):
     return subprocess.run(["git", "-C", str(Path("feeds") / feed), *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
+                          check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          universal_newlines=True).stdout.strip()
+def without_git_suffix(url):
+    return url[:-4] if url.endswith(".git") else url
 for name, item in sorted(expected.items()):
-    if git(name, "remote", "get-url", "origin").removesuffix(".git") != item["url"].removesuffix(".git"):
+    if without_git_suffix(git(name, "remote", "get-url", "origin")) != without_git_suffix(item["url"]):
         raise SystemExit(sys.argv[3].replace("@1@", name))
     subprocess.run(["git", "-C", str(Path("feeds") / name), "fetch", "origin", item["commit"]], check=True)
     subprocess.run(["git", "-C", str(Path("feeds") / name), "checkout", "--detach", item["commit"]], check=True)
@@ -921,10 +1103,27 @@ fi
 # CCACHE is hidden behind the upstream DEVEL menu; setting CCACHE alone is not sufficient.
 # Kconfig otherwise falls back to TOPDIR/.ccache, bypassing our Compose volume /ccache.
 sed -i -e '/^CONFIG_DEVEL=/d' -e '/^# CONFIG_DEVEL is not set$/d' -e '/^CONFIG_CCACHE=/d' -e '/^# CONFIG_CCACHE is not set$/d' -e '/^CONFIG_CCACHE_DIR=/d' -e '/^# CONFIG_CCACHE_DIR is not set$/d' .config
-printf '%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' 'CONFIG_CCACHE_DIR="/ccache"' >> .config
+SOURCE_CCACHE_LEGACY=0
+printf '%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' >> .config
+if source_ccache_legacy_supported; then
+    SOURCE_CCACHE_LEGACY=1
+else
+    printf '%s\n' 'CONFIG_CCACHE_DIR="/ccache"' >> .config
+fi
+source_repro_kernel_host || exit 1
 make defconfig
-if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then printf '[CONFIG ERROR] %s\n' "$(hui Sb_CcacheRejected)" >&2; exit 1; fi
-echo "[CACHE] $(hui Sb_CcacheEnabled)"
+if (( SOURCE_REPRO_KERNEL_DEFAULT )); then
+    if ! grep -Fxq 'CONFIG_KERNEL_BUILD_DOMAIN="routerfw"' .config; then
+        printf '%s\n' '[ROUTERFW_SB_REPRO] kernel_host=config_rejected' >&2
+        exit 1
+    fi
+    printf '%s\n' '[ROUTERFW_SB_REPRO] kernel_host=routerfw'
+fi
+if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config ||
+   { (( ! SOURCE_CCACHE_LEGACY )) && ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; }; then
+    printf '[CONFIG ERROR] %s\n' "$(hui Sb_CcacheRejected)" >&2
+    exit 1
+fi
 
 source_record_phase "$(($(source_now_ms) - SOURCE_PREP_START_MS))" 'overlay/hooks/config'
 
@@ -1235,6 +1434,14 @@ storage_check 'before make download' || exit 1
 if [[ "$PREBUILT_MODE" != off ]]; then
     # shellcheck source=system/src_prebuilt.sh
     source /src_prebuilt.sh
+    # Do not let cached downloads change isolated acceptance runs.
+    unset ROUTERFW_SB_PREBUILT_CACHE_ROOT
+    if [[ -z "${ROUTERFW_BUILD_RUN_ID:-}" && -z "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" &&
+          -d /sb-download-cache && ! -L /sb-download-cache &&
+          -w /sb-download-cache/prebuilt-v1 && ! -L /sb-download-cache/prebuilt-v1 &&
+          -r /sb_download_cache.py ]]; then
+        ROUTERFW_SB_PREBUILT_CACHE_ROOT=/sb-download-cache/prebuilt-v1
+    fi
     if source_measure 'prebuilt preparation' source_prebuilt_select_and_prepare; then
         PREBUILT_RESULT=prepared
     else
@@ -1247,6 +1454,13 @@ if [[ "$PREBUILT_MODE" != off ]]; then
         printf '[PREBUILT] %s\n' "$(hui Pb_Fallback)"
     fi
 fi
+# The prebuilt resolver checks the original tracked files before any local compatibility edits.
+if (( ${SOURCE_CCACHE_LEGACY:-0} )); then
+    source_ccache_legacy_patch || exit 1
+fi
+echo "[CACHE] $(hui Sb_CcacheEnabled)"
+source_repro_ca_prepare || exit 1
+source_download_cache_enable
 CACHE_BEFORE_DOWNLOAD=$(source_cache_snapshot || true)
 source_measure 'make download' run_source_download || exit 1
 CACHE_AFTER_DOWNLOAD=$(source_cache_snapshot || true)
@@ -1480,6 +1694,9 @@ source_export_artifacts() (
 )
 # END SOURCE ARTIFACT EXPORT HELPERS
 
+source_download_cache_restore || exit 1
+source_repro_ca_restore || exit 1
+source_ccache_legacy_restore || exit 1
 TARGET_DIR="/output/$TIMESTAMP"
 # The target and subtarget are single path components, never arbitrary paths.
 for component in "$SRC_TARGET" "$SRC_SUBTARGET"; do
@@ -1534,4 +1751,4 @@ source_print_slowest_phases
 SOURCE_PROFILE_SUMMARY_DONE=1
 echo -e "\n=== $(hui Sb_Completed "$PROFILE_NAME" "${ELAPSED}") ===\n"
 EOF
-# checksum:MD5=4accf2fddee24e98d44bc677ee823496
+# checksum:MD5=cc2c406e2967b45e17ce7ee2de1b9ec4

@@ -595,7 +595,7 @@
         "bounded overlay marker is present in rootfs",
         "package manager, kernel and factory wrapper are verified"
       ],
-      "profile_sha256": "9e5c0238a04518cf7cf986ce530926cf4550928616150b111b435478179fce82",
+      "profile_sha256": "db592648962b862eec53fcccbcfdfcca6f2bf926f1d2890880ad4ed346797243",
       "historical_profile_evidence": {
         "546cdc3ccea210e6527b411f198dae6be121bffdef0b5284b9afffba59774c3b": "3aaab90405ce7ca92add350885852362e52cddd03a8138f74ec54e3f5fa32f39"
       },

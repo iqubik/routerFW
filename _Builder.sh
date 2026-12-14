@@ -283,6 +283,7 @@ write_compose_env_file() {
         printf 'HOST_FILES_DIR=%s\n' "${HOST_FILES_DIR:-}"
         printf 'ROUTERFW_BUILD_RUN_ID=%s\n' "${ROUTERFW_BUILD_RUN_ID:-}"
         printf 'ROUTERFW_SRC_PREBUILT=%s\n' "${ROUTERFW_SRC_PREBUILT:-}"
+        printf 'ROUTERFW_SB_SHARED_DL=%s\n' "${ROUTERFW_SB_SHARED_DL:-0}"
         printf 'ROUTERFW_SRC_PREBUILT_HOST_TOOLS=%s\n' "${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}"
         printf 'ROUTERFW_SRC_PREBUILT_TOOLCHAIN=%s\n' "${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}"
         printf 'ROUTERFW_SRC_PREBUILT_LLVM=%s\n' "${ROUTERFW_SRC_PREBUILT_LLVM:-}"
@@ -396,6 +397,27 @@ run_compose() {
     compose_status=$?
     [ -n "$compose_env_file" ] && rm -f -- "$compose_env_file"
     return "$compose_status"
+}
+
+# Capture only the non-interactive build. Keep scanner, post-build prompts and
+# menuconfig/shell on their original terminal handles.
+run_single_build_compose() {
+    local profile="$1" mode="$2" log_root="firmware_output/.build_logs" log stamp
+    shift 2
+    if [[ -n "${ROUTERFW_ACCEPTANCE_PROJECT:-}" || -n "${ROUTERFW_TEST_COMPOSE_LOG:-}" ]]; then
+        run_compose "$@"
+        return "$?"
+    fi
+    mkdir -p -- "$log_root" || return 1
+    stamp=$(date +%Y%m%d-%H%M%S) || return 1
+    log=$(mktemp --suffix=.log "$log_root/$stamp-sh-$mode-$profile-XXXXXXXX") || return 1
+    printf '%s: %s\n' "$L_LOG_HEAD_FILE" "$log"
+    run_compose "$@" 2>&1 | tee -a -- "$log"
+    local -a status=("${PIPESTATUS[@]}")
+    if (( status[0] != 0 )); then
+        return "${status[0]}"
+    fi
+    return "${status[1]}"
 }
 
 # Interactive Compose requires a real stdin TTY (and a direct console stdout).
@@ -629,7 +651,7 @@ prompt_runtime_choice() {
     echo
     echo -e "${L_RUNTIME_SELECT_TITLE}"
     echo -e "  ${C_KEY}[D]${C_RST} ${L_RUNTIME_SELECT_DOCKER}"
-    echo -e "  ${C_KEY}[P]${C_RST} ${L_RUNTIME_SELECT_PODMAN}"
+    echo -e "  ${C_KEY}[p]${C_RST} ${L_RUNTIME_SELECT_PODMAN}"
     while true; do
         read -r -p "$(printf '%b ' "$prompt")" choice || choice="D"
         case "${choice^^}" in
@@ -1070,7 +1092,10 @@ build_routine() {
         ) &
         wait "$!" || build_status=$?
     else
-        run_compose "$comp_file" -p "$proj_name" up --build --force-recreate --remove-orphans "$service" || build_status=$?
+        local single_mode=ib
+        [[ "$BUILD_MODE" != SOURCE ]] || single_mode=sb
+        run_single_build_compose "$p_id" "$single_mode" "$comp_file" -p "$proj_name" \
+            up --build --force-recreate --remove-orphans --exit-code-from "$service" "$service" || build_status=$?
     fi
 
     # === FIX 3: ВОССТАНОВЛЕНИЕ ПРАВ (ext4/Linux) ===
@@ -2954,4 +2979,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=f8b292a87a725bf01f6459de64991d86
+# checksum:MD5=0b7f04bab33e40b978ec1c5a942e3563

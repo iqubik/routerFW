@@ -23,6 +23,24 @@ bash -n "$TMP/profile_helpers.sh"
 source "$TMP/profile_helpers.sh"
 
 awk '
+    /^# BEGIN SOURCE REPRODUCIBILITY HELPERS/ { in_block=1; next }
+    /^# END SOURCE REPRODUCIBILITY HELPERS/ { in_block=0; done=1; exit }
+    in_block { print }
+    END { if (!done) exit 1 }
+' "$SOURCE" > "$TMP/repro_helpers.sh"
+# shellcheck source=/dev/null
+source "$TMP/repro_helpers.sh"
+
+awk '
+    /^# BEGIN SOURCE DOWNLOAD CACHE HELPERS/ { in_block=1; next }
+    /^# END SOURCE DOWNLOAD CACHE HELPERS/ { in_block=0; done=1; exit }
+    in_block { print }
+    END { if (!done) exit 1 }
+' "$SOURCE" > "$TMP/download_cache_helpers.sh"
+# shellcheck source=/dev/null
+source "$TMP/download_cache_helpers.sh"
+
+awk '
     /^# BEGIN SOURCE STORAGE HEALTH HELPERS / { in_block=1; next }
     /^# END SOURCE STORAGE HEALTH HELPERS/ { in_block=0; done=1; exit }
     in_block { print }

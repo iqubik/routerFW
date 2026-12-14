@@ -322,6 +322,65 @@ if source_prebuilt_archive https://example.invalid/tools.tar.xz "$digest" reject
 test ! -e rejected/marker
 """)
 
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("xz"),
+                         "exercises Linux container cache locking")
+    def test_two_profiles_share_one_verified_archive_download(self):
+        cache_helper = shlex.quote(str(ROOT / "system/sb_download_cache.py"))
+        self.run_fixture("export ROUTERFW_SB_PREBUILT_CACHE_HELPER=" + cache_helper + r'''
+mkdir shared fixture a b c d e
+printf 'prebuilt test\n' > fixture/marker
+tar -cJf trusted.tar.xz -C fixture marker
+read -r digest _ < <(sha256sum trusted.tar.xz)
+export ROUTERFW_SB_PREBUILT_CACHE_ROOT="$work/shared"
+export FIXTURE_HOME="$work"
+source_prebuilt_https() {
+    printf 'request\n' >> "$FIXTURE_HOME/network"
+    sleep 0.4
+    cp "$FIXTURE_HOME/trusted.tar.xz" "$2"
+}
+# Same bytes at two names still share a SHA key, but extract to separate profiles.
+(cd a; source_prebuilt_archive https://fixture/gcc.tar.xz "$digest" unpacked) > a.log 2>&1 &
+first=$!
+(cd b; source_prebuilt_archive https://fixture/llvm.tar.xz "$digest" unpacked) > b.log 2>&1 &
+second=$!
+wait "$first" || { cat a.log >&2; exit 1; }
+wait "$second" || { cat b.log >&2; exit 1; }
+test "$(wc -l < network)" -eq 1
+grep -q 'result=shared_cache_hit' a.log b.log
+cmp fixture/marker a/unpacked/marker
+cmp fixture/marker b/unpacked/marker
+
+# Reject corrupted shared bytes and repair with one verified download.
+printf 'corrupt' > "shared/$digest.archive"
+(cd c; source_prebuilt_archive https://fixture/gcc.tar.xz "$digest" unpacked)
+cmp trusted.tar.xz "shared/$digest.archive"
+test "$(wc -l < network)" -eq 2
+
+# Existing private bytes seed an empty shared store without network.
+rm "shared/$digest.archive"
+(cd c; source_prebuilt_archive https://fixture/gcc.tar.xz "$digest" restored)
+cmp trusted.tar.xz "shared/$digest.archive"
+test "$(wc -l < network)" -eq 2
+
+# Missing shared mount must preserve the old private download path.
+(cd d; ROUTERFW_SB_PREBUILT_CACHE_ROOT="$work/missing" \
+    source_prebuilt_archive https://fixture/gcc.tar.xz "$digest" unpacked)
+cmp fixture/marker d/unpacked/marker
+test "$(wc -l < network)" -eq 3
+
+# Wrong bytes with no prior good copy are neither retried nor published.
+rm "shared/$digest.archive"
+source_prebuilt_https() {
+    printf 'request\n' >> "$FIXTURE_HOME/network"
+    printf 'corrupt' > "$2"
+}
+if (cd e; source_prebuilt_archive https://fixture/gcc.tar.xz "$digest" rejected); then exit 1; fi
+test ! -e "shared/$digest.archive"
+test ! -e e/rejected
+test "$(wc -l < network)" -eq 4
+''')
+
     @unittest.skipUnless(os.name == "posix" and shutil.which("zstd"),
                          "requires POSIX archive permission semantics and zstd")
     def test_archive_preserves_safe_signed_modes_inside_private_root(self):

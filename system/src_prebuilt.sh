@@ -309,8 +309,18 @@ source_prebuilt_select_and_prepare() {
     return "$status"
 }
 
+# Also called by the shared cache while it holds the per-digest lock.
+source_prebuilt_download_archive() (
+    local url="$1" digest="$2" cache="$3" temporary
+    temporary=$(mktemp "${cache%/*}/download.XXXXXXXX") || return 1
+    trap 'rm -f -- "$temporary"' EXIT
+    (ulimit -f 1048576 && source_prebuilt_https "$url" "$temporary") &&
+        printf '%s  %s\n' "$digest" "$temporary" | sha256sum --check --status &&
+        mv -fT -- "$temporary" "$cache"
+)
+
 source_prebuilt_archive() (
-    local url="$1" digest="$2" destination="$3" cache temporary unpacked cache_root digest_dir
+    local url="$1" digest="$2" destination="$3" cache unpacked cache_root digest_dir
     local source_snapshot destination_parent archive_name python_root
     local limit=1073741824
     # shellcheck disable=SC2034 # Referenced from the EXIT trap below.
@@ -389,13 +399,19 @@ PY
         if [[ ! -d "$directory" ]]; then mkdir -- "$directory" || return 1; fi
     done
     [[ ! -L "$cache" && ( ! -e "$cache" || -f "$cache" ) ]] || return 1
-    if [[ ! -f "$cache" ]] || ! printf '%s  %s\n' "$digest" "$cache" | sha256sum --check --status; then
-        temporary=$(umask 077; mktemp "$digest_dir/download.XXXXXXXX") || return 1
-        if ! (ulimit -f 1048576 && source_prebuilt_https "$url" "$temporary") ||
-            ! printf '%s  %s\n' "$digest" "$temporary" | sha256sum --check --status ||
-            ! mv -fT -- "$temporary" "$cache"; then
-            rm -f -- "$temporary"
-            return 1
+    local shared_status=2
+    if [[ -n "${ROUTERFW_SB_PREBUILT_CACHE_ROOT:-}" ]]; then
+        export -f source_prebuilt_download_archive source_prebuilt_https
+        python3 -B "${ROUTERFW_SB_PREBUILT_CACHE_HELPER:-/sb_download_cache.py}" --prebuilt \
+            "$ROUTERFW_SB_PREBUILT_CACHE_ROOT" "$digest" "$cache" \
+            bash -c 'source_prebuilt_download_archive "$@"' routerfw-fetch \
+            "$url" "$digest" "$cache" && shared_status=0 || shared_status=$?
+    fi
+    if (( shared_status != 0 )); then
+        # A failed verified fetch is not retried; cache infrastructure failure uses private dl.
+        (( shared_status != 1 )) || return 1
+        if [[ ! -f "$cache" ]] || ! printf '%s  %s\n' "$digest" "$cache" | sha256sum --check --status; then
+            source_prebuilt_download_archive "$url" "$digest" "$cache" || return 1
         fi
     fi
     [[ $(stat -c %s -- "$cache") -le "$limit" ]] || return 1
@@ -1157,4 +1173,4 @@ PY
     complete=1
     printf '[PREBUILT] %s\n' "$(hui Pb_Prepared)"
 )
-# checksum:MD5=5406f5b13edb477c227523307ba69810
+# checksum:MD5=e37347b84d3cb5eab47d7a0b8bf9b19c

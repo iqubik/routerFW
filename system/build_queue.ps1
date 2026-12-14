@@ -1,4 +1,4 @@
-﻿param([switch]$LibraryOnly)
+﻿param([switch]$LibraryOnly, [switch]$SingleBuild)
 
 $ErrorActionPreference = 'Stop'
 
@@ -98,7 +98,101 @@ function Format-RouterFWQueueList {
     '{0} ({1}): {2}' -f $Label, $Names.Count, $namesText
 }
 
+function New-RouterFWSingleBuildProcess {
+    param([string]$Root)
+    $base = $env:ROUTERFW_SINGLE_COMPOSE_BASE
+    $override = $env:ROUTERFW_SINGLE_COMPOSE_OVERRIDE
+    $runtime = $env:CONTAINER_EXE
+    $project = $env:PROJ_NAME
+    $service = $env:SERVICE_NAME
+    # Only these fixed tokens and an ASCII project ID enter the cmd command line.
+    if ($runtime -cnotmatch '^(docker|podman)$' -or
+        $project -cnotmatch '^(build|srcbuild)_[A-Za-z0-9._-]+$' -or
+        $service -cnotmatch '^builder(-src)?-(openwrt|oldwrt)$' -or
+        $base -cnotmatch '^system/docker-compose(-src)?[.]yaml$' -or
+        ($override -and ($runtime -cne 'podman' -or
+                         $override -cnotmatch '^system/podman-compose(-src)?[.]yaml$'))) {
+        throw 'INVALID_SINGLE_COMPOSE_PARAMETERS'
+    }
+    if ($env:COMPOSE_IS_PLUGIN -eq '1') {
+        $command = $runtime + ' compose'
+        # The log pipe is not a TTY, so Docker Compose's auto mode strips color.
+        if ($runtime -ceq 'docker') {
+            if ($env:NO_COLOR) { $command += ' --ansi never' }
+            else { $command += ' --ansi always' }
+        }
+    } else {
+        $command = $runtime + '-compose'
+        if ($env:COMPOSE_EXE -cne $command) { throw 'INVALID_SINGLE_COMPOSE_PROVIDER' }
+    }
+    $command += ' -f ' + $base
+    if ($override) { $command += ' -f ' + $override }
+    $command += ' -p ' + $project + ' up --build --force-recreate --remove-orphans --exit-code-from ' + $service + ' ' + $service
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $env:ComSpec
+    $info.WorkingDirectory = $Root
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.Arguments = '/d /v:off /s /c "' + $command + ' 2>&1"'
+    return $info
+}
+
+function Invoke-RouterFWSingleBuildLog {
+    param([Diagnostics.ProcessStartInfo]$Info, [string]$Root, [string]$Profile, [string]$Mode)
+    if ($Profile -cnotmatch '^[A-Za-z0-9._-]+$' -or $Mode -cnotmatch '^(ib|sb)$') {
+        throw 'INVALID_SINGLE_BUILD_PROFILE'
+    }
+    $logRoot = Join-Path $Root 'firmware_output/.build_logs'
+    [void][IO.Directory]::CreateDirectory($logRoot)
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $log = Join-Path $logRoot ("$stamp-bat-$Mode-$Profile-$suffix.log")
+    $file = [IO.File]::Open($log, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try {
+        $label = $env:L_LOG_HEAD_FILE -replace '\x1b\[[0-9;]*m', ''
+        [Console]::WriteLine(('{0}: {1}' -f $label, $log))
+        $process = [Diagnostics.Process]::Start($Info)
+        try {
+            # cmd merges stderr into its stdout before PowerShell reads it.
+            # Copy bytes instead of using Tee-Object (UTF-16 on Windows PowerShell).
+            $inputStream = $process.StandardOutput.BaseStream
+            $console = [Console]::OpenStandardOutput()
+            $buffer = New-Object byte[] 16384
+            $writeError = $null
+            while (($count = $inputStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if (-not $writeError) {
+                    try {
+                        $file.Write($buffer, 0, $count)
+                        $file.Flush()
+                    } catch {
+                        $writeError = $_
+                        [Console]::Error.WriteLine($_.Exception.Message)
+                    }
+                }
+                $console.Write($buffer, 0, $count)
+                $console.Flush()
+            }
+            $process.WaitForExit()
+            if ($writeError -and $process.ExitCode -eq 0) { return 1 }
+            return $process.ExitCode
+        } finally {
+            $process.Dispose()
+        }
+    } finally {
+        $file.Dispose()
+    }
+}
+
 if ($LibraryOnly) { return }
+
+if ($SingleBuild) {
+    $root = Split-Path -Parent $PSScriptRoot
+    $mode = if ($env:BUILD_MODE -eq 'SOURCE') { 'sb' } else { 'ib' }
+    $info = New-RouterFWSingleBuildProcess $root
+    exit (Invoke-RouterFWSingleBuildLog $info $root $env:PROFILE_ID $mode)
+}
+
 
 $maxJobs = 6
 if ($env:ROUTERFW_JOBS) {
@@ -152,4 +246,4 @@ $queueState = {
 }
 $result = Invoke-RouterFWBuildQueue $profiles $maxJobs $startBuild $readStatus $report -OnQueueState $queueState
 exit $result
-# checksum:MD5=66ff2062543eb3b762ebcabd0ea95111
+# checksum:MD5=cde849308b8e47d114257dda57c0a516

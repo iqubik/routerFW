@@ -120,6 +120,8 @@ class FirmwareValidationTests(unittest.TestCase):
                 image.write_bytes(b"firmware")
                 config = output / "config.buildinfo"
                 config.write_text("CONFIG_CCACHE=y\n", encoding="utf-8")
+                if mode == "sourcebuilder":
+                    (output / "build.config").write_text("CONFIG_CCACHE=y\n", encoding="utf-8")
                 manifest = output / "demo.manifest"
                 manifest.write_text("base-files - 1\n", encoding="utf-8")
                 profiles = output / "profiles.json"
@@ -328,6 +330,51 @@ class FirmwareValidationTests(unittest.TestCase):
             checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, None)}
             self.assertFalse(checks["build config snapshot"][0], checks)
             self.assertIn("hash missing", checks["build config snapshot"][1])
+
+
+    def test_source_options_require_bound_full_config_and_match_disabled_export_contract(self):
+        with tempfile.TemporaryDirectory(prefix="routerfw-config-options-") as scratch:
+            root = Path(scratch)
+            (root / "profiles").mkdir()
+            profile = root / "profiles" / "demo.conf"
+            output = root / "artifacts"
+            output.mkdir()
+            capture = root / "capture.json"
+            short = output / "config.buildinfo"
+            full = output / "build.config"
+            short.write_text("CONFIG_CCACHE=y\n", encoding="utf-8")
+            full.write_text("# CONFIG_CCACHE is not set\n", encoding="utf-8")
+            profile.write_text("CONFIG_CCACHE=n\nCONFIG_IB=n\nCONFIG_IB_STANDALONE=n\nCONFIG_SDK=n\n",
+                               encoding="utf-8")
+            validator.capture(profile, "demo", [], capture)
+            validator.finalize(capture, output, "sourcebuilder", short)
+            snapshot_path = output / validator.SNAPSHOT
+            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            snapshot["build_config_sha256"] = validator.sha256(full)
+            snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+            def checks():
+                with mock.patch.object(validator, "ROOT", root):
+                    return {name: (ok, detail) for name, ok, detail in validator.verify(output, "demo", True)}
+
+            name = "current profile build options"
+            self.assertTrue(checks()[name][0])
+            for kind, symbol in (("imagebuilder", "CONFIG_IB"), ("sdk", "CONFIG_SDK")):
+                archive = output / f"openwrt-{kind}-test.tar.zst"
+                archive.write_bytes(b"fixture")
+                ok, detail = checks()[name]
+                self.assertFalse(ok)
+                self.assertIn(symbol, detail)
+                archive.unlink()
+            with profile.open("a", encoding="utf-8") as file:
+                file.write("CONFIG_UNKNOWN=n\n")
+            self.assertIn("CONFIG_UNKNOWN", checks()[name][1])
+            full.write_text("CONFIG_CCACHE=n\n", encoding="utf-8")
+            values = checks()
+            self.assertTrue(values["build config snapshot"][0])
+            self.assertFalse(values["full Source Builder config snapshot"][0])
+            self.assertFalse(values[name][0])
+            self.assertIn("undetermined", values[name][1])
 
     def test_non_object_build_snapshot_fails_without_crashing(self):
         with tempfile.TemporaryDirectory(prefix="routerfw-invalid-snapshot-") as scratch:

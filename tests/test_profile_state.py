@@ -113,6 +113,15 @@ class StateScannerTests(unittest.TestCase):
                 self.assertIn("[STATE-PROFILE] a arch=", p.stderr)
                 self.assertIn("[STATE-PROFILE] scan-total=", p.stderr)
 
+    def test_legends_match_state_column_order_in_all_catalogs(self):
+        for name in ("en.env", "ru.env", "fa.env", "zh.env",
+                     "en.sh.env", "ru.sh.env", "en.bat.env", "ru.bat.env"):
+            with self.subTest(catalog=name):
+                lines = (REPO / "system/lang" / name).read_text(encoding="utf-8-sig").splitlines()
+                legend = next(line for line in lines if line.startswith("L_LEGEND_TEXT="))
+                marks = re.findall(r"(?:\}|%)([FPSMHX])(?:\$?\{C_RST\}|%C_RST%)", legend)
+                self.assertEqual("".join(marks), "FPSMHX")
+
     def test_state_scanner_is_embedded_and_not_packaged_separately(self):
         self.assertNotIn('system/profile_state.ps1', (REPO / '_packer.sh').read_text(encoding="utf-8"))
         self.assertNotIn('system/profile_state.ps1', (REPO / '_packer.bat').read_text(encoding="utf-8-sig"))

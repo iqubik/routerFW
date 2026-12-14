@@ -45,6 +45,7 @@ FILES=(
     "system/ib_builder.sh"
     "system/ib_download.py"
     "system/src_builder.sh"
+    "system/sb_download_cache.py"
     "system/src_prebuilt.sh"
     "system/overlay_permissions.sh"
     "system/dockerfile"
