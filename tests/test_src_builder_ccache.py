@@ -4,25 +4,43 @@
 
 No network, Docker, device-specific fixtures, or real firmware compilation.
 """
-import base64
+import os
 import re
 import subprocess
+import shutil
+import sys
+from contextlib import ExitStack
+import tempfile
 import unittest
+from functools import lru_cache
 from pathlib import Path
 
 from bash_runner import bash_executable, bash_environment
 
-def run_bash_fixture(script: str, **kwargs):
-    """Pass an ASCII-safe program across Win32 -> Git Bash / WSL argv.
 
-    Passing a multi-line Bash program as a Windows process argument can change
-    quoting and newlines. Decode the exact source inside the selected Bash, not on Win32.
-    """
-    encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-    return subprocess.run(
-        [bash_executable(), "-c", 'base64 -d | "$BASH"'],
-        input=encoded, env=bash_environment(), **kwargs,
-    )
+def run_bash_fixture(script: str, *, env=None, **kwargs):
+    """Run the exact UTF-8 fixture through the selected Bash's stdin."""
+    child = bash_environment(env)
+    child.pop("ROUTERFW_TEST_LANG", None)
+    with ExitStack() as stack:
+        # Один bash вместо конвейера bash → base64 → bash. Двоичный stdin в
+        # Windows сохраняет LF и не упирается в лимит длины командной строки.
+        if os.name == "nt":
+            program = stack.enter_context(tempfile.TemporaryFile(dir=ROOT / "tmp"))
+            program.write(script.encode("utf-8"))
+            program.seek(0)
+            kwargs["stdin"] = program
+        else:
+            kwargs["input"] = script
+            kwargs.setdefault("encoding", "utf-8")
+            if sys.platform.startswith("linux") and os.environ.get("WSL_DISTRO_NAME"):
+                # Bash read читает каталог построчно, через DrvFS это дорого.
+                # Переносим точные байты, но не результат разбора каталога.
+                lang = stack.enter_context(tempfile.TemporaryDirectory(dir=child["TMPDIR"]))
+                for name in ("helper.sh", "build.en.env"):
+                    shutil.copyfile(ROOT / "system/lang" / name, Path(lang) / name)
+                child["ROUTERFW_TEST_LANG"] = lang
+        return subprocess.run([bash_executable(), "-s"], env=child, **kwargs)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,13 +52,42 @@ START = "# 3. КОНФИГУРАЦИЯ (.config)"
 END = "# 5. СБОРКА"
 
 
+RUNNERS = ("sb", "sh", "bat") if os.name == "nt" else ("sb", "sh")
+
+
+@lru_cache(maxsize=None)
+def config_block(runner):
+    """Exercise the actual generated shell, including BAT escaping and SH expansion."""
+    if runner == "sb":
+        return SRC.split(START, 1)[1].split(END, 1)[0]
+    return generated_block(runner, "# --- 3. Prepare Configuration ---", "# --- 4. Menuconfig ---")
+
+
+@lru_cache(maxsize=None)
+def generated_block(runner, start, end):
+    if runner == "sh":
+        section = SH[SH.index(start):SH.index(end)]
+        return run_bash_fixture("cat <<EOF\n" + section + "\nEOF\n", cwd=ROOT, timeout=15,
+                                check=True, encoding='utf-8', capture_output=True).stdout
+    if runner != "bat" or os.name != "nt":
+        raise ValueError(f"Unknown or unavailable runner: {runner}")
+    with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as work:
+        section = BAT[BAT.index("echo " + start):BAT.index("echo " + end)]
+        script = '@echo off\nsetlocal EnableDelayedExpansion\nset "RUNNER_SCRIPT=run.sh"\n' + section
+        (Path(work) / "generate.bat").write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
+        subprocess.run(["cmd.exe", "/d", "/c", "generate.bat"], cwd=work, timeout=15,
+                       check=True, capture_output=True)
+        return (Path(work) / "run.sh").read_text(encoding="utf-8")
+
+
 class SourceCacheContract(unittest.TestCase):
-    def _run_config(self, manual=False, reject=False, overrides=False, legacy=False):
+    def _run_config(self, manual=False, reject=False, overrides=False, legacy=False, *,
+                    extra_config=None, runner="sb", missing=None):
         # Build all test fixtures in Bash's own filesystem, not in Python's
         # Windows TEMP. When invoked by Windows Python, "bash" may be WSL Bash;
         # Windows filesystem paths and PATH separators are not interchangeable.
         from types import SimpleNamespace
-        block = SRC.split(START, 1)[1].split(END, 1)[0]
+        block = config_block(runner)
         profile_helpers = "\n".join(
             SRC[SRC.index(f"{name}() {{"):SRC.index("\n}\n", SRC.index(f"{name}() {{")) + 2]
             for name in ("source_now_ms", "source_record_phase"))
@@ -49,6 +96,8 @@ class SourceCacheContract(unittest.TestCase):
         block = block.replace('/output/manual_config', 'out/manual_config')
         extra = ('# CONFIG_CCACHE is not set\nCONFIG_CCACHE_DIR=""\n'
                  '# CONFIG_DEVEL is not set') if overrides else ''
+        if extra_config is not None:
+            extra = extra_config
         import shlex
         variables = "\n".join([
             'SRC_TARGET=qualcommax', 'SRC_SUBTARGET=ipq807x',
@@ -57,7 +106,7 @@ class SourceCacheContract(unittest.TestCase):
             "ROOTFS_SIZE=''", "KERNEL_SIZE=''",
         ])
         fixture = """set -e
-source system/lang/helper.sh
+source "${ROUTERFW_TEST_LANG:-system/lang}"/helper.sh
 hui_init EN build
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -70,8 +119,10 @@ make() {
         sed -i -e '/^CONFIG_CCACHE=/d' -e '/^CONFIG_CCACHE_DIR=/d' .config
         printf '%s\n' '# CONFIG_CCACHE is not set' >> .config
     fi
+    if [ -n "$DROP_OPTION" ]; then sed -i "/^CONFIG_$DROP_OPTION=/d" .config; fi
 }
 """
+        fixture += f"DROP_OPTION={missing or ''}\n"
         if reject:
             fixture += "REJECT_CCACHE=1\n"
         if legacy:
@@ -82,6 +133,9 @@ printf '%s\n' 'config CCACHE' > config/Config-devel.in
 printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR)/ccache)' > include/package.mk
 printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR_HOST)/ccache)' > include/host-build.mk
 """
+            if missing == 'CCACHE_DIR':
+                # New Kconfig with legacy-looking export lines must remain strict.
+                fixture += "echo 'config CCACHE_DIR' >> config/Config-devel.in\n"
         if manual:
             fixture += """printf '%s\n' '# CONFIG_CCACHE is not set' 'CONFIG_CCACHE_DIR=""' \
     '# CONFIG_DEVEL is not set' 'CONFIG_PACKAGE_abc=y' > out/manual_config
@@ -98,6 +152,29 @@ printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR_H
         before = p.stdout[:marker.start()]
         config = p.stdout[marker.end():].lstrip("\r\n")
         return SimpleNamespace(returncode=int(marker.group(1)), stderr=p.stderr, stdout=before), config
+
+    def test_extra_config_preserves_default_device_and_handles_empty_last_line(self):
+        for runner in RUNNERS:
+            with self.subTest(runner=runner):
+                extra = ("\n# CONFIG_TARGET_qualcommax_ipq807x_DEVICE_other is not set\n"
+                         "CONFIG_TARGET_qualcommax_ipq807x_DEVICE_disabled=n\n"
+                         "CONFIG_TARGET_ROOTFS_PARTSIZE=256\n")
+                p, config = self._run_config(runner=runner, extra_config=extra)
+                self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+                self.assertIn("CONFIG_TARGET_qualcommax_ipq807x_DEVICE_example=y\n", config)
+                self.assertIn("CONFIG_TARGET_ROOTFS_PARTSIZE=256\n", config)
+                self.assertIn("# CONFIG_TARGET_qualcommax_ipq807x_DEVICE_other is not set\n", config)
+
+    def test_extra_config_explicit_devices_override_default(self):
+        for runner in RUNNERS:
+            with self.subTest(runner=runner):
+                extra = ("CONFIG_TARGET_qualcommax_ipq807x_DEVICE_other-v1=y\n"
+                         "CONFIG_TARGET_qualcommax_ipq807x_DEVICE_other-v2=y")
+                for supplied in (extra, extra.replace("\n", r"\n")):
+                    p, config = self._run_config(runner=runner, extra_config=supplied)
+                    self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+                    self.assertNotIn("CONFIG_TARGET_qualcommax_ipq807x_DEVICE_example=y", config)
+                    self.assertIn(extra, config)
 
     def test_generated_profile_enables_persistent_cache(self):
         p, config = self._run_config(overrides=True)
@@ -123,11 +200,77 @@ printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR_H
         self.assertNotIn('CONFIG_CCACHE=y', config)
 
     def test_legacy_config_without_ccache_dir_is_not_rejected(self):
-        p, config = self._run_config(legacy=True, overrides=True)
-        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
-        self.assertIn('CONFIG_DEVEL=y', config)
-        self.assertIn('CONFIG_CCACHE=y', config)
-        self.assertNotIn('CONFIG_CCACHE_DIR=', config)
+        for runner in RUNNERS:
+            with self.subTest(runner=runner):
+                p, config = self._run_config(legacy=True, overrides=True, runner=runner)
+                self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+                self.assertIn('CONFIG_DEVEL=y', config)
+                self.assertIn('CONFIG_CCACHE=y', config)
+                self.assertNotIn('CONFIG_CCACHE_DIR=', config)
+
+    def test_missing_mandatory_cache_settings_fail_in_all_runners(self):
+        for runner in RUNNERS:
+            for option in ("CCACHE_DIR", "DEVEL", "CCACHE"):
+                with self.subTest(runner=runner, missing=option):
+                    p, config = self._run_config(runner=runner, legacy=True, missing=option)
+                    self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertIn('[CONFIG ERROR]', p.stderr)
+                    if option == "DEVEL":
+                        self.assertIn("CONFIG_CCACHE=y", config)
+
+    def test_menuconfig_locks_same_workdir_and_respects_partial_checkouts(self):
+        compose = (ROOT / 'system/docker-compose-src.yaml').read_text(encoding="utf-8")
+        self.assertEqual(compose.count("src-workdir:/home/build/openwrt"), 2)
+        self.assertIn("exec 9<.\nflock -n 9", SRC)
+        for text in (SH, BAT):
+            self.assertLess(text.index("cd /home/build/openwrt\n" if text == SH else
+                                       'echo cd /home/build/openwrt >> "%RUNNER_SCRIPT%"'),
+                            text.index("# BEGIN MENUCONFIG WORKDIR"))
+            self.assertLess(text.index("# BEGIN MENUCONFIG WORKDIR"), text.index("ORIGINAL_CONFIG_TMP="))
+            self.assertNotIn("rm -rf .git", text)
+        for runner in RUNNERS[1:]:
+            with self.subTest(runner=runner):
+                guard = generated_block(runner, "# BEGIN MENUCONFIG WORKDIR", "# END MENUCONFIG WORKDIR")
+                guard = guard.replace("/routerfw-lang/", '"$lang"/')
+                self.assertIn('exec 9<.', guard)
+                self.assertIn('flock -n 9', guard)
+                fixture = r"""set -e
+lang="${ROUTERFW_TEST_LANG:-$PWD/system/lang}"
+SYS_LANG=EN
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+mkdir dl
+check_workdir() (
+""" + guard + r"""
+)
+# Git Bash lacks util-linux; WSL/Linux must exercise the real nonblocking flock.
+if command -v flock > /dev/null; then
+    exec 8<.
+    flock -n 8
+    if check_workdir >log 2>&1; then exit 10; fi
+    exec 8<&-
+else
+    flock() { return 1; }
+    if check_workdir >log 2>&1; then exit 11; fi
+    flock() { [[ "$*" == '-n 9' ]]; }
+fi
+grep -Fq '[SOURCE ERROR]' log
+rm log
+check_workdir
+mkdir .git
+printf 'local\n' > .git/marker
+if check_workdir >dl/log 2>&1; then exit 12; fi
+grep -Fq '[SOURCE SAFETY]' dl/log
+grep -Fxq local .git/marker
+mv .git dl/saved
+touch .config
+if check_workdir >dl/log 2>&1; then exit 13; fi
+touch Makefile
+check_workdir
+"""
+                completed = run_bash_fixture(fixture, cwd=ROOT, timeout=15, capture_output=True, text=True)
+                self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
 
     def test_source_and_two_interactive_runners_match(self):
         for symbol in ('CONFIG_DEVEL=y', 'CONFIG_CCACHE=y', 'CONFIG_CCACHE_DIR="/ccache"'):
@@ -160,7 +303,7 @@ printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR_H
 
         helpers = SRC.split("# BEGIN SOURCE BUILD PROFILE HELPERS", 1)[1].split(
             "# END SOURCE BUILD PROFILE HELPERS", 1)[0]
-        script = ("source system/lang/helper.sh\nhui_init EN build\nSOURCE_PHASE_ROWS=()\n" + helpers +
+        script = ('source "${ROUTERFW_TEST_LANG:-system/lang}"/helper.sh\nhui_init EN build\nSOURCE_PHASE_ROWS=()\n' + helpers +
                   '\nsource_cache_report_delta "10 2 8 1" "20 12 8 2" test\n'
                   "source_record_phase 10 quick\nsource_record_phase 25 slow\nsource_print_slowest_phases\n")
         result = run_bash_fixture(script, cwd=ROOT, capture_output=True, text=True, timeout=15)
@@ -202,7 +345,7 @@ ROUTERFW_SRC_PROFILE=1
                     # The isolated Bash transaction is portable to Linux, WSL,
                     # and a Windows Python caller (no Win32 /tmp assumptions).
                     fixture = """set -e
-source system/lang/helper.sh
+source "${ROUTERFW_TEST_LANG:-system/lang}"/helper.sh
 hui_init EN build
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

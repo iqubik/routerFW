@@ -96,6 +96,40 @@ source_export_artifacts "$SRC" "$TMP/outputs" symlink > "$TMP/log"
 [[ "$(readlink "$TMP/outputs/symlink/symlink-to-image")" == router-sysupgrade.itb ]] || fail 'Symlink target changed'
 verify "$TMP/outputs/symlink"
 pass 'internal relative symlinks are safely preserved'
+# Включаем настоящий финализатор, а не только промежуточный экспортёр.
+awk '/^snapshot_runtime\(\) \{/ {inside=1} inside {print} /^PY_ROUTERFW_SNAPSHOT$/ {print "}"; exit}' \
+    "$ROOT/system/src_builder.sh" > "$TMP/snapshot.sh"
+# shellcheck source=/dev/null
+source "$TMP/snapshot.sh"
+BUILD_CAPTURE="$TMP/capture.json"
+printf '{"schema":1,"profile_id":"demo"}\n' > "$BUILD_CAPTURE"
+HOOKS_EXECUTED=0
+SOURCE_COMMIT=fixture
+PREBUILT_MODE=off
+PREBUILT_RESULT=source
+unset ROUTERFW_ACCEPTANCE_FEEDS_LOCK
+source_export_artifacts "$SRC" "$TMP/outputs" complete source_finalize_stage > "$TMP/log"
+assert_same "$SRC/sha256sums" "$TMP/outputs/complete/.routerfw-upstream.sha256sums"
+assert_file "$TMP/outputs/complete/routerfw-build-snapshot.json"
+verify "$TMP/outputs/complete"
+grep -Fq ' *routerfw-build-snapshot.json' "$TMP/outputs/complete/sha256sums" || fail 'snapshot checksum missing'
+grep -Fq ' *symlink-to-image' "$TMP/outputs/complete/sha256sums" || fail 'link checksum missing'
+pass 'staged snapshot, unusual filenames and file links have verified checksums'
+(
+    BUILD_CAPTURE="$TMP/not-present.json"
+    assert_fails source_export_artifacts "$SRC" "$TMP/outputs" failed_snapshot source_finalize_stage
+)
+assert_missing "$TMP/outputs/failed_snapshot"
+assert_no_leaks
+pass 'snapshot failure cannot publish an incomplete result'
+for reserved in routerfw-build-snapshot.json routerfw-prebuilt-release; do
+    printf 'upstream data\n' > "$SRC/$reserved"
+    assert_fails source_export_artifacts "$SRC" "$TMP/outputs" conflict source_finalize_stage
+    assert_missing "$TMP/outputs/conflict"
+    rm "$SRC/$reserved"
+done
+assert_no_leaks
+pass 'snapshot and prebuilt metadata cannot replace upstream entries'
 ln -s '/etc/passwd' "$SRC/absolute-symlink"
 assert_fails source_export_artifacts "$SRC" "$TMP/outputs" absolute_symlink
 assert_missing "$TMP/outputs/absolute_symlink"; rm "$SRC/absolute-symlink"
@@ -146,8 +180,15 @@ printf 'disk\n' > "$TMP/x86/router.img.gz"
 source_export_artifacts "$TMP/x86" "$TMP/outputs" x86 > "$TMP/log"
 assert_file "$TMP/outputs/x86/router.img.gz"; verify "$TMP/outputs/x86"
 pass 'generic exporter accepts arbitrary firmware names and formats'
+source_export_artifacts "$TMP/x86" "$TMP/outputs" no_upstream source_finalize_stage > "$TMP/log"
+assert_missing "$TMP/outputs/no_upstream/.routerfw-upstream.sha256sums"
+assert_file "$TMP/outputs/no_upstream/routerfw-build-snapshot.json"
+verify "$TMP/outputs/no_upstream"
+pass 'local manifest is never labelled as a missing upstream manifest'
 printf 'meta\n' > "$TMP/meta/profiles.json"
 printf 'checksum\n' > "$TMP/meta/sha256sums"
+: > "$TMP/meta/empty.bin"
+printf 'sig\n' > "$TMP/meta/sha256sums.sig"
 printf 'package\n' > "$TMP/packages-only/packages/foo.apk"
 assert_fails source_export_artifacts "$TMP/meta" "$TMP/outputs" metadata_only
 assert_fails source_export_artifacts "$TMP/packages-only" "$TMP/outputs" package_only
@@ -164,7 +205,7 @@ assert_missing "$TMP/no-bl2-outputs/no_bl2/mt7981-ram-ddr3-bl2.bin"
 verify "$TMP/no-bl2-outputs/no_bl2"
 pass 'exporter does not impose a MediaTek BL2 requirement from .config'
 if grep -Fq 'source_export_ensure_current_ram_bl2' "$ROOT/system/src_builder.sh"; then fail 'MediaTek BL2 preflight remains in production'; fi
-grep -Fq 'source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP"' "$ROOT/system/src_builder.sh" || fail 'Exporter is not using exact subtarget'
+grep -Fq 'source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" source_finalize_stage' "$ROOT/system/src_builder.sh" || fail 'Exporter is not using exact subtarget'
 pass 'production wires only the generic selected-BIN_DIR exporter'
 assert_no_leaks
 printf 'Source Builder artifact export: %s tests passed\n' "$OK"

@@ -372,12 +372,14 @@ else
 
         # 5.1. УМНАЯ ОЧИСТКА КЭША. // SMART CACHE CLEANING.
         if [ "$OLD_HASH" != "$KERNEL_HASH" ]; then
-            warn "Hash changed. Deep cache cleaning..." # Хеш изменился. Глубокая очистка...
-            make target/linux/clean > /dev/null 2>&1
-            rm -rf tmp/.packageinfo tmp/.targetinfo tmp/.config-target.in
-            find build_dir/target-* -maxdepth 1 -type d -name "linux-*" -exec rm -rf {} + 2>/dev/null
-            rm -rf staging_dir/target-*/pkginfo/kernel.default.install 2>/dev/null
-            if [[ "$CLEAN_VER" == "19.07"* ]]; then rm -rf staging_dir/target-*/root-* 2>/dev/null; fi
+            if [[ "${ROUTERFW_KERNEL_LIFECYCLE:-0}" != 1 ]]; then
+                warn "Hash changed. Deep cache cleaning..." # Хеш изменился. Глубокая очистка...
+                make target/linux/clean > /dev/null 2>&1
+                rm -rf tmp/.packageinfo tmp/.targetinfo tmp/.config-target.in
+                find build_dir/target-* -maxdepth 1 -type d -name "linux-*" -exec rm -rf {} + 2>/dev/null
+                rm -rf staging_dir/target-*/pkginfo/kernel.default.install 2>/dev/null
+                if [[ "$CLEAN_VER" == "19.07"* ]]; then rm -rf staging_dir/target-*/root-* 2>/dev/null; fi
+            fi
             echo "$KERNEL_HASH" > "$VERMAGIC_MARKER"
             log "Caches fully reset." # Кэши полностью сброшены.
         else
@@ -405,8 +407,7 @@ else
 
             if [ -n "$PATCH_STRATEGY" ]; then
                 if [ ! -f "$BACKUP_MK" ]; then
-                    warn "First patch. Cleaning CCACHE..." # Первый патч. Очистка CCACHE.
-                    [ -d "/ccache" ] && rm -rf /ccache/* 2>/dev/null
+                    warn "First patch. Saving the current Makefile." # Первый патч. Сохраняем текущий Makefile.
                     cp "$TARGET_MK" "$BACKUP_MK"
                 else
                     cp -f "$BACKUP_MK" "$TARGET_MK"
@@ -435,4 +436,4 @@ fi
 # ======================================================================================
 log ">>> Script hooks.sh finished." # Сценарий hooks.sh завершен.
 exit 0
-# checksum:MD5=107d814b05b5c4549acda9e936709b10
+# checksum:MD5=2ade7ce30cf35ee578360e6326fd919f

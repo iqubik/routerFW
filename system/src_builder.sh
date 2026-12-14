@@ -88,11 +88,18 @@ if action == "capture":
     snapshot = {"schema": 1, "profile_id": profile_id, "profile_sha256": sha256(profile),
                 "inputs": {label: tree_hash(Path(path)) for label, path in
                            (value.split("=", 1) for value in inputs)}}
-    for line in Path(profile).read_text(encoding="utf-8-sig").splitlines():
-        match = re.match(r'^\s*(?:export\s+)?TARGET_PROFILE\s*=\s*["\']?([A-Za-z0-9._-]+)["\']?\s*(?:#.*)?$', line)
-        if match:
-            snapshot["target_profile"] = match.group(1)
-            break
+    # При сборке берём уже вычисленное значение из Bash, не исполняя профиль
+    # повторно. Автономный capture допускает только последнее буквальное значение.
+    target_id = os.environ.get("ROUTERFW_CAPTURE_TARGET_PROFILE")
+    if target_id is None:
+        for line in reversed(Path(profile).read_text(encoding="utf-8-sig").splitlines()):
+            assignment = re.match(r"^\s*(?:export\s+)?TARGET_PROFILE\s*=\s*(.*)$", line)
+            if assignment:
+                literal = re.fullmatch(r'(["\']?)([A-Za-z0-9._-]+)\1\s*(?:#.*)?', assignment.group(1))
+                target_id = literal.group(2) if literal else None
+                break
+    if target_id and re.fullmatch(r"[A-Za-z0-9._-]+", target_id):
+        snapshot["target_profile"] = target_id
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -451,7 +458,7 @@ source_profile_exit() {
 }
 trap source_profile_exit EXIT
 
-snapshot_runtime capture "/profiles/$CONF_FILE" "$PROFILE_ID" "$BUILD_CAPTURE" \
+ROUTERFW_CAPTURE_TARGET_PROFILE="${TARGET_PROFILE:-}" snapshot_runtime capture "/profiles/$CONF_FILE" "$PROFILE_ID" "$BUILD_CAPTURE" \
     "custom_files=/overlay_files" "custom_patches=/patches" "src_packages=/input_packages"
 
 # 1. GIT / FEEDS
@@ -511,6 +518,8 @@ source_sync_git() {
         fi
     fi
 
+    source_kernel_pending || return 1
+
     echo "[GIT] $(hui Sb_FetchRef)"
     git fetch origin "$SRC_BRANCH" || return 1
     target_commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || return 1
@@ -524,8 +533,24 @@ source_sync_git() {
     SOURCE_COMMIT="$target_commit"
 }
 
+# Наличие соседнего feed или его .tmp не подтверждает целостность остальных.
+# Проверяем только прямые Git-записи OpenWrt. Флаги (--root), include и
+# нестандартные методы могут иметь другое размещение; их разбирает scripts/feeds.
+source_check_git_feeds() {
+    local method name url
+    while read -r method name url || [[ -n "$method" ]]; do
+        case "$method" in src-git|src-git-full) ;; *) continue ;; esac
+        [[ "$name" =~ ^[a-zA-Z0-9_]+$ && -n "$url" && "$url" != \#* ]] || continue
+        if [[ ! -d "feeds/$name" || ! -f "feeds/$name.index" ||
+              -z "$(find -H "feeds/$name" -mindepth 1 -maxdepth 1 ! -name .git -print -quit)" ]]; then
+            hui Sb_FeedIncomplete "$name"
+            return 1
+        fi
+    done < "$1"
+}
+
 source_sync_feeds() {
-    local state_dir="${ROUTERFW_FEEDS_STATE_DIR:-/ccache}" state_file stamp_file
+    local state_dir="${ROUTERFW_FEEDS_STATE_DIR:-/ccache}" state_file stamp_file incomplete
     local config_file='' feeds_config_hash='' feeds_lock_hash='' fingerprint='' now last_version last_fingerprint last_update
     local age_seconds max_age_hours="${SRC_FEEDS_MAX_AGE_HOURS:-24}" refresh_reason=''
     state_file="$state_dir/.routerfw_feeds_state_v2"
@@ -579,6 +604,8 @@ PY_ROUTERFW_FEEDS_LOCK
     now=$(date +%s) || return 1
     if [[ ! -d feeds || -z "$(find feeds -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
         refresh_reason=$(hui Sb_FeedsAbsent)
+    elif ! incomplete=$(source_check_git_feeds "$config_file"); then
+        refresh_reason=$incomplete
     elif [[ ! -f "$state_file" ]]; then
         refresh_reason=$(hui Sb_FeedsNoState)
     else
@@ -634,8 +661,14 @@ for name, item in sorted(expected.items()):
         raise SystemExit(re.sub(r"@([1-3])@", lambda m: (name, item["commit"], actual)[int(m[1]) - 1], sys.argv[4]))
     print(f"[FEEDS LOCK] {name} {actual}")
 PY_ROUTERFW_FEEDS_PIN
+        # Первый update построил индексы до checkout нужных SHA. -i не скачивает HEAD.
+        ./scripts/feeds update -i -a || return 1
     fi
     ./scripts/feeds install -a || return 1
+    if ! incomplete=$(source_check_git_feeds "$config_file"); then
+        echo "[FEEDS ERROR] $incomplete" >&2
+        return 1
+    fi
     stamp_file=$(mktemp -- "$state_dir/.routerfw-feeds.XXXXXXXXXX") || return 1
     if ! printf 'v2 %s %s\n' "$fingerprint" "$now" > "$stamp_file" || ! mv -f -- "$stamp_file" "$state_file"; then
         rm -f -- "$stamp_file"
@@ -645,17 +678,6 @@ PY_ROUTERFW_FEEDS_PIN
     echo "[FEEDS] $(hui Sb_FeedsUpdated)"
 }
 # END SOURCE GIT AND FEEDS HELPERS
-
-source_measure 'git fetch and checkout' source_sync_git || exit 1
-
-# Only the default feed configuration is mirrored; preserve a user-defined feeds.conf.
-if [[ -f feeds.conf.default ]] && ! grep -q 'immortalwrt' feeds.conf.default; then
-    sed -i 's|https://git.openwrt.org/feed/|https://github.com/openwrt/|g' feeds.conf.default
-    sed -i 's|https://git.openwrt.org/project/|https://github.com/openwrt/|g' feeds.conf.default
-fi
-
-source_measure 'feeds refresh/check' source_sync_feeds || exit 1
-SOURCE_PREP_START_MS=$(source_now_ms) || exit 1
 
 # BEGIN SOURCE OVERLAY LIFECYCLE HELPERS (tests extract this block)
 # Manifests contain NUL-separated (SHA256, relative path) pairs for routerFW-owned
@@ -924,6 +946,11 @@ source_apply_patches() {
     lifecycle_scan_stage "$stage" '' "$LIFECYCLE_PATCH_STATE" || { rm -rf -- "$stage"; return 1; }
     # Crash recovery: record planned writes before rsync. Missing entries are safe on retry.
     lifecycle_write_state_from_stage "$LIFECYCLE_PATCH_STATE" "$stage" '' || { rm -rf -- "$stage"; return 1; }
+    # Сохраняем хеш из staging, до копирования в рабочее дерево.
+    KERNEL_PATCH_SHA=''
+    if [[ -f "$stage/$KERNEL_MK" ]]; then
+        KERNEL_PATCH_SHA=$(lifecycle_sha "$stage/$KERNEL_MK") || { rm -rf -- "$stage"; return 1; }
+    fi
     if ! rsync -a "$stage/" ./; then rm -rf -- "$stage"; return 1; fi
     rm -rf -- "$stage"
     echo "[PATCH] $(hui Sb_ManagedPatches)"
@@ -978,91 +1005,205 @@ source_record_files() {
     lifecycle_record_files_dirs || return 1
     echo "[SYNC] $(hui Sb_OverlayOwnership)"
 }
+
+# Доверяем только Git и нормализованной копии явно поданного затрагивающего файла.
+KERNEL_MK=include/kernel-defaults.mk
+KERNEL_BACKUP=include/kernel-defaults.mk.bak
+KERNEL_MARKER=.last_vermagic
+KERNEL_STATE=.routerfw_kernel_input_v1
+KERNEL_PENDING=.routerfw_kernel_pending_v1
+KERNEL_PATCH_SHA=''
+
+source_kernel_error() {
+    lifecycle_error "$1. $(hui Sb_OriginHint)"
+}
+
+source_kernel_regular() {
+    lifecycle_validate_dest "$1" || return 1
+    [[ ! -e "$1" || -f "$1" ]] || return 1
+}
+
+source_kernel_read_hash() {
+    local value
+    value=$(cat -- "$1") || return 1
+    [[ "$value" =~ ^[0-9a-f]{64}$ || ( "$2" == yes && "$value" == absent ) ]] || return 1
+    cmp -s -- "$1" <(printf '%s\n' "$value") || return 1
+    printf '%s\n' "$value"
+}
+
+# Сохраняем доказательство старого состояния ДО checkout. Иначе на
+# повторе после ошибки checkout уже вернул исходник, а ядро ещё старое.
+source_kernel_pending() {
+    local staged
+    KERNEL_BEFORE_CHECKOUT=''
+    if [[ -L "$KERNEL_PENDING" || ( -e "$KERNEL_PENDING" && ! -f "$KERNEL_PENDING" ) ]] ||
+       lifecycle_tracked "$KERNEL_PENDING"; then
+        source_kernel_error "$KERNEL_PENDING"; return 1
+    fi
+    if [[ -f "$KERNEL_PENDING" ]]; then
+        KERNEL_BEFORE_CHECKOUT=$(source_kernel_read_hash "$KERNEL_PENDING" no) ||
+            { source_kernel_error "$KERNEL_PENDING"; return 1; }
+    elif [[ ! -e "$KERNEL_STATE" && ! -L "$KERNEL_STATE" && ! -L include &&
+            -f "$KERNEL_MK" && ! -L "$KERNEL_MK" ]]; then
+        KERNEL_BEFORE_CHECKOUT=$(lifecycle_sha "$KERNEL_MK") || return 1
+        staged=$(mktemp -- ".routerfw-kernel.XXXXXXXX") || return 1
+        if ! printf '%s\n' "$KERNEL_BEFORE_CHECKOUT" > "$staged" ||
+           ! mv -fT -- "$staged" "$KERNEL_PENDING"; then
+            rm -f -- "$staged"
+            return 1
+        fi
+    fi
+}
+
+source_kernel_prepare() {
+    local hooks=$1 file mode git_hash
+    KERNEL_LEGACY=0
+    for file in "$KERNEL_MK" "$KERNEL_BACKUP" "$KERNEL_MARKER"; do
+        source_kernel_regular "$file" || return 1
+    done
+    # Не принимаем путь из Git или пользовательского overlay за служебный файл.
+    for file in "$KERNEL_BACKUP" "$KERNEL_MARKER" "$KERNEL_STATE"; do
+        if lifecycle_tracked "$file" || [[ -L "$file" || ( -e "$file" && ! -f "$file" ) ]]; then
+            source_kernel_error "$file"; return 1
+        fi
+    done
+    if [[ -f "$KERNEL_STATE" ]] && ! source_kernel_read_hash "$KERNEL_STATE" yes >/dev/null; then
+        source_kernel_error "$KERNEL_STATE"; return 1
+    fi
+    if [[ -f "$KERNEL_MARKER" ]]; then
+        if ! LC_ALL=C grep -Exq '[0-9a-f]{32}' "$KERNEL_MARKER" ||
+           [[ "$(wc -l < "$KERNEL_MARKER")" -gt 1 || "$(wc -c < "$KERNEL_MARKER")" -gt 33 ]]; then
+            source_kernel_error "$KERNEL_MARKER"; return 1
+        fi
+        KERNEL_LEGACY=1
+    fi
+
+    KERNEL_BASELINE=absent
+    # Проверяем тип записи в HEAD, а не только рабочий файл после checkout.
+    mode=$(git ls-tree HEAD -- "$KERNEL_MK") || return 1
+    if [[ -n "$mode" ]]; then
+        [[ "$mode" == '100644 blob '* || "$mode" == '100755 blob '* ]] ||
+            { source_kernel_error "$KERNEL_MK"; return 1; }
+        git_hash=$(set -o pipefail; git cat-file blob "HEAD:$KERNEL_MK" | sha256sum) || return 1
+        KERNEL_BASELINE=${git_hash%% *}
+    fi
+    KERNEL_EXPECTED=${KERNEL_PATCH_SHA:-$KERNEL_BASELINE}
+    local actual=absent
+    if [[ -f "$KERNEL_MK" ]]; then actual=$(lifecycle_sha "$KERNEL_MK") || return 1; fi
+    if [[ "$actual" != "$KERNEL_EXPECTED" ]] ||
+       [[ "$actual" == absent && ( -f "$KERNEL_BACKUP" || "$KERNEL_LEGACY" == 1 ) ]]; then
+        source_kernel_error "$KERNEL_MK"; return 1
+    fi
+
+    if [[ -f "$KERNEL_BACKUP" ]] && ! cmp -s -- "$KERNEL_MK" "$KERNEL_BACKUP"; then
+        if (( ! KERNEL_LEGACY )); then source_kernel_error "$KERNEL_BACKUP"; return 1; fi
+        if [[ "$hooks" == 1 ]]; then
+            # Старые hooks копируют .bak поверх Makefile. Сохраняем старую копию,
+            # но даём им только подтверждённый файл текущей сборки.
+            local archive stage
+            archive=$(mktemp -d -- ".routerfw-vermagic.XXXXXXXX") || return 1
+            cp -p -- "$KERNEL_BACKUP" "$archive/kernel-defaults.mk.bak" || return 1
+            stage=$(mktemp -- "include/.routerfw-kernel.XXXXXXXX") || return 1
+            if ! cp -p -- "$KERNEL_MK" "$stage" || ! mv -fT -- "$stage" "$KERNEL_BACKUP"; then
+                rm -f -- "$stage"
+                return 1
+            fi
+        fi
+    fi
+}
+
+source_kernel_reconcile() {
+    local hooks=$1 actual=absent previous='' next='' clean=0 archive
+    source_kernel_regular "$KERNEL_MK" || return 1
+    if [[ -L "$KERNEL_STATE" || ( -e "$KERNEL_STATE" && ! -f "$KERNEL_STATE" ) ]] ||
+       lifecycle_tracked "$KERNEL_STATE"; then
+        source_kernel_error "$KERNEL_STATE"; return 1
+    fi
+    if [[ -f "$KERNEL_MK" ]]; then actual=$(lifecycle_sha "$KERNEL_MK") || return 1; fi
+    # Штамп не источник истины о файле: он только показывает, какие артефакты
+    # уже были очищены. Публикуем его после успешного make clean.
+    if [[ -f "$KERNEL_STATE" ]]; then
+        previous=$(source_kernel_read_hash "$KERNEL_STATE" yes) ||
+            { source_kernel_error "$KERNEL_STATE"; return 1; }
+        [[ "$previous" == "$actual" ]] || clean=1
+    elif [[ "$actual" != "$KERNEL_BASELINE" ||
+            ( -n "${KERNEL_BEFORE_CHECKOUT:-}" && "$actual" != "$KERNEL_BEFORE_CHECKOUT" ) ]]; then
+        clean=1
+    fi
+    if [[ "$hooks" == 0 && "$KERNEL_LEGACY" == 1 ]]; then clean=1; fi
+    if (( clean )); then
+        printf '[VERMAGIC] %s\n' "$(hui Sb_KernelRebuild)"
+        storage_check 'before kernel cleanup' || return 1
+        make target/linux/clean || return 1
+        # Известный штамп установки kernel-пакета, а не весь staging_dir.
+        local stamp
+        for stamp in staging_dir/target-*/pkginfo/kernel.default.install; do
+            [[ -e "$stamp" || -L "$stamp" ]] || continue
+            lifecycle_validate_dest "$stamp" || return 1
+            rm -f -- "$stamp" || return 1
+        done
+    fi
+    if [[ "$hooks" == 0 && ( -f "$KERNEL_BACKUP" || -f "$KERNEL_MARKER" ) ]]; then
+        archive=$(mktemp -d -- ".routerfw-vermagic.XXXXXXXX") || return 1
+        # Сначала архивируем backup; маркер остаётся напоминанием о
+        # незавершённом переходе, пока все предыдущие операции не удались.
+        if [[ -f "$KERNEL_BACKUP" ]]; then mv -T -- "$KERNEL_BACKUP" "$archive/kernel-defaults.mk.bak" || return 1; fi
+        if [[ -f "$KERNEL_MARKER" ]]; then mv -T -- "$KERNEL_MARKER" "$archive/.last_vermagic" || return 1; fi
+        printf '[VERMAGIC] %s\n' "$(hui Sb_KernelArchived "$archive")"
+    fi
+    if [[ "$actual" != "$previous" ]]; then
+        next=$(mktemp -- ".routerfw-kernel.XXXXXXXX") || return 1
+        if ! printf '%s\n' "$actual" > "$next" || ! mv -fT -- "$next" "$KERNEL_STATE"; then
+            rm -f -- "$next"
+            return 1
+        fi
+    fi
+    if [[ -e "$KERNEL_PENDING" || -L "$KERNEL_PENDING" ]]; then
+        if [[ -L "$KERNEL_PENDING" || ! -f "$KERNEL_PENDING" ]] ||
+           lifecycle_tracked "$KERNEL_PENDING" ||
+           [[ "$(source_kernel_read_hash "$KERNEL_PENDING" no)" != "${KERNEL_BEFORE_CHECKOUT:-}" ||
+              -z "${KERNEL_BEFORE_CHECKOUT:-}" ]]; then
+            source_kernel_error "$KERNEL_PENDING"; return 1
+        fi
+        rm -- "$KERNEL_PENDING" || return 1
+    fi
+}
+
+
 # END SOURCE OVERLAY LIFECYCLE HELPERS
+
+source_measure 'git fetch and checkout' source_sync_git || exit 1
+
+# Only the default feed configuration is mirrored; preserve a user-defined feeds.conf.
+if [[ -f feeds.conf.default ]] && ! grep -q 'immortalwrt' feeds.conf.default; then
+    sed -i 's|https://git.openwrt.org/feed/|https://github.com/openwrt/|g' feeds.conf.default
+    sed -i 's|https://git.openwrt.org/project/|https://github.com/openwrt/|g' feeds.conf.default
+fi
+
+source_measure 'feeds refresh/check' source_sync_feeds || exit 1
+SOURCE_PREP_START_MS=$(source_now_ms) || exit 1
 
 # Synchronize source patches and firmware overlay before running custom hooks.
 source_apply_patches || exit 1
 source_prepare_files || exit 1
 
-# === ХУКИ И ПРОВЕРКА СОСТОЯНИЯ (ROLLBACK) ===
-TARGET_MK="include/kernel-defaults.mk"
-BACKUP_MK="include/kernel-defaults.mk.bak"
-VERMAGIC_MARKER=".last_vermagic"
-
+# Источник истины после checkout и патчей: Git или подтверждённый staging,
+# но не .bak из предыдущей сборки.
 HOOKS_EXECUTED=0
-if [ -f "/overlay_files/hooks.sh" ]; then
+HOOKS_REQUESTED=0
+if [ -f "/overlay_files/hooks.sh" ]; then HOOKS_REQUESTED=1; fi
+source_kernel_prepare "$HOOKS_REQUESTED" || exit 1
+if (( HOOKS_REQUESTED )); then
     echo "[HOOKS] $(hui Sb_RunHooks)"
     tr -d '\r' < "/overlay_files/hooks.sh" > /tmp/hooks.sh
     chmod +x /tmp/hooks.sh
-    if ! /bin/bash /tmp/hooks.sh; then
+    if ! ROUTERFW_KERNEL_LIFECYCLE=1 /bin/bash /tmp/hooks.sh; then
         source_record_files || true  # Preserve ownership for cleanup after a failed hook.
         exit 1
     fi
     HOOKS_EXECUTED=1
 else
-    # ЛОГИКА ОТКАТА (Rollback) с детальной диагностикой
     echo -e "${CYAN}[HOOKS] $(hui Sb_HooksMissing)${NC}"
-    echo ""
-    echo "[DEBUG] ========== $(hui Sb_DebugBegin) =========="
-    echo "[DEBUG] TARGET_MK = $TARGET_MK"
-    echo "[DEBUG] BACKUP_MK = $BACKUP_MK"
-    echo "[DEBUG] VERMAGIC_MARKER = $VERMAGIC_MARKER"
-    echo ""
-
-    NEEDS_ROLLBACK=false
-    IS_PATCHED=false
-
-    echo "[DEBUG] $(hui Sb_DebugMakefile)"
-    if [ -f "$TARGET_MK" ]; then
-        if grep -Eq 'echo [0-9a-f]{32}' "$TARGET_MK" 2>/dev/null; then
-            echo -e "[DEBUG]   - $(hui Sb_DebugStatus) ${RED}$(hui Sb_DebugPatched)${NC}"
-            IS_PATCHED=true
-            NEEDS_ROLLBACK=true
-        else
-            if grep -E 'MKHASH|mkhash|md5sum' "$TARGET_MK" >/dev/null 2>&1; then
-                echo -e "[DEBUG]   - $(hui Sb_DebugStatus) ${GREEN}$(hui Sb_DebugClean)${NC}"
-            else
-                echo -e "[DEBUG]   - $(hui Sb_DebugStatus) ${YELLOW}$(hui Sb_DebugUnknown)${NC}"
-                if [ -f "$BACKUP_MK" ]; then NEEDS_ROLLBACK=true; fi
-            fi
-        fi
-    else
-        echo "[DEBUG]   - $(hui Sb_DebugNoFile)"
-    fi
-
-    echo "[DEBUG] $(hui Sb_DebugVermagic)"
-    if [ -f "$VERMAGIC_MARKER" ]; then
-        MARKER_CONTENT=$(cat "$VERMAGIC_MARKER")
-        echo -e "[DEBUG]   - ${RED}$(hui Sb_DebugMarkerPresent "$MARKER_CONTENT")${NC}"
-        NEEDS_ROLLBACK=true
-    else
-        echo -e "[DEBUG]   - ${GREEN}$(hui Sb_DebugMarkerAbsent)${NC}"
-    fi
-
-    echo "[DEBUG] $(hui Sb_DebugBackup)"
-    if [ -f "$BACKUP_MK" ]; then
-        echo -e "[DEBUG]   - ${RED}$(hui Sb_DebugBackupPresent)${NC}"
-        NEEDS_ROLLBACK=true
-    else
-        echo -e "[DEBUG]   - ${GREEN}$(hui Sb_DebugBackupAbsent)${NC}"
-    fi
-
-    echo "[DEBUG] NEEDS_ROLLBACK = $NEEDS_ROLLBACK"
-    echo "[DEBUG] ========== $(hui Sb_DebugEnd) =========="
-    echo ""
-
-    if [ "$NEEDS_ROLLBACK" = "false" ]; then
-        echo -e "${GREEN}[HOOKS] $(hui Sb_HooksClean)${NC}"
-    else
-        echo -e "${YELLOW}[HOOKS] $(hui Sb_HooksRollback)${NC}"
-        [ -f "$BACKUP_MK" ] && cp -f "$BACKUP_MK" "$TARGET_MK" && rm -f "$BACKUP_MK"
-        rm -f "$VERMAGIC_MARKER"
-        make target/linux/clean > /dev/null 2>&1 || true
-        rm -rf tmp/.packageinfo tmp/.targetinfo 2>/dev/null
-        find build_dir/target-* -maxdepth 1 -type d -name "linux-*" -exec rm -rf {} + 2>/dev/null || true
-        [ -d "/ccache" ] && rm -rf /ccache/*
-        echo -e "${GREEN}[HOOKS] $(hui Sb_HooksRestored)${NC}"
-    fi
 fi
 
 source_record_files || exit 1
@@ -1080,7 +1221,7 @@ else
     echo "CONFIG_TARGET_${SRC_TARGET}_${SRC_SUBTARGET}=y" >> .config
     
     # FIX: Priority to SRC_EXTRA_CONFIG for Device Selection
-    if echo "$SRC_EXTRA_CONFIG" | grep -q "CONFIG_TARGET_.*_DEVICE_"; then
+    if printf '%b\n' "$SRC_EXTRA_CONFIG" | tr -d '\r' | grep -Eq '^CONFIG_TARGET_[^=[:space:]]+_DEVICE_[^=[:space:]]+=y$'; then
         echo "[CONFIG] $(hui Sb_ExtraConfig)"
     else
         # Fallback: use TARGET_PROFILE as-is (OpenWrt Kconfig device IDs use hyphens, e.g. tplink_tl-wr1043nd-v2)
@@ -1094,7 +1235,7 @@ else
     # Исправление: выводим блок целиком, сохраняя пробелы внутри строк
     if [ -n "$SRC_EXTRA_CONFIG" ]; then
         printf "%b\n" "$SRC_EXTRA_CONFIG" | tr -d '\r' | while IFS= read -r line; do
-            [ -n "$line" ] && echo "$line" >> .config
+            if [ -n "$line" ]; then printf '%s\n' "$line" >> .config; fi
         done
     fi
 fi
@@ -1430,6 +1571,7 @@ run_source_compile() {
 }
 # END SOURCE STORAGE HEALTH HELPERS
 
+source_kernel_reconcile "$HOOKS_EXECUTED" || exit 1
 storage_check 'before make download' || exit 1
 if [[ "$PREBUILT_MODE" != off ]]; then
     # shellcheck source=system/src_prebuilt.sh
@@ -1526,6 +1668,15 @@ fi
 
 # 6. СОХРАНЕНИЕ
 # BEGIN SOURCE ARTIFACT EXPORT HELPERS (offline regression tests extract this block)
+# Снимок и свидетельства prebuilt должны попасть в staging до проверки сумм
+# и публикации. Итоговый sha256sums принадлежит экспортёру, не upstream.
+source_finalize_stage() {
+    local output=$1
+    snapshot_runtime finalize "$BUILD_CAPTURE" "$output" sourcebuilder \
+        "$output/config.buildinfo" files /overlay_files/hooks.sh "$HOOKS_EXECUTED" \
+        "$SOURCE_COMMIT" "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" "$PREBUILT_MODE" "$PREBUILT_RESULT"
+}
+
 # Export the selected OpenWrt BIN_DIR firmware tree, without its top-level
 # packages/ feed (APK/IPK packages are build inputs, not firmware deliverables).
 # Keep every other nested path and extension, without touching build caches.
@@ -1536,7 +1687,7 @@ fi
 source_export_artifacts() (
     set -euo pipefail
     local source_dir="${1%/}" output_root="${2%/}" stamp="$3"
-    local stage='' target='' source_list='' checksum_list=''
+    local stage='' target='' source_list='' checksum_list='' finalizer="${4:-}"
     local src rel dst link_src link_dst resolved src_root stage_root out_root
     local entries=0 payload=0 staged_entries=0 file_count=0
 
@@ -1581,6 +1732,8 @@ source_export_artifacts() (
     # Root names are reserved for routerFW metadata, but never silently replace
     # an upstream artifact. Preserve the upstream checksum under a unique name.
     if [[ -e "$source_dir/build.config" || -L "$source_dir/build.config" ||
+          -e "$source_dir/routerfw-build-snapshot.json" || -L "$source_dir/routerfw-build-snapshot.json" ||
+          -e "$source_dir/routerfw-prebuilt-release" || -L "$source_dir/routerfw-prebuilt-release" ||
           -e "$source_dir/.routerfw-upstream.sha256sums" || -L "$source_dir/.routerfw-upstream.sha256sums" ]]; then
         printf '[EXPORT ERROR] %s\n' "$(hui SbExportReserved)" >&2
         return 1
@@ -1606,9 +1759,9 @@ source_export_artifacts() (
             file_count=$((file_count + 1))
             # We cannot infer firmware formats, but metadata-only and package-only
             # trees are not successful firmware exports.
-            case "$rel" in
-                sha256sums|profiles.json|*.buildinfo|*.manifest) ;;
-                *) payload=$((payload + 1)) ;;
+            case "${rel##*/}" in
+                md5sums|sha1sums|sha256sums|sha512sums|*.json|*.buildinfo|*.manifest|*.md5|*.sha1|*.sha256|*.sha512|*.sig|*.asc|*.ipk|*.apk|*.adb) ;;
+                *) if [[ -s "$src" ]]; then payload=$((payload + 1)); fi ;;
             esac
         elif [[ -d "$src" ]]; then
             :
@@ -1666,9 +1819,14 @@ source_export_artifacts() (
         mv -- "$stage/sha256sums" "$stage/.routerfw-upstream.sha256sums" || return 1
     fi
     cp -- .config "$stage/build.config" || return 1
-    # Hash every published regular file (firmware and metadata), including
-    # the preserved upstream checksum and build.config.
-    if ! (cd "$stage" && find . -type f -print0 | LC_ALL=C sort -z) > "$checksum_list"; then
+    if [[ -n "$finalizer" ]]; then
+        "$finalizer" "$stage" || return 1
+    fi
+    # Хешируем прошивки и метаданные, включая build.config, снимок сборки
+    # и исходный sha256sums, если он был в каталоге OpenWrt.
+    # Учитываем и проверенные выше внутренние ссылки на обычные файлы:
+    # валидатор требует, чтобы в манифесте было каждое такое имя.
+    if ! (cd "$stage" && find . -xtype f -print0 | LC_ALL=C sort -z) > "$checksum_list"; then
         printf '[EXPORT ERROR] %s\n' "$(hui SbExportFiles)" >&2
         return 1
     fi
@@ -1706,10 +1864,7 @@ for component in "$SRC_TARGET" "$SRC_SUBTARGET"; do
     }
 done
 # Export selected subtarget firmware artifacts, excluding only top-level packages/.
-source_measure 'artifact export' source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" || exit 1
-source_measure 'snapshot and checksums' snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" sourcebuilder \
-    "$TARGET_DIR/config.buildinfo" files /overlay_files/hooks.sh "$HOOKS_EXECUTED" \
-    "$SOURCE_COMMIT" "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" "$PREBUILT_MODE" "$PREBUILT_RESULT" || exit 1
+source_measure 'artifact export and snapshot' source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" source_finalize_stage || exit 1
 
 # Метаданные ядра из profiles.json (версия и vermagic)
 META_FILE="$TARGET_DIR/profiles.json"
@@ -1751,4 +1906,4 @@ source_print_slowest_phases
 SOURCE_PROFILE_SUMMARY_DONE=1
 echo -e "\n=== $(hui Sb_Completed "$PROFILE_NAME" "${ELAPSED}") ===\n"
 EOF
-# checksum:MD5=cc2c406e2967b45e17ce7ee2de1b9ec4
+# checksum:MD5=593004944861839bdda7f0467549c48b

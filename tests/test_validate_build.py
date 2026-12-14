@@ -67,6 +67,90 @@ class FirmwareValidationTests(unittest.TestCase):
                 validator.ROOT = original_root
             self.assertTrue(checks["current profile packages"])
 
+    def test_strict_packages_follow_the_builder_and_assignment_order(self):
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(validator, "ROOT", Path(scratch)):
+            root = Path(scratch)
+            (root / "profiles").mkdir()
+            profile = root / "profiles" / "demo.conf"
+            output = root / "artifacts"
+            output.mkdir()
+            config = output / "config.buildinfo"
+            config.write_text("CONFIG_TARGET_demo=y\n", encoding="utf-8")
+            profile.write_text('COMMON="base"\nIMAGE_PKGS="$COMMON $SRC_PACKAGES ib -skip"\n'
+                               'SRC_PACKAGES="$COMMON sb"\nCOMMON="later"\n', encoding="utf-8")
+            capture = root / "capture.json"
+            validator.capture(profile, "demo", [], capture)
+            for mode, wanted, other in (("imagebuilder", "ib", "sb"), ("sourcebuilder", "sb", "ib")):
+                for names, passed in ((["base", wanted], True), (["base", other], False),
+                                      (["base", wanted, "skip"], mode == "sourcebuilder")):
+                    with self.subTest(mode=mode, names=names):
+                        (output / "demo.manifest").write_text(
+                            "".join(f"{name} - 1\n" for name in names), encoding="utf-8")
+                        validator.finalize(capture, output, mode, config)
+                        checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, "demo", True)}
+                        self.assertEqual(checks["current profile packages"][0], passed, checks)
+
+    def test_package_fallback_is_mode_specific(self):
+        values = {"PKGS": "old-ib", "IMAGE_PKGS": "", "SRC_PACKAGES": "sb"}
+        self.assertEqual(validator.profile_packages(values, "imagebuilder"), ({"old-ib"}, set()))
+        self.assertEqual(validator.profile_packages(values), ({"sb"}, set()))
+        self.assertEqual(validator.profile_packages({"IMAGE_PKGS": "ib"}, "sourcebuilder"), (set(), set()))
+
+    def test_strict_source_block_checks_inline_disabled_and_package_symbols(self):
+        with tempfile.TemporaryDirectory() as scratch, mock.patch.object(validator, "ROOT", Path(scratch)):
+            root = Path(scratch)
+            (root / "profiles").mkdir()
+            profile = root / "profiles/demo.conf"
+            output = root / "output"
+            output.mkdir()
+            config = output / "build.config"
+            capture = root / "capture.json"
+            for block, broken, repaired, symbol in (
+                    ("'CONFIG_TARGET_demo=y'", "CONFIG_TARGET_other=y", "CONFIG_TARGET_demo=y", "CONFIG_TARGET_demo"),
+                    ("'CONFIG_PACKAGE_kmod-usb-core=y\n# CONFIG_DEBUG is not set'",
+                     "CONFIG_PACKAGE_kmod-usb-core=y\nCONFIG_DEBUG=y",
+                     "CONFIG_PACKAGE_kmod-usb-core=y\n# CONFIG_DEBUG is not set", "CONFIG_DEBUG"),
+                    ('"CONFIG_PACKAGE_libstdcpp++=y\\nCONFIG_PACKAGE_pkg-1.0=y"',
+                     "CONFIG_PACKAGE_libstdcpp++=y", "CONFIG_PACKAGE_libstdcpp++=y\nCONFIG_PACKAGE_pkg-1.0=y",
+                     "CONFIG_PACKAGE_pkg-1.0")):
+                with self.subTest(symbol=symbol):
+                    profile.write_text(f"export SRC_EXTRA_CONFIG={block}\n", encoding="utf-8")
+                    validator.capture(profile, "demo", [], capture)
+                    for text, expected in ((broken, False), (repaired, True)):
+                        config.write_text(text + "\n", encoding="utf-8")
+                        validator.finalize(capture, output, "sourcebuilder", config)
+                        checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, "demo", True)}
+                        self.assertTrue(checks["full Source Builder config snapshot"][0])
+                        ok, detail = checks["current profile build options"]
+                        self.assertEqual(ok, expected, detail)
+                        if not expected:
+                            self.assertIn(symbol, detail)
+
+    def test_source_block_does_not_bleed_into_ib_or_keep_overridden_values(self):
+        text = ("CONFIG_STANDALONE=y\n# CONFIG_IGNORED is not set\n"
+                "SRC_EXTRA_CONFIG='CONFIG_OLD=y'\n"
+                "SRC_EXTRA_CONFIG='CONFIG_DEVICE_a-b=y\n# CONFIG_DEBUG is not set' # active\n")
+        self.assertEqual(validator.profile_kconfig_options(text, "imagebuilder"), {"CONFIG_STANDALONE": "y"})
+        self.assertEqual(validator.profile_kconfig_options(text, "sourcebuilder"),
+                         {"CONFIG_STANDALONE": "y", "CONFIG_DEVICE_a-b": "y", "CONFIG_DEBUG": "n"})
+
+    def test_menuconfig_literal_apostrophes_survive_source_block_validation(self):
+        exported = r"""SRC_EXTRA_CONFIG='CONFIG_VERSION_DIST="Joe'\''s '\''Net'\''"
+CONFIG_PACKAGE_wifi-tools=y'"""
+        self.assertEqual(validator.profile_kconfig_options(exported, "sourcebuilder"), {
+            "CONFIG_VERSION_DIST": "\"Joe's 'Net'\"",
+            "CONFIG_PACKAGE_wifi-tools": "y",
+        })
+        self.assertEqual(validator.profile_kconfig_options(exported, "imagebuilder"), {})
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            validator.profile_kconfig_options("SRC_EXTRA_CONFIG='CONFIG_VALUE=one'other", "sourcebuilder")
+
+    def test_dynamic_source_block_is_not_silently_counted_as_verified(self):
+        text = 'SRC_EXTRA_CONFIG="$OTHER"\n'
+        with self.assertRaisesRegex(ValueError, "dynamic SRC_EXTRA_CONFIG"):
+            validator.profile_kconfig_options(text, "sourcebuilder")
+        self.assertEqual(validator.profile_kconfig_options(text, "imagebuilder"), {})
+
     def test_both_build_modes_publish_snapshot_support(self):
         root = Path(__file__).resolve().parents[1]
         for compose in ("docker-compose.yaml", "docker-compose-src.yaml"):
@@ -79,8 +163,12 @@ class FirmwareValidationTests(unittest.TestCase):
             self.assertIn('"rootfs_overlay": overlay_inventory(overlay)', text)
             self.assertIn('"hooks": {"present": hook_file.is_file()', text)
             if script == "ib_builder.sh":
-                self.assertLess(text.index('cp -- .config "$TARGET_DIR/config.buildinfo"'),
-                                text.index('snapshot_runtime finalize'))
+                export = text.split("# BEGIN IB ARTIFACT EXPORT", 1)[1].split(
+                    "# END IB ARTIFACT EXPORT", 1)[0]
+                self.assertLess(export.index('cp -- .config "$stage/config.buildinfo"'),
+                                export.index('snapshot_runtime finalize'))
+                self.assertLess(export.index('snapshot_runtime finalize'), export.index('mv -nT'))
+                self.assertIn('ib_export_artifacts bin/targets "$TARGET_DIR"', text)
         self.assertNotIn("scripts/validate_build.py", (root / "_packer.sh").read_text(encoding="utf-8"))
         self.assertNotIn("scripts/validate_build.py", (root / "_packer.bat").read_text(encoding="utf-8-sig"))
         for packer in ("_packer.sh", "_packer.bat"):
@@ -267,6 +355,38 @@ class FirmwareValidationTests(unittest.TestCase):
             self.assertFalse(checks["profiles.json images"][0], checks)
             self.assertIn("expected", checks["profiles.json images"][1])
 
+    def test_checksum_escaping_requires_gnu_marker_and_known_sequences(self):
+        digest = "a" * 64
+        parse = validator._checksum_entry
+        self.assertEqual(parse(digest + r" *dir\name.bin"), (digest, r"dir\name.bin"))
+        self.assertEqual(parse("\\" + digest + r"  part\none\r.bin"), (digest, "part\none\r.bin"))
+        for escaped in (r"bad\q.bin", "bad\\"):
+            self.assertIsNone(parse("\\" + digest + " *" + escaped))
+
+    def test_gnu_sha256sum_names_are_checked_and_covered_by_exact_name(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            output = Path(scratch)
+            data = b"firmware"
+            digest = hashlib.sha256(data).hexdigest()
+            name = "part\u2028one.bin"
+            (output / name).write_bytes(data)
+            manifest = f"{digest} *{name}\n"
+            if sys.platform != "win32":
+                name = "part\\name\none\r.bin"
+                (output / name).write_bytes(data)
+                manifest += "\\" + digest + r" *part\\name\none\r.bin" + "\n"
+            (output / "sha256sums").write_text(manifest, encoding="utf-8")
+
+            def check():
+                return next(row[1:] for row in validator.verify(output, None) if row[0] == "SHA256 manifest")
+
+            ok, detail = check()
+            self.assertTrue(ok, detail)
+            (output / name).write_bytes(b"changed")
+            ok, detail = check()
+            self.assertFalse(ok, detail)
+            self.assertIn("hash mismatch", detail)
+
     def test_unlisted_nested_sha256sums_is_not_exempted(self):
         with tempfile.TemporaryDirectory(prefix="routerfw-nested-sha-") as scratch:
             root = Path(scratch)
@@ -382,6 +502,7 @@ class FirmwareValidationTests(unittest.TestCase):
             output.mkdir()
             snapshot_file = output / validator.SNAPSHOT
             for value, detail in (([], "snapshot must contain a JSON object"),
+                                  ({"mode": []}, "invalid snapshot builder mode"),
                                   ({"inputs": []}, "snapshot inputs must contain a JSON object")):
                 with self.subTest(snapshot=value):
                     snapshot_file.write_text(json.dumps(value), encoding="utf-8")
@@ -404,7 +525,10 @@ class FirmwareValidationTests(unittest.TestCase):
             validator.finalize(capture, output, "sourcebuilder", config)
             profile.write_text('PROFILE_NAME="after"\n', encoding="utf-8")
 
-            with mock.patch.object(validator, "ROOT", root):
+            # Подменяем только дерево профилей. Для локализации нужен настоящий
+            # корень проекта, даже если этот тест запущен первым в чистом процессе.
+            with (mock.patch.object(validator, "ROOT", root),
+                  mock.patch.object(sys, "path", [str(SCRIPT.parents[1]), *sys.path])):
                 checks = {name: (ok, detail) for name, ok, detail in validator.verify(output, "demo")}
                 self.assertTrue(checks["current profile"][0])
                 self.assertTrue(checks["current profile"][1].startswith("profile drift:"))

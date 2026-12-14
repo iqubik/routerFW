@@ -6,12 +6,23 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell может унаследовать PSModulePath от pwsh и не найти свой Get-FileHash.
+function Get-ArchiveDigest([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $hash = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '')
+        } finally { $hash.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
 $required = @('HEAD.txt', 'branch.txt', 'status.txt', 'untracked-paths.txt',
     'diff.patch', 'stat.txt', 'diff-check.txt', 'git-warnings.txt', 'README.txt', 'WORKTREE_TREE.md')
 try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    # The .NET ZIP API takes literal paths. Add only the intended files, never the ZIP itself.
+    # .NET открывает путь буквально. В ZIP идут только файлы из перечня, без самого архива.
     $builder = [IO.Compression.ZipFile]::Open($Temporary, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($name in $required) {
@@ -44,15 +55,16 @@ try {
 }
 
 try {
-    # Never remove the old alias first. Leave the verified, unique archive intact on any failure.
+    # Старый diff.zip остаётся на месте до сверки копии; архив с меткой времени сохраняем при любой ошибке.
+    $expected = Get-ArchiveDigest $Fresh
     [IO.File]::Copy($Fresh, $Temporary)
+    if ($expected -cne (Get-ArchiveDigest $Temporary)) { throw [IO.InvalidDataException]::new('SHA256: diff.zip.staged') }
     if ([IO.File]::Exists($Latest)) {
         [IO.File]::Replace($Temporary, $Latest, [NullString]::Value)
     } else {
         [IO.File]::Move($Temporary, $Latest)
     }
-    $expected = (Get-FileHash -LiteralPath $Fresh -Algorithm SHA256).Hash
-    $actual = (Get-FileHash -LiteralPath $Latest -Algorithm SHA256).Hash
+    $actual = Get-ArchiveDigest $Latest
     if ($expected -cne $actual) { throw [IO.InvalidDataException]::new('SHA256: diff.zip') }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

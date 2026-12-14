@@ -37,7 +37,9 @@ def audit(snapshot, mode, hook_file=None, strict_profile=False):
             or (present and not re.fullmatch(r"[0-9a-f]{64}", str(hook.get("sha256", ""))))):
         return check("hooks", False, "invalid hook provenance in build snapshot")
     if mode == "imagebuilder":
-        return check("hooks", not executed,
+        if executed:
+            return check("hooks", False, "Image Builder snapshot incorrectly records hooks.sh execution")
+        return check("hooks", True,
                      "Image Builder does not execute hooks.sh" if present else "no hooks.sh configured",
                      "warning" if present else None)
     if hook_file and present:

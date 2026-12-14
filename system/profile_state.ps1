@@ -27,9 +27,9 @@ foreach ($file in $profiles) {
     if ($id -notmatch '^[A-Za-z0-9._-]+$' -or $id.Contains('..')) { continue }
     $arch = '--------'
     foreach ($line in [IO.File]::ReadLines($file)) {
-        if ($line.Contains('SRC_ARCH=')) {
-            $quote = [regex]::Match($line, 'SRC_ARCH="([^"]*)"')
-            if ($quote.Success) { $arch = $quote.Groups[1].Value.Trim() }
+        # Последнее активное присваивание, включая export; примеры в комментариях пропускаем.
+        if ($line -cmatch '^\s*(?:export\s+)?SRC_ARCH=\s*["'']?([^\s"''#]*)') {
+            $arch = if ($matches[1]) { $matches[1] } else { '--------' }
         }
     }
     $archMs = $clock.Elapsed.TotalMilliseconds
@@ -57,4 +57,4 @@ foreach ($file in $profiles) {
 if ($profileEnabled) {
     [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 }
-# checksum:MD5=a8f2ac43164c8669d5685ddbb1483726
+# checksum:MD5=4d45ddba00e99283cb0739b255c6ad63

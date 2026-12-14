@@ -27,6 +27,8 @@ cat "$TMP/profile-functions.sh" "$TMP/functions.sh" > "$TMP/all-functions.sh"
 bash -n "$TMP/all-functions.sh"
 # shellcheck source=/dev/null
 source "$TMP/all-functions.sh"
+# Эту обработку состояния ядра отдельно проверяет test_src_builder_lifecycle.sh.
+source_kernel_pending() { return 0; }
 
 PASS=0
 pass() { printf '[OK] %s\n' "$1"; PASS=$((PASS+1)); }
@@ -272,13 +274,67 @@ if compgen -G "$ROUTERFW_FEEDS_STATE_DIR/.routerfw-feeds.*" > /dev/null; then
 fi
 pass 'atomic state update leaves no staging files'
 
+# Одна уцелевшая директория, .index или .tmp не заменяют checkout другого feed.
+(
+    mkdir -p "$TMP/partial/scripts"
+    cd "$TMP/partial"
+    cat > feeds.conf <<'EOF'
+src-git packages https://example.invalid/packages.git
+src-git-full luci https://example.invalid/luci.git
+#src-git disabled https://example.invalid/disabled.git
+src-git --root=extra nested https://example.invalid/nested.git
+src-include other other.conf
+src-dummy optional
+EOF
+    cat > scripts/feeds <<'SH'
+#!/bin/sh
+if [ "$1" = update ]; then
+    mkdir -p feeds/packages feeds/luci.tmp
+    : > feeds/packages/Makefile
+    : > feeds/packages.index
+    if [ -z "$OMIT_LUCI" ]; then
+        mkdir -p feeds/luci
+        : > feeds/luci/Makefile
+        : > feeds/luci.index
+    fi
+fi
+SH
+    chmod +x scripts/feeds
+    source_sync_feeds > "$TMP/log" 2>&1 || fail 'mixed feed syntax rejected'
+    source_sync_feeds > "$TMP/log" 2>&1 || fail 'complete feed cache rejected'
+    assert_contains "$TMP/log" 'Cached feeds still valid' 'complete feeds should be reused'
+    mv feeds/luci saved-luci
+    source_sync_feeds > "$TMP/log" 2>&1 || fail 'lost checkout refresh failed'
+    [[ -f feeds/luci/Makefile ]] || fail 'neighbor feed and old index masked missing checkout'
+    mv feeds/packages.index saved-index
+    source_sync_feeds > "$TMP/log" 2>&1 || fail 'lost index refresh failed'
+    [[ -f feeds/packages.index ]] || fail 'checkout masked missing index'
+    mv feeds/luci/Makefile saved-makefile
+    if OMIT_LUCI=1 source_sync_feeds > "$TMP/log" 2>&1; then
+        fail 'empty feed checkout accepted after successful update/install'
+    fi
+    assert_contains "$TMP/log" '[FEEDS ERROR] Feed luci:' 'incomplete checkout diagnostic'
+    [[ ! -e "$state" ]] || fail 'empty feed checkout left a valid marker'
+)
+pass 'standard Git feed checkouts and indexes must survive refresh and cache reuse'
+
 # Immutable feed validation must tolerate OpenWrt's expected metadata dirs and fail closed.
 LOCK_TMP="$TMP/feed-lock"
 mkdir -p "$LOCK_TMP/worktree/scripts" "$LOCK_TMP/bin"
 cat > "$LOCK_TMP/worktree/scripts/feeds" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$TEST_FEED_LOG"
-if [ "$1" = update ]; then mkdir -p feeds/mock feeds/mock.tmp; fi
+if [ "$1" = update ]; then
+    mkdir -p feeds/mock feeds/mock.tmp
+    if [ "$2" = -i ]; then
+        [ "$TEST_FEED_FAIL" != reindex ] || exit 1
+        cp feeds/mock/revision feeds/mock.index || exit 1
+    else
+        printf 'initial\n' > feeds/mock.index
+    fi
+elif [ "$1" = install ]; then
+    grep -Fxq "$TEST_FEED_SHA" feeds/mock.index || exit 1
+fi
 exit 0
 SH
 chmod +x "$LOCK_TMP/worktree/scripts/feeds"
@@ -289,7 +345,7 @@ if [[ "$1" == -C && "$2" == feeds/mock ]]; then
     case "$*" in
         'remote get-url origin') printf '%s\n' 'https://example.invalid/mock.git' ;;
         fetch\ origin\ *) [[ "${TEST_FEED_FAIL:-}" != fetch ]] || exit 1 ;;
-        checkout\ --detach\ *) ;;
+        checkout\ --detach\ *) printf '%s\n' "$TEST_FEED_SHA" > feeds/mock/revision ;;
         'rev-parse HEAD') printf '%s\n' "$TEST_FEED_SHA" ;;
         *) exit 2 ;;
     esac
@@ -326,6 +382,15 @@ fi
 if grep -Fxq 'install -a' "$TEST_FEED_LOG"; then fail 'install ran after immutable feed verification failed'; fi
 [[ ! -e "$LOCK_TMP/cache/.routerfw_feeds_state_v2" ]] || fail 'failed immutable feed left a valid state marker'
 pass 'immutable feed verification error propagates through source_measure and prevents install'
+rm -f "$TEST_FEED_LOG"
+TEST_FEED_FAIL=reindex
+if source_measure 'failed feed reindex' source_sync_feeds > "$LOCK_TMP/log" 2>&1; then
+    fail 'failed reindex ignored after feed checkout'
+fi
+grep -Fxq 'update -i -a' "$TEST_FEED_LOG" || fail 'missing offline reindex after checkout'
+if grep -Fxq 'install -a' "$TEST_FEED_LOG"; then fail 'install ran after reindex failure'; fi
+[[ ! -e "$LOCK_TMP/cache/.routerfw_feeds_state_v2" ]] || fail 'failed reindex left a valid marker'
+pass 'immutable feed indexes must match pinned revisions before install'
 unset TEST_FEED_FAIL
 
 printf 'Source Builder Git/Feeds Consistency: %d tests passed\n' "$PASS"

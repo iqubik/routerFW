@@ -162,6 +162,23 @@ profile_packages() {
     jq -er --arg id "$model_id" 'if (.default_packages | type) != "array" or (.profiles | type) != "object" or .profiles[$id] == null then error("invalid profiles.json or missing profile") else ((.default_packages - [.profiles[$id].device_packages[]? | select(startswith("-")) | ltrimstr("-")]) + [.profiles[$id].device_packages[]? | select(startswith("-") | not)] | unique | join(" ")) end' "$profile_json"
 }
 
+# Как в PowerShell: Enter выбирает предложенное имя, но не результат
+# фильтрации некорректного ввода. В частности, файл profiles/.conf недопустим.
+normalize_profile_name() {
+    local value="$1" fallback="$2" name
+    if [[ "$value" =~ ^[[:space:]]*$ ]]; then
+        name="$fallback"
+    else
+        name=$(printf '%s\n' "$value" | LC_ALL=C tr '[:upper:]' '[:lower:]' |
+            LC_ALL=C sed -E 's/^[[:space:]]+//;s/[[:space:]]+$//;s/[[:space:].-]+/_/g;s/[^a-z0-9_]//g') || return 2
+    fi
+    if [ -z "$name" ] || [ "$name" = . ] || [ "$name" = .. ]; then
+        printf '%s\n' "$(hui Wizard_BadName)" >&2
+        return 2
+    fi
+    printf '%s\n' "$name"
+}
+
 render_profile() {
     local profile_name="$1" model_id="$2" source="$3" release="$4" packages="$5" ib_url="$6"
     local repo_url="$7" branch="$8" target="$9" subtarget="${10}" arch="${11}"
@@ -274,6 +291,7 @@ wizard_contract_test() {
     arch=$(target_arch "$target" "$subtarget") || return 2
     branch=$([ "$release" = snapshots ] && echo master || echo "v$release")
     mkdir -p "$out_dir" || return 2
+    profile=$(normalize_profile_name "$profile" "$profile") || return 2
     local out="$out_dir/$profile.conf"
     local content
     content=$(render_profile "$profile" "$model" "$source" "$release" "$packages" "$ib_url" "$repo" "$branch" "$target" "$subtarget" "$arch") || return 2
@@ -345,13 +363,18 @@ while true; do
             MODEL_ID=""; MODEL_NAME=""; show_header "${L[Step5_Title]}" 5
             printf '%s\n' "$(hui Wizard_ExplainModel)"
             FINAL_URL="${FINAL_BASE_URL}${SUBTARGET}/"
-            p_json=$(curl -s "${FINAL_URL}profiles.json")
-            if [ -z "$p_json" ] || [ "$p_json" == "null" ]; then 
-                echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; sleep 2; ((STEP--)); continue; 
+            p_json=$(curl -s "${FINAL_URL}profiles.json") || p_json=
+            # Ключи profiles — идентификаторы устройств. Пустой каталог
+            # обрабатываем как ошибку загрузки, а не как меню «1–0».
+            profile_ids=()
+            if [ -n "$p_json" ] && [ "$p_json" != "null" ]; then
+                profile_ids=($(echo "$p_json" | jq -r '.profiles | keys[]' | sort))
             fi
-            
-            # Получаем ID профилей
-            profile_ids=($(echo "$p_json" | jq -r '.profiles | keys[]' | sort))
+            if (( ${#profile_ids[@]} == 0 )); then
+                # Иначе единственный subtarget автоматически вернёт нас к тому же сбою.
+                LAST_STEP=5
+                echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; sleep 2; ((STEP--)); continue
+            fi
             for i in "${!profile_ids[@]}"; do
                 id="${profile_ids[$i]}"
                 # Handle old 'title' vs new 'titles' array
@@ -376,7 +399,7 @@ while true; do
             for p in $device_pkgs; do if [[ $p == -* ]]; then pkgs_to_remove+=" ${p:1}"; else pkgs_to_add+=" $p"; fi; done
             final_list=""
             for p in $DEF_PKGS; do [[ " $pkgs_to_remove " == *" $p "* ]] || final_list+=" $p"; done
-            DEF_PKGS=$(profile_packages <(printf '%s\n' "$p_json") "$MODEL_ID") || { echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; ((STEP--)); continue; }
+            DEF_PKGS=$(profile_packages <(printf '%s\n' "$p_json") "$MODEL_ID") || { LAST_STEP=5; echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; ((STEP--)); continue; }
             LAST_STEP=5; ((STEP++))
             ;;
         6) # Финализация
@@ -430,7 +453,7 @@ while true; do
                 echo -ne "${C_GRY}${L[Step6_FileName]} [$def_name]: ${C_RST}"
                 read -r input_name || exit 1
                 [ "$(echo "$input_name" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue 2; }
-                [ -z "$input_name" ] && profile_name="$def_name" || profile_name=$(echo "$input_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[[:space:]\-\.]+/_/g;s/[^a-z0-9_]//g')
+                profile_name=$(normalize_profile_name "$input_name" "$def_name") || continue
                 conf_path="$PROFILES_DIR/$profile_name.conf"
                 if [ -f "$conf_path" ]; then
                     echo -e " ${C_YEL}${L[Step6_Exists]} $conf_path${C_RST}"
@@ -454,4 +477,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=c2df2dc892116e1c78ace438887a2f9f
+# checksum:MD5=4dc7ac55fa20fb844292b3ddf0a9570a

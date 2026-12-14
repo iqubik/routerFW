@@ -225,13 +225,27 @@ class ZTRegressions(unittest.TestCase):
                 helper = self.root / "embedded.py"
                 helper.write_text(match.group(1) + "\n", encoding="utf-8")
                 profile = self.root / "embedded-profile.conf"
-                profile.write_text('TARGET_PROFILE="deviceA"\n', encoding="utf-8")
                 capture = self.root / "capture.json"
-                completed = subprocess.run([sys.executable, "-B", str(helper), "capture",
-                                            str(profile), "demo", str(capture)], capture_output=True, text=True)
-                self.assertEqual(completed.returncode, 0, completed.stderr)
-                snapshot = json.loads(capture.read_text(encoding="utf-8"))
-                self.assertEqual(snapshot.get("target_profile"), "deviceA")
+                env = os.environ.copy()
+                env.pop("ROUTERFW_CAPTURE_TARGET_PROFILE", None)
+                for assignments, effective, expected in (
+                        ('TARGET_PROFILE="deviceA"\n', None, "deviceA"),
+                        ('TARGET_PROFILE="deviceA"\nexport TARGET_PROFILE="deviceB"\n', None, "deviceB"),
+                        ('TARGET_PROFILE="deviceA"\nTARGET_PROFILE="$MODEL"\n', None, None),
+                        ('TARGET_PROFILE="deviceA"\nTARGET_PROFILE="$MODEL"\n', "deviceB", "deviceB")):
+                    with self.subTest(assignments=assignments, effective=effective):
+                        profile.write_bytes(assignments.encode())
+                        child_env = env.copy()
+                        if effective is not None:
+                            child_env["ROUTERFW_CAPTURE_TARGET_PROFILE"] = effective
+                        completed = subprocess.run([sys.executable, "-B", str(helper), "capture",
+                                                    str(profile), "demo", str(capture)],
+                                                   env=child_env, capture_output=True, text=True, timeout=15)
+                        self.assertEqual(completed.returncode, 0, completed.stderr)
+                        snapshot = json.loads(capture.read_text(encoding="utf-8"))
+                        self.assertEqual(snapshot.get("target_profile"), expected)
+                        self.assertEqual(snapshot["profile_sha256"], hashlib.sha256(assignments.encode()).hexdigest())
+                self.assertTrue('ROUTERFW_CAPTURE_TARGET_PROFILE="${TARGET_PROFILE:-}" snapshot_runtime capture' in source, builder)
 
     def test_docker_audit_mounts_only_required_ro_inputs(self):
         collection = self.root / "collection"

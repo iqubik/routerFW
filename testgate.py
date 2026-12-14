@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
+import ntpath
 from datetime import datetime
 import os
 from pathlib import Path
@@ -22,12 +24,15 @@ from system.lang.operator import (
 ROOT = Path(__file__).resolve().parent
 WSL_DISTRO = os.environ.get("ROUTERFW_TESTGATE_WSL_DISTRO", "Debian")
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+SUITE_DRAIN_SECONDS = 12
 SUMMARY_TAG = "[ROUTERFW_TEST_SUMMARY"
 SUMMARY_RE = re.compile(r"\[ROUTERFW_TEST_SUMMARY v1\] pass=([0-9]{1,10}) fail=([0-9]{1,10})")
 LEGACY_SUMMARY_RE = re.compile(
     r"={2,3}\s*(?:Итого|Total):?\s*([0-9]{1,10})\s+OK,\s*([0-9]{1,10})\s+FAIL\s*===",
     re.IGNORECASE,
 )
+STATUS_RE = re.compile(r"^(\[(?:OK|FAIL|ERROR|WARN|SKIP|RUN)\])(?=\s|$)")
+CHECK_RE = re.compile(r"^--- (?:Test|Check): (.+) ---$")
 TIMING_RE = re.compile(r"^\[TIME\] (\d+) ms \| (.+)$")
 COLORS = {
     "bat": "\x1b[36m",
@@ -35,21 +40,39 @@ COLORS = {
     "ok": "\x1b[32m",
     "fail": "\x1b[31m",
     "warn": "\x1b[33m",
+    "gray": "\x1b[90m",
     "reset": "\x1b[0m",
 }
 
 
-def parse_summary(lines: list[str]) -> tuple[int, int] | None:
-    cleaned = [ANSI_RE.sub("", line).strip() for line in lines]
-    records = [line for line in cleaned if line.startswith(SUMMARY_TAG)]
-    if records:
-        # Never let a legacy line mask a broken or ambiguous machine record.
-        match = SUMMARY_RE.fullmatch(records[0]) if len(records) == 1 else None
-        return (int(match[1]), int(match[2])) if match else None
-    for line in reversed(cleaned):
-        if match := LEGACY_SUMMARY_RE.fullmatch(line):
-            return int(match[1]), int(match[2])
-    return None
+class SummaryCapture:
+    """Track every machine record, including ones before a large log tail."""
+
+    def __init__(self):
+        self.machine_count = 0
+        self.machine = None
+        self.legacy = None
+
+    def add(self, line: str) -> None:
+        clean = ANSI_RE.sub("", line).strip()
+        if clean.startswith(SUMMARY_TAG):
+            self.machine_count += 1
+            if self.machine_count == 1 and (m := SUMMARY_RE.fullmatch(clean)):
+                self.machine = (int(m[1]), int(m[2]))
+        elif m := LEGACY_SUMMARY_RE.fullmatch(clean):
+            self.legacy = (int(m[1]), int(m[2]))
+
+    def result(self) -> tuple[int, int] | None:
+        if self.machine_count:
+            return self.machine if self.machine_count == 1 else None
+        return self.legacy
+
+
+def parse_summary(lines: Iterable[str]) -> tuple[int, int] | None:
+    summary = SummaryCapture()
+    for line in lines:
+        summary.add(line)
+    return summary.result()
 
 
 def suite_passed(code: int, counts: tuple[int, int] | None) -> bool:
@@ -60,15 +83,24 @@ def result_label(passed: bool) -> str:
     return text("gate_pass") if passed else text("gate_fail")
 
 
-def line_color(line: str) -> str | None:
-    text = ANSI_RE.sub("", line).upper()
-    if "[FAIL]" in text or "FAIL:" in text or "FAILED (" in text:
-        return COLORS["fail"]
-    if "[OK]" in text or "PASSED" in text or " OK," in text:
-        return COLORS["ok"]
-    if "[WARN]" in text or "[SKIP]" in text or "WARNING" in text:
-        return COLORS["warn"]
-    return None
+STATUS_COLORS = {"[OK]": "ok", "[FAIL]": "fail", "[ERROR]": "fail",
+                 "[WARN]": "warn", "[SKIP]": "warn", "[RUN]": "gray"}
+
+
+def compact_line(line: str) -> str | None:
+    if (not line or TIMING_RE.fullmatch(line)
+            or line.startswith(("[TOP] ", "Slowest checks (up to 5):", "Slowest Python tests (up to 5):"))):
+        return None
+    if match := CHECK_RE.fullmatch(line):
+        # Короткие проверки сообщают результат сами; длинному Python-набору нужен старт.
+        return "[RUN] " + match[1] if match[1] == "Python Regression Suite" else None
+    if line.startswith("=== ") and line.endswith(" ==="):
+        # Итог обеих платформ ниже; заголовки оставляем только для двух реальных секций.
+        return line if line in {"=== routerFW Bash test suite ===",
+                               "=== Project Health Checks ==="} else None
+    if line == "== routerFW Windows test suite ===":
+        return line
+    return line
 
 
 def enable_ansi() -> bool:
@@ -117,6 +149,33 @@ def wsl_repo_path() -> str:
     return result.stdout.strip()
 
 
+# Тесты должны видеть настройки ОС и явные замены инструментов, но не
+# переменные открытого меню Builder (цвета, выбранный движок, заголовок).
+SUITE_ENV_KEYS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+    "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "ALLUSERSPROFILE", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOME",
+    "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "COMPUTERNAME",
+    "TEMP", "TMP", "TMPDIR", "PSMODULEPATH", "OS", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432",
+    "CI", "GITHUB_ACTIONS", "ROUTERFW_PYTHON_EXE", "ROUTERFW_TEST_BASH",
+    "ROUTERFW_TEST_POWERSHELL",
+})
+
+
+def suite_environment() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key.upper() in SUITE_ENV_KEYS}
+
+
+def color_enabled(mode: str) -> bool:
+    # Мост WSL может представить реальный терминал Windows как pipe.
+    # Его вызывающая оболочка знает, когда надо оставить ANSI-последовательности.
+    if mode == "always":
+        return True
+    return mode == "auto" and not os.environ.get("NO_COLOR") and enable_ansi()
+
+
 def start_suite(command: list[str], env: dict[str, str] | None = None) -> subprocess.Popen[str]:
     return subprocess.Popen(
         command,
@@ -134,12 +193,16 @@ def start_suite(command: list[str], env: dict[str, str] | None = None) -> subpro
 def stream_suite(
     name: str,
     process: subprocess.Popen[str],
-    events: queue.Queue[tuple[str, str | None]],
+    events: queue.Queue[tuple[str, str | Exception | None]],
 ) -> None:
-    assert process.stdout is not None
-    for line in process.stdout:
-        events.put((name, line))
-    events.put((name, None))
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            events.put((name, line))
+    except Exception as error:
+        events.put((name, error))
+    finally:
+        events.put((name, None))
 
 
 def wait_suite(
@@ -159,16 +222,21 @@ def slowest_tests(timings: list[tuple[int, str, str]]) -> list[str]:
     ]
 
 
-def emit(name: str, line: str, *, ansi: bool) -> str:
-    text = ANSI_RE.sub("", line.rstrip("\r\n"))
-    suite_color = COLORS[name]
-    status_color = line_color(text)
-    color = status_color or suite_color
-    if ansi:
-        print(f"{color}[{name.upper()}] {text}{COLORS['reset']}", flush=True)
+def emit(name: str, line: str, *, ansi: bool) -> None:
+    clean = ANSI_RE.sub("", line.rstrip("\r\n"))
+    prefix = f"[{name.upper()}]"
+    if not ansi:
+        print(f"{prefix} {clean}", flush=True)
+        return
+    reset = COLORS["reset"]
+    # Платформа и статус окрашиваются отдельно, название теста остаётся серым.
+    prefix = f"{COLORS[name]}{prefix}{reset}"
+    if match := STATUS_RE.match(clean):
+        token = match[1]
+        print(f"{prefix} {COLORS[STATUS_COLORS[token]]}{token}{reset}"
+              f"{COLORS['gray']}{clean[match.end():]}{reset}", flush=True)
     else:
-        print(f"[{name.upper()}] {text}", flush=True)
-    return text
+        print(f"{prefix} {clean}", flush=True)
 
 
 def save_summary(
@@ -226,6 +294,9 @@ def _run(argv: list[str] | None) -> int:
     parser.add_argument("--wsl-distro", default=WSL_DISTRO, help=text("gate_help_distro", default=WSL_DISTRO))
     parser.add_argument("--jobs", type=int, default=os.environ.get("ROUTERFW_TEST_JOBS", "4"),
                         help=text("gate_help_jobs"))
+    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
+                        help=text("gate_help_color"))
+    parser.add_argument("--verbose", action="store_true", help=text("gate_help_verbose"))
     parser.add_argument("--menu", action="store_true", help=text("gate_help_menu"))
     args = parser.parse_args(argv)
     if args.menu:
@@ -244,12 +315,13 @@ def _run(argv: list[str] | None) -> int:
     if args.jobs < 1:
         parser.error(text("gate_jobs_invalid"))
     WSL_DISTRO = args.wsl_distro
-    ansi = enable_ansi()
+    ansi = color_enabled(args.color)
     artifacts = artifact_dir()
     print(text("gate_logs", path=artifacts), flush=True)
     gate_started = time.perf_counter()
     suite_jobs = str(args.jobs)
     suite_locale = language()
+    compact = "0" if args.verbose else "1"
 
     results: dict[str, tuple[int, tuple[int, int] | None]] = {}
     elapsed = {"bat": 0.0, "wsl": 0.0}
@@ -258,7 +330,8 @@ def _run(argv: list[str] | None) -> int:
     finished: dict[str, tuple[int, float]] = {}
     waiters: list[threading.Thread] = []
     timings: list[tuple[int, str, str]] = []
-    tails: dict[str, list[str]] = {"bat": [], "wsl": []}
+    summaries = {name: SummaryCapture() for name in ("bat", "wsl")}
+    stream_errors: set[str] = set()
     log_paths = {
         "bat": artifacts / "tester.bat.md",
         "wsl": artifacts / "tester.sh.md",
@@ -283,65 +356,92 @@ def _run(argv: list[str] | None) -> int:
             linux_root = wsl_repo_path()
             wsl_command = [
                 "wsl.exe", "--distribution", WSL_DISTRO, "--exec", "bash", "-lc",
-                'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" SYS_LANG="$4" exec bash ./tester.sh',
+                'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" SYS_LANG="$4" '
+                f'ROUTERFW_TEST_COMPACT={compact} ROUTERFW_REQUIRE_PYTHON_TESTS=1 exec bash ./tester.sh',
                 "testgate", linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(), suite_jobs, suite_locale,
             ]
-            launch("wsl", wsl_command)
+            launch("wsl", wsl_command, suite_environment())
             emit("wsl", text("gate_wsl_start", distro=WSL_DISTRO), ansi=ansi)
         except (OSError, RuntimeError) as error:
             distro_error = str(error)
             results["wsl"] = (1, None)
-            message = f"[WSL] {text('gate_wsl_failed', error=distro_error)}\n"
-            log_handles["wsl"].write(message)
+            message = "[FAIL] " + text("gate_wsl_failed", error=distro_error)
+            log_handles["wsl"].write(f"[WSL] {message}\n")
             log_handles["wsl"].flush()
-            print(f"{COLORS['fail'] if ansi else ''}{message.rstrip()}{COLORS['reset'] if ansi else ''}", flush=True)
+            emit("wsl", message, ansi=ansi)
 
         try:
             launch(
                 "bat", ["cmd.exe", "/d", "/c", "call", "tester.bat"],
-                os.environ | {"ROUTERFW_TEST_LOG": str(native_logs["bat"]),
-                              "ROUTERFW_TEST_JOBS": suite_jobs, "SYS_LANG": suite_locale},
+                suite_environment() | {"ROUTERFW_TEST_LOG": str(native_logs["bat"]),
+                              "ROUTERFW_TEST_JOBS": suite_jobs, "SYS_LANG": suite_locale,
+                              "ROUTERFW_TEST_COMPACT": compact},
             )
             emit("bat", text("gate_bat_start"), ansi=ansi)
         except OSError as error:
             results["bat"] = (1, None)
-            message = f"[BAT] {text('gate_bat_failed', error=error)}\n"
-            log_handles["bat"].write(message)
+            message = "[FAIL] " + text("gate_bat_failed", error=error)
+            log_handles["bat"].write(f"[BAT] {message}\n")
             log_handles["bat"].flush()
-            print(f"{COLORS['fail'] if ansi else ''}{message.rstrip()}{COLORS['reset'] if ansi else ''}", flush=True)
+            emit("bat", message, ansi=ansi)
 
-        events: queue.Queue[tuple[str, str | None]] = queue.Queue()
+        events: queue.Queue[tuple[str, str | Exception | None]] = queue.Queue()
         threads = [
             threading.Thread(target=stream_suite, args=(name, process, events), daemon=True)
             for name, process in processes.items()
         ]
+        readers = dict(zip(processes, threads))
         for thread in threads:
             thread.start()
 
         active = set(processes)
+        last_visible = time.monotonic()
+        exits: dict[str, float] = {}
         while active:
+            now = time.monotonic()
+            for suite in tuple(active):
+                if (suite in finished and readers[suite].is_alive()
+                        and now - exits.setdefault(suite, now) >= SUITE_DRAIN_SECONDS):
+                    # Потомок Windows может удерживать pipe после завершения
+                    # тестера. Не ждём бесконечно EOF от чужого дескриптора.
+                    active.discard(suite)
+                    stream_errors.add(suite)
+                    emit(suite, "[FAIL] " + text("gate_stream_timeout"), ansi=ansi)
+            if not active:
+                break
             try:
                 name, line = events.get(timeout=0.2)
             except queue.Empty:
+                if not args.verbose and time.monotonic() - last_visible >= 10:
+                    print(text("gate_running", duration=format_duration(time.perf_counter() - gate_started)),
+                          flush=True)
+                    last_visible = time.monotonic()
+                continue
+            if name not in active:
                 continue
             if line is None:
                 active.discard(name)
                 continue
+            if isinstance(line, Exception):
+                stream_errors.add(name)
+                emit(name, "[FAIL] " + text("gate_stream_read", error=line), ansi=ansi)
+                continue
             clean = ANSI_RE.sub("", line.rstrip("\r\n"))
-            if not clean.lstrip().startswith(SUMMARY_TAG):
-                emit(name, line, ansi=ansi)
             if match := TIMING_RE.fullmatch(clean):
                 timings.append((int(match[1]), name, match[2].rstrip()))
+            # Полный вывод сохраняет сам тестер; резервная копия потока буферизуется.
             log_handles[name].write(line)
-            log_handles[name].flush()
-            tails[name].append(clean)
-            if len(tails[name]) > 250:
-                del tails[name][0]
+            summaries[name].add(clean)
+            if not clean.lstrip().startswith(SUMMARY_TAG):
+                visible = clean if args.verbose else compact_line(clean.rstrip())
+                if visible is not None:
+                    emit(name, visible, ansi=ansi)
+                    last_visible = time.monotonic()
 
         for waiter in waiters:
             waiter.join()
         for name, (code, duration) in finished.items():
-            results[name] = (code, parse_summary(tails[name]))
+            results[name] = (code or int(name in stream_errors), summaries[name].result())
             elapsed[name] = duration
     except KeyboardInterrupt:
         for process in processes.values():
@@ -355,7 +455,7 @@ def _run(argv: list[str] | None) -> int:
                 process.wait()
         for name, process in processes.items():
             elapsed[name] = finished.get(name, (0, time.perf_counter() - started[name]))[1]
-            results[name] = (process.returncode or 1, parse_summary(tails[name]))
+            results[name] = (process.returncode or 1, summaries[name].result())
         print("\n[WARN] " + text("gate_interrupted"), flush=True)
         return_code = 130
     finally:
@@ -363,8 +463,17 @@ def _run(argv: list[str] | None) -> int:
             handle.close()
 
     for name, source in native_logs.items():
-        if source.is_file():
-            source.replace(log_paths[name])
+        if source.is_file() and name not in stream_errors and "return_code" not in locals():
+            code, streamed = results[name]
+            try:
+                with source.open(encoding="utf-8", errors="replace") as native:
+                    disk = parse_summary(native)
+                if streamed is None or disk != streamed:
+                    raise ValueError(text("gate_stream_mismatch"))
+                source.replace(log_paths[name])
+            except (OSError, ValueError) as error:
+                results[name] = (code or 1, streamed)
+                emit(name, "[FAIL] " + text("gate_stream_read", error=error), ansi=ansi)
 
     total_elapsed = time.perf_counter() - gate_started
     slowest = slowest_tests(timings)
@@ -383,22 +492,63 @@ def _run(argv: list[str] | None) -> int:
                    if summary is not None else text("gate_no_summary"))
         color = COLORS["ok"] if suite_passed(code, summary) else COLORS["fail"]
         final_lines.append((
-            color if ansi else "",
-            f"[{name.upper()}] " + text("gate_suite_result", code=code, counts=display,
-                                     duration=format_duration(elapsed[name])),
-            COLORS["reset"] if ansi else "",
+            f"{color}[{name.upper()}]{COLORS['reset']}" if ansi else f"[{name.upper()}]",
+            " " + text("gate_suite_result", code=code, counts=display,
+                       duration=format_duration(elapsed[name])),
         ))
-    final_lines.append((
-        COLORS["ok"] if all_ok and ansi else (COLORS["fail"] if ansi else ""),
-        text("gate_result", result=result_label(all_ok),
-             duration=format_duration(total_elapsed), path=artifacts),
-        COLORS["reset"] if ansi else "",
-    ))
-    for prefix, message, suffix in final_lines:
-        print(f"{prefix}{message}{suffix}", flush=True)
+    label = result_label(all_ok)
+    message = text("gate_result", result=label, duration=format_duration(total_elapsed), path=artifacts)
+    if ansi and message.startswith(label):
+        color = COLORS["ok"] if all_ok else COLORS["fail"]
+        message = f"{color}{label}{COLORS['reset']}{message[len(label):]}"
+    for prefix, body in final_lines:
+        print(f"{prefix}{body}", flush=True)
+    print(message, flush=True)
     return return_code
+
+
+def directly_started_batch(command: str, batch: str) -> bool:
+    # Explorer запускает cmd /c с полным путём и может добавить второй слой кавычек.
+    # Не принимаем call, цепочку команд, произвольные аргументы или cmd /k.
+    match = re.fullmatch(r'\s*(?:"[^"]+"|\S+)\s+(?:/[dsq]\s+)*/c\s+(.+?)\s*',
+                         command, flags=re.IGNORECASE)
+    if not match or not ntpath.isabs(batch):
+        return False
+    target = match[1].strip(' "\t')
+    return ntpath.isabs(target) and ntpath.normcase(target) == ntpath.normcase(batch)
+
+
+def owns_fresh_console() -> bool:
+    if (os.name != "nt" or len(sys.argv) != 1 or os.environ.get("CI")
+            or os.environ.get("GITHUB_ACTIONS")
+            or not sys.stdin or not sys.stdin.isatty()
+            or not sys.stdout or not sys.stdout.isatty()):
+        return False
+    if not directly_started_batch(os.environ.get("ROUTERFW_TESTGATE_CMDLINE", ""),
+                                  os.environ.get("ROUTERFW_TESTGATE_BATCH", "")):
+        return False
+    # В новом окне только cmd и Python. В существующей консоли есть ещё
+    # родительская оболочка; даже cmd /c там не должен останавливать скрипт.
+    try:
+        import ctypes
+        pids = (ctypes.c_ulong * 3)()
+        return ctypes.windll.kernel32.GetConsoleProcessList(pids, len(pids)) == 2
+    except (AttributeError, ImportError, OSError):
+        return False
+
+
+def console_main() -> int:
+    wait_at_end = owns_fresh_console()
+    try:
+        return main()
+    finally:
+        if wait_at_end:
+            try:
+                input(text("gate_close_window") + " ")
+            except (EOFError, KeyboardInterrupt, OSError):
+                pass
 
 
 if __name__ == "__main__":
     configure_redirected_utf8()
-    raise SystemExit(main())
+    raise SystemExit(console_main())

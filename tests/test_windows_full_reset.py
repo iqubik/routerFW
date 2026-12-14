@@ -110,12 +110,17 @@ class ResetBatch(FullResetFixture):
     def confirm_prompt():
         return read_catalog(LANG / "en.env")["L_CONFIRM_YES"] + ": "
 
+    @staticmethod
+    def profile_prompt():
+        return read_catalog(LANG / "en.env")["L_PROFILE_NUMBER"] + ": "
+
     def run_batch(self, choice, target, answer, all_profiles=False, cli=False, select_profile=False,
                   runtime_status=0):
         def section(first, after):
             return f":{first}\n" + BAT.split(f"\n:{first}\n", 1)[1].split(f"\n:{after}\n", 1)[0]
 
         pieces = (
+            section("PRINT_PROFILE_COLUMNS", "CHECK_DIR"),
             section("SELECT_PROFILE_FOR_CLEAN", "CONFIRM_CLEAN"),
             section("CONFIRM_CLEAN", "CLEAN_RUNTIME_PROJECT"),
             section("EXEC_SRC_SOFT", "WIZARD"),
@@ -135,15 +140,20 @@ class ResetBatch(FullResetFixture):
             env.update(CLI_ARG1="6" if mode == "SOURCE" else "3",
                        CLI_ARG2="A" if all_profiles else target)
         entry = "CLI_CLEAN" if cli else ("SELECT_PROFILE_FOR_CLEAN" if select_profile else "CONFIRM_CLEAN")
+        # В основном меню CMD готовит снимок строк до открытия окна очистки.
+        prepare_rows = (
+            'for /L %%i in (1,1,!count!) do for %%P in ("!profile[%%i]!") '
+            'do call :PRINT_PROFILE_ROW "%%~nxP" "%%~nP" %%i >nul\n'
+        ) if select_profile else ""
         content = (
             "@echo off\nsetlocal EnableDelayedExpansion\nchcp 65001 >nul\n"
-            f"goto {entry}\n" + "\n".join(pieces) +
+            + prepare_rows + f"goto {entry}\n" + "\n".join(pieces) +
             "\n:CLEAN_MENU\nexit /b 0\n:RUN_COMPOSE\nexit /b 0\n"
             ":CLEAN_RUNTIME_PROJECT\n>> projects.txt echo !BUILD_MODE!:!CLEAN_PROFILE!\n"
             f"exit /b {runtime_status}\n"
         )
         catalog = read_catalog(LANG / "en.env")
-        for key in set(re.findall(r"!(L_[A-Z0-9_]+)!", content)):
+        for key in set(re.findall(r"!([LH]_[A-Z0-9_]+)!", content)):
             env[key] = catalog[key]
         script = self.root / "fixture.bat"
         script.write_bytes(content.replace("\n", "\r\n").encode())
@@ -179,17 +189,21 @@ class ResetBatch(FullResetFixture):
 
     def test_interactive_profile_metacharacters_do_not_execute_or_widen_scope(self):
         result = self.run_batch("SRC_ALL", "fixture",
-                                (("[1-3 / A]: ", "1&md X"), ("[1-3 / A]: ", "1"), (self.confirm_prompt(), "YES")),
+                                ((self.profile_prompt(), "1&md X"), (self.profile_prompt(), "1"), (self.confirm_prompt(), "YES")),
                                 select_profile=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"[ 1] fixture ", result.stdout)
+        self.assertIn(b"[A] All profiles", result.stdout)
         self.assertFalse((self.root / "X").exists())
         self.assertFalse((self.outputs / "sourcebuilder/fixture").exists())
         self.assertTrue((self.outputs / "sourcebuilder/other/sample.bin").is_file())
         self.assertTrue((self.outputs / "imagebuilder/fixture/sample.bin").is_file())
 
     def test_invalid_interactive_input_followed_by_eof_does_not_remove_anything(self):
-        result = self.run_batch("SRC_ALL", "fixture", (("[1-3 / A]: ", "invalid"),), select_profile=True)
+        result = self.run_batch("SRC_ALL", "fixture", ((self.profile_prompt(), "invalid"),), select_profile=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(b"[ 1] fixture ", result.stdout)
+        self.assertIn(b"[A] All profiles", result.stdout)
         self.assertFalse((self.root / "X").exists())
         self.assertTrue((self.outputs / "sourcebuilder/fixture/sample.bin").is_file())
 

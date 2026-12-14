@@ -130,7 +130,7 @@ Hook_OfficialHash|Official Vermagic Hash: @1@|Официальный хеш verm
 Hook_CacheChanged|Hash changed. Deep cache cleaning...|Хеш изменился. Очищаю кэш ядра…|هش تغییر کرده است؛ در حال پاک‌سازی حافظهٔ نهان هسته…|哈希已更改，正在清理内核缓存…
 Hook_CacheReset|Caches fully reset.|Кэши очищены.|حافظه‌های نهان پاک شدند.|缓存已清理。
 Hook_CacheKept|Kernel hash unchanged. Cache will be used.|Хеш ядра не изменился. Использую кэш.|هش هسته تغییر نکرده است؛ از حافظهٔ نهان استفاده می‌شود.|内核哈希未更改，将使用缓存。
-Hook_FirstPatch|First patch. Cleaning CCACHE...|Первое применение патча. Очищаю CCACHE…|نخستین اعمال وصله؛ در حال پاک‌کردن CCACHE…|首次应用补丁，正在清理 CCACHE…
+Hook_FirstPatch|First patch. Saving the current Makefile.|Первое применение патча. Сохраняю текущий Makefile.|نخستین اعمال وصله؛ Makefile فعلی ذخیره می‌شود.|首次应用补丁，正在备份当前 Makefile。
 Hook_Applying|Applying Vermagic patch (@1@)...|Применяю патч vermagic (@1@)…|در حال اعمال وصلهٔ vermagic (@1@)…|正在应用 vermagic 补丁（@1@）…
 Hook_PatchDone|SUCCESS: Makefile modified.|Готово: Makefile изменён.|انجام شد: Makefile تغییر کرد.|完成：Makefile 已修改。
 Hook_PatchError|Patching error!|Ошибка применения патча.|اعمال وصله ناموفق بود.|应用补丁失败。
@@ -482,12 +482,14 @@ else
 
         # 5.1. УМНАЯ ОЧИСТКА КЭША. // SMART CACHE CLEANING.
         if [ "$OLD_HASH" != "$KERNEL_HASH" ]; then
-            warn "$(hook_text Hook_CacheChanged)" # Хеш изменился. Глубокая очистка...
-            make target/linux/clean > /dev/null 2>&1
-            rm -rf tmp/.packageinfo tmp/.targetinfo tmp/.config-target.in
-            find build_dir/target-* -maxdepth 1 -type d -name "linux-*" -exec rm -rf {} + 2>/dev/null
-            rm -rf staging_dir/target-*/pkginfo/kernel.default.install 2>/dev/null
-            if [[ "$CLEAN_VER" == "19.07"* ]]; then rm -rf staging_dir/target-*/root-* 2>/dev/null; fi
+            if [[ "${ROUTERFW_KERNEL_LIFECYCLE:-0}" != 1 ]]; then
+                warn "$(hook_text Hook_CacheChanged)" # Хеш изменился. Глубокая очистка...
+                make target/linux/clean > /dev/null 2>&1
+                rm -rf tmp/.packageinfo tmp/.targetinfo tmp/.config-target.in
+                find build_dir/target-* -maxdepth 1 -type d -name "linux-*" -exec rm -rf {} + 2>/dev/null
+                rm -rf staging_dir/target-*/pkginfo/kernel.default.install 2>/dev/null
+                if [[ "$CLEAN_VER" == "19.07"* ]]; then rm -rf staging_dir/target-*/root-* 2>/dev/null; fi
+            fi
             echo "$KERNEL_HASH" > "$VERMAGIC_MARKER"
             log "$(hook_text Hook_CacheReset)" # Кэши полностью сброшены.
         else
@@ -515,8 +517,7 @@ else
 
             if [ -n "$PATCH_STRATEGY" ]; then
                 if [ ! -f "$BACKUP_MK" ]; then
-                    warn "$(hook_text Hook_FirstPatch)" # Первый патч. Очистка CCACHE.
-                    [ -d "/ccache" ] && rm -rf /ccache/* 2>/dev/null
+                    warn "$(hook_text Hook_FirstPatch)" # Первый патч. Сохраняем текущий Makefile.
                     cp "$TARGET_MK" "$BACKUP_MK"
                 else
                     cp -f "$BACKUP_MK" "$TARGET_MK"
@@ -545,4 +546,4 @@ fi
 # ======================================================================================
 log "$(hook_text Hook_End)" # Сценарий hooks.sh завершен.
 exit 0
-# checksum:MD5=2b8b636020da18a766b0009981c7af9c
+# checksum:MD5=989607f350baeda574b8f863010524fd

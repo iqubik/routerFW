@@ -275,7 +275,7 @@ SRC_CORES="safe"
 
 从 4.09 起，构建器架构经大幅调整，重点改善可预测性和稳定性。
 
-* **支持的 Vermagic 回滚（Source Builder）：** 当 `hooks.sh` 不存在时，会检查具体标记和 `include/kernel-defaults.mk` 的备份。如果检测到支持的修改状态，构建器恢复备份，清理相关的内核构建目录并重置 CCache。此功能不能通用回滚自定义 hooks 或覆盖层遗留的任意文件。
+* **Vermagic 检查:** 添加或移除配置中的 `hooks.sh` 或显式 `include/kernel-defaults.mk` 补丁，即可启用或停用 Vermagic 修改。Source Builder 使用当前检出的源码和提供的补丁，不会用旧的 `.bak` 覆盖源码。生效文件改变时，仅清理内核构建产物并保留 CCache；停用钩子时归档可识别的状态文件。
 
 * **WSL/Linux 容器存储：** 持久卷和 WSL/Docker/Podman 虚拟磁盘需要正常的底层存储及足够空间。遇到 `EROFS`、`EIO` 或磁盘写满时，重试 `make` 无法修复；应先检查运行时、卷、文件系统及宿主磁盘。
 
@@ -368,8 +368,8 @@ SRC_CORES="safe"
 
 ### ❓ 网络出错（wget error 4）怎么办？
 > **智能重试**机制帮助应对不稳定的连接：
-> * 容器内设有积极重试的 `wgetrc`（每文件 5 次尝试）。
-> * `ib_builder.sh` 会重试 `wget` 请求（最多 5 次尝试），并至多运行两次 `make image`。Source Builder 会详细输出并重试 `make download`；并行编译失败后会尝试一次 `make -j1 V=s`。不会自动把完整构建重启三次。
+> * ImageBuilder 归档下载有时间和速度限制。通用 `wgetrc` 设为五次尝试，专用归档下载器有自己的限制。
+> * Image Builder 最多执行两次 `make image`。Source Builder 会详细输出并重试 `make download`；并行编译失败后会尝试一次 `make -j1 V=s`。不会自动把完整构建重启三次。
 
 ---
 
@@ -440,4 +440,4 @@ Git 活跃度图：
 ---
 
 [项目审计](docs/audit.zh.md)
-# checksum:MD5=73779d1d3b70969bdf715a84a39f2b95
+# checksum:MD5=ca45238e2fada7b3b11cc6ae468ea6b7

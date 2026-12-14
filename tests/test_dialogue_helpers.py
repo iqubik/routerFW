@@ -134,7 +134,7 @@ esac
                 env["PATH"] = str(tmp) + os.pathsep + env["PATH"]
                 result = subprocess.run(
                     ["bash", str(ROOT / "system" / "create_profile.sh")], cwd=tmp, env=env,
-                    input=b"2\n1\n1\n1\n\n\n\n\nkept_old\n0\n",
+                    input="2\n1\n1\n1\n\n\n\n\nДом\nKept-Old\n0\n".encode("utf-8"),
                     capture_output=True, timeout=16,
                 )
                 output = (result.stdout + result.stderr).decode("utf-8", "replace")
@@ -142,7 +142,9 @@ esac
                 self.assertIn(mirror_label, output)
                 self.assertIn(old.name, output)
                 self.assertEqual(old.read_bytes(), b"existing profile")
+                self.assertFalse((profiles / ".conf").exists())
                 conf = (profiles / "kept_old.conf").read_text(encoding="utf-8")
+                self.assertIn('PROFILE_NAME="kept_old"', conf)
                 self.assertIn('mirrors.pku.edu.cn/immortalwrt/releases/24.10.2/targets/mediatek/filogic/', conf)
                 self.assertIn('COMMON_LIST="base-files luci"', conf)
 

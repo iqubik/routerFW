@@ -22,7 +22,15 @@ class StateScannerTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "profiles").mkdir()
-        (self.root / "profiles/a.conf").write_text('SRC_ARCH="aarch64_generic"\n', encoding="utf-8")
+        (self.root / "profiles/a.conf").write_text(
+            'SRC_ARCH="aarch64_generic"\n# SRC_ARCH="stale_arch"\n', encoding="utf-8")
+        (self.root / "profiles/c.conf").write_text(
+            'SRC_ARCH="old_arch"\n  export SRC_ARCH=\'mips_24kc\' # active\nOTHER_SRC_ARCH="unused_arch"\n',
+            encoding="utf-8")
+        (self.root / "profiles/d.conf").write_text(
+            'export SRC_ARCH="old_arch"\nSRC_ARCH=x86_64\n', encoding="utf-8")
+        (self.root / "profiles/e.conf").write_text(
+            'SRC_ARCH="old_arch"\nSRC_ARCH=""\n', encoding="utf-8")
         (self.root / "profiles/b.conf").write_text('PROFILE_NAME="empty"\n', encoding="utf-8")
         for item in ("custom_files/a/etc/config/network", "src_packages/a/pkg/Makefile",
                      "custom_patches/a/patch.diff", "firmware_output/imagebuilder/a/image.bin",
@@ -34,6 +42,50 @@ class StateScannerTests(unittest.TestCase):
         # A directory by itself must not count as a BAT F/P/S/X/OI/OS file.
         (self.root / "custom_packages/a/empty-folder").mkdir(parents=True)
         (self.root / "firmware_output/imagebuilder/b/empty-folder").mkdir(parents=True)
+
+    def assert_active_arches(self, output):
+        for value in ("aarch64_generic", "mips_24kc", "x86_64"):
+            self.assertIn(value, output)
+        for value in ("stale_arch", "old_arch", "unused_arch"):
+            self.assertNotIn(value, output)
+
+    @unittest.skipUnless(os.name == "nt", "Native cmd reader is tested on Windows")
+    def test_batch_menu_and_scanner_read_only_active_arch(self):
+        bat = (REPO / "_Builder.bat").read_text(encoding="utf-8-sig")
+        start = bat.index("\n:READ_PROFILE_ARCH\n")
+        function = bat[start:bat.index("\n:CHECK_DIR\n", start)]
+        command = '''
+@echo off
+setlocal EnableDelayedExpansion
+for %%P in (a c d e) do (
+    set "ARCH=unknown"
+    call :READ_PROFILE_ARCH "%%P.conf" ARCH
+    echo !ARCH!
+)
+exit /b
+'''
+        probe = self.root / "arch.cmd"
+        probe.write_bytes((command + function + "\n").replace("\n", "\r\n").encode())
+        result = subprocess.run(["cmd.exe", "/d", "/c", "arch.cmd"], capture_output=True,
+                                cwd=self.root, timeout=12, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["aarch64_generic", "mips_24kc", "x86_64", "unknown"])
+        # Интерактивный сканер и IB проверяют тот же профиль, что и import.
+        self.assertIn('call :READ_PROFILE_ARCH "!SEL_CONF!" TMP_ARCH', bat)
+        self.assertIn('call :READ_PROFILE_ARCH "%CONF_FILE%" TMP_ARCH', bat)
+
+    def test_sh_scanners_share_active_assignment_reader(self):
+        from bash_runner import bash_environment, bash_executable
+        sh = (REPO / "_Builder.sh").read_text(encoding="utf-8")
+        start = sh.index("\nsource_profile_value() {")
+        function = sh[start:sh.index("\nsource_output_snapshot()", start)]
+        command = function + '\nfor p in a c d e; do source_profile_value SRC_ARCH "profiles/$p.conf"; done'
+        result = subprocess.run([bash_executable(), "-c", command], capture_output=True,
+                                env=bash_environment(), cwd=self.root, timeout=12, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["aarch64_generic", "mips_24kc", "x86_64", ""])
+        self.assertIn('pkg_arch=$(source_profile_value SRC_ARCH "profiles/$conf_file")', sh)
+        self.assertIn('sel_arch=$(source_profile_value SRC_ARCH "profiles/$sel_conf")', sh)
 
     @staticmethod
     def embedded_scanner():
@@ -63,7 +115,8 @@ class StateScannerTests(unittest.TestCase):
                            env={**os.environ, "ROUTERFW_STATE_PROFILE": "1"})
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout.splitlines(), [
-            "a|aarch64_generic|10111111", "b|--------|00000000"
+            "a|aarch64_generic|10111111", "b|--------|00000000",
+            "c|mips_24kc|00000000", "d|x86_64|00000000", "e|--------|00000000"
         ])
         self.assertIn("[STATE-PROFILE] a arch=", p.stderr)
         self.assertIn("scan-total=", p.stderr)
@@ -72,6 +125,9 @@ class StateScannerTests(unittest.TestCase):
         if os.name != "nt":
             self.skipTest("Native Batch execution is exercised on Windows CI")
         (self.root / "system/lang").mkdir(parents=True)
+        # Для source-only профиля неоткуда брать архитектуру, кроме SRC_TARGET.
+        source = self.root / "profiles/source.conf"
+        source.write_bytes('# Пример: SRC_ARCH="unused_arch"\nSRC_TARGET="ath79"\nSRC_SUBTARGET="generic"\n'.encode())
         shutil.copy2(REPO / "_Builder.bat", self.root / "_Builder.bat")
         for name in ("en.env", "ru.env"):
             shutil.copy2(REPO / "system/lang" / name, self.root / "system/lang" / name)
@@ -84,8 +140,12 @@ class StateScannerTests(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 0, p.stderr[-1200:] + p.stdout[-1200:])
         output = ANSI.sub("", p.stdout)
-        self.assertIn("aarch64_generic", output)
+        self.assert_active_arches(output)
         self.assertIn("F·SMHX", output)
+        text = source.read_text(encoding="utf-8")
+        self.assertIn('# Пример: SRC_ARCH="unused_arch"', text)
+        self.assertIn('\nSRC_ARCH="mips_24kc"\n', text)
+        self.assertRegex(output, r'\bsource\s+mips_24kc\b')
         self.assertIn("[STATE-PROFILE] a arch=", p.stderr)
         self.assertIn("[STATE-PROFILE] scan-total=", p.stderr)
 
@@ -107,7 +167,7 @@ class StateScannerTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stderr[-1200:] + p.stdout[-1200:])
                 output = ANSI.sub("", p.stdout)
                 # Source tree has a file in every marked group except packages.
-                self.assertIn("aarch64_generic", output)
+                self.assert_active_arches(output)
                 self.assertIn("F·SMHX | OI OS", output)
                 self.assertNotIn("FPSMHX | OI OS", output)
                 self.assertIn("[STATE-PROFILE] a arch=", p.stderr)

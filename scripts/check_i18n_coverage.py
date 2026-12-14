@@ -51,6 +51,30 @@ def shell_lines(text):
     for lineno, line in enumerate(text.splitlines(), 1):
         if line.lstrip().startswith(("#", "::", "rem ", "REM ")):
             continue
+        # CMD emits Bash source into a file. Classify the nested output
+        # operation, not emitted comments, assignments or grep programs.
+        emitted = re.match(r'^\s*echo(?:[ \t]+(.*?))?\s+>>\s*"%RUNNER_SCRIPT%"\s*$', line, re.I)
+        if emitted:
+            inner = (emitted[1] or "").strip()
+            if inner.startswith("#") or not SINK.search(inner):
+                continue
+            if re.fullmatch(r"""if .*; then printf '%%s\\n' 'CONFIG_[A-Za-z0-9_]+="[^"']*"'.*; fi""", inner):
+                continue
+        # Exact runner fixture declarations, not general printf/echo exemptions.
+        if (re.match(r'^run_check 0 "Runtime (?:Env Override|WSL Podman Bridge|Explicit Failure)" ', line)
+                and '"$CLI_ROOT/$SH' in line and 'tmpdir=' in line):
+            continue
+        if line.strip() == 'while read -r method name url || [[ -n "$method" ]]; do':
+            continue
+        if line.strip().lower() == "echo setlocal disabledelayedexpansion":
+            continue
+        if re.fullmatch(r"\s*while\s+read\s+-r\s+\w+(?:\s+\w+)*(?:\s*;\s*do)?\s*", line):
+            # Reads fields from a file, not a user-facing prompt.
+            continue
+        if re.match(r"^\s*echo\s+powershell\b", line, re.I):
+            sinks = re.split(r"\bWrite-(?:Host|Error|Warning)\s+", line, flags=re.I)[1:]
+            if sinks and all(re.match(r"\(?\$(?:env:Unpack_\w+|_\.Exception\.Message)\b", s) for s in sinks):
+                continue
         match = SINK.search(line)
         if not match:
             continue

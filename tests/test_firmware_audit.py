@@ -312,6 +312,57 @@ class FirmwareAuditTests(unittest.TestCase):
         self.assertEqual(old["status"], "unverified")
         self.assertEqual(malformed["status"], "unverified")
 
+    def test_imagebuilder_executed_hook_is_not_just_a_warning(self):
+        from firmware_audit.run_audit import audit_status
+        hook = {"present": True, "executed": True, "sha256": "a" * 64}
+        result = check_hooks.audit({"hooks": hook}, "imagebuilder")
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(audit_status([result]), "fail")
+
+    def test_package_audit_rejects_conflicting_versions_in_each_input(self):
+        rootfs = self.root / "rootfs"
+        manifest = self.root / "image.manifest"
+        for name, row in (("lib/apk/db/installed", "P:base-files\nV:{}\n\n"),
+                          ("usr/lib/opkg/status", "Package: base-files\nVersion: {}\nStatus: install ok installed\n\n")):
+            db = rootfs / name
+            db.parent.mkdir(parents=True)
+            with self.subTest(database=name):
+                db.write_text(row.format(1) + row.format(2), encoding="utf-8")
+                manifest.write_text("base-files - 2\n", encoding="utf-8")
+                self.assertEqual(check_packages.audit(rootfs, manifest)["status"], "fail")
+                db.write_text(row.format(2), encoding="utf-8")
+                self.assertTrue(check_packages.audit(rootfs, manifest)["ok"])
+                manifest.write_text("base-files - 1\nbase-files - 2\n", encoding="utf-8")
+                self.assertEqual(check_packages.audit(rootfs, manifest)["status"], "fail")
+            db.unlink()
+
+    def test_partial_vermagic_is_unverified_unless_a_mismatch_is_proven(self):
+        rootfs = self.root / "rootfs"
+        directory = rootfs / "lib/modules/6.12.1"
+        directory.mkdir(parents=True)
+        for name in ("known.ko", "missing.ko"):
+            (directory / name).write_bytes(b"fixture")
+        metadata = self.root / "profiles.json"
+        digest = "a" * 32
+        for release, status in (("6.12.1", "unverified"), ("6.12.2", "fail")):
+            def command(args):
+                return f"{release} SMP\n" if args[-1].endswith("known.ko") else ""
+
+            for legacy in (False, True):
+                info = {} if legacy else {"linux_kernel": {"version": "6.12.1", "vermagic": digest}}
+                metadata.write_text(json.dumps(info), encoding="utf-8")
+                db = rootfs / ("usr/lib/opkg/status" if legacy else "lib/apk/db/installed")
+                db.parent.mkdir(parents=True, exist_ok=True)
+                record = (f"Package: kernel\nVersion: 6.12.1-1-{digest}\n" if legacy else
+                          f"P:kernel\nV:6.12.1~{digest}\n")
+                db.write_text(record, encoding="utf-8")
+                with self.subTest(legacy=legacy, release=release), mock.patch.object(
+                        check_vermagic, "command", side_effect=command):
+                    result = check_vermagic.audit(rootfs, metadata)
+                    self.assertEqual(result["status"], status, result)
+                    self.assertFalse(result["ok"])
+                db.unlink()
+
     def test_package_audit_compares_rootfs_database_to_build_manifest(self):
         rootfs = self.root / "rootfs"
         db = rootfs / "lib/apk/db/installed"
@@ -721,14 +772,15 @@ class FirmwareAuditTests(unittest.TestCase):
             self.assertEqual(audit_firmware.image_candidates(collection, "demo"), [image])
 
     def test_user_summary_explains_profile_drift_and_check_counts(self):
-        summary = audit_firmware.audit_summary({
-            "status": "pass", "profile_id": "demo", "mode": "sourcebuilder", "image": "router.itb",
-            "results": [
-                {"check": "custom files", "ok": True, "status": "pass", "detail": "expected=2 missing=[]"},
-                {"check": "current profile", "ok": True, "status": "warning", "detail": "profile drift: changed since build"},
-                {"check": "rootfs tree", "ok": True, "status": "pass", "detail": "1265 entries; sha256=abc"},
-            ],
-        })
+        with audit_firmware.using_locale("RU"):
+            summary = audit_firmware.audit_summary({
+                "status": "pass", "profile_id": "demo", "mode": "sourcebuilder", "image": "router.itb",
+                "results": [
+                    {"check": "custom files", "ok": True, "status": "pass", "detail": "expected=2 missing=[]"},
+                    {"check": "current profile", "ok": True, "status": "warning", "detail": "profile drift: changed since build"},
+                    {"check": "rootfs tree", "ok": True, "status": "pass", "detail": "1265 entries; sha256=abc"},
+                ],
+            })
         self.assertIn("Результат: ПРОЙДЕН С ЗАМЕЧАНИЕМ", summary)
         self.assertIn("Проверено: 3; успешно: 2; замечаний: 1; ошибок: 0", summary)
         self.assertTrue(any("профиль менялся после сборки; артефакты сверены со снимком на момент сборки" in line
@@ -741,7 +793,8 @@ class FirmwareAuditTests(unittest.TestCase):
             {"check": "selected image", "ok": False, "status": "unverified", "detail": "legacy"},
         ]
         self.assertEqual(audit_status(results), "fail")
-        summary = audit_firmware.audit_summary({"status": "fail", "results": results})
+        with audit_firmware.using_locale("RU"):
+            summary = audit_firmware.audit_summary({"status": "fail", "results": results})
         self.assertIn("замечаний: 1; ошибок: 1", summary[1])
         self.assertEqual(audit_status([results[1]]), "partial")
 

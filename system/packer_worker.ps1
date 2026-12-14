@@ -40,11 +40,12 @@ $failed = Join-Path $TempDir "$Id.failed"
 function Remove-LastLine {
     param([string[]]$Lines)
 
+    # Не разворачиваем массив: для одной оставшейся строки индекс иначе обращается к символу.
     if ($Lines.Count -le 1) {
-        return @()
+        return ,@()
     }
 
-    return @($Lines[0..($Lines.Count - 2)])
+    return ,@($Lines[0..($Lines.Count - 2)])
 }
 
 try {

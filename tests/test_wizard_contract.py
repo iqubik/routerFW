@@ -142,6 +142,115 @@ class WizardContract(unittest.TestCase):
                 self.assertIn("# These component selectors are subordinate to SRC_PREBUILT", text)
                 self.assertNotRegex(text, MANUAL_PIN)
 
+    def copy_wizard(self):
+        wizard = self.output / "system" / "create_profile.ps1"
+        lang = wizard.parent / "lang"
+        lang.mkdir(parents=True)
+        shutil.copyfile(ROOT / "system" / wizard.name, wizard)
+        for helper in (ROOT / "system" / "lang").glob("helper.*"):
+            shutil.copyfile(helper, lang / helper.name)
+        return wizard
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_interactive_eof_and_invalid_selection(self):
+        wizard = self.copy_wizard()
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(wizard)]
+        for answers, code in ((b"", 1), (b"\n99999999999999999999\n0\n", 0)):
+            with self.subTest(answers=answers):
+                result = subprocess.run(command, cwd=self.output, input=answers,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=12)
+                self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(list((self.output / "profiles").iterdir()), [])
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_interactive_name_retry_and_eof_after_save(self):
+        self.copy_wizard()
+        fixture = self.output / "wizard-fixture.ps1"
+        fixture.write_text("""
+$script:answers = [Collections.Queue]::new()
+foreach ($v in '1','1','1','1','','Дом','Kept-Old') { $script:answers.Enqueue($v) }
+function Read-Host { if ($script:answers.Count) { return $script:answers.Dequeue() } }
+function Invoke-WebRequest($Uri, [switch]$UseBasicParsing) {
+    $html = switch -Wildcard ($Uri) {
+        '*/releases/' { '<a href="24.10.2/">release</a>' }
+        '*/targets/' { '<a href="mediatek/">target</a>' }
+        '*/mediatek/' { '<a href="filogic/">subtarget</a>' }
+        '*/filogic/' { '<a href="openwrt-imagebuilder-demo.tar.zst">imagebuilder</a>' }
+        default { throw "Unexpected URL: $Uri" }
+    }
+    return @{ Content=$html }
+}
+function Invoke-RestMethod($Uri) {
+    return '{"default_packages":["base-files"],"profiles":{"demo":{"title":"Demo","device_packages":[]}}}' | ConvertFrom-Json
+}
+. ./system/create_profile.ps1
+""", encoding="utf-8-sig")
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(fixture)],
+            cwd=self.output, input=b"", capture_output=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        profiles = self.output / "profiles"
+        self.assertEqual([p.name for p in profiles.iterdir()], ["kept_old.conf"])
+        self.assertIn('PROFILE_NAME="kept_old"', (profiles / "kept_old.conf").read_text(encoding="utf-8"))
+
+    def assert_missing_json_returns_to_target(self, command, env):
+        env["SYS_LANG"] = "EN"
+        result = subprocess.run(command, cwd=self.output, input=b"1\n1\n1\n0\n",
+                                capture_output=True, timeout=12, env=env)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual(output.count(b"Error loading profiles.json."), 1, output)
+        self.assertEqual(output.count(b"Step 3:"), 2, output)
+        self.assertEqual(list((self.output / "profiles").iterdir()), [])
+
+    def test_bash_single_subtarget_missing_json_returns_to_target(self):
+        self.copy_wizard()
+        shutil.copyfile(ROOT / "system/create_profile.sh", self.output / "system/create_profile.sh")
+        stub = '''
+clear() { :; }
+jq() { return 1; }
+tries=0
+sleep() { ((++tries < 3)) || exit 47; }
+curl() {
+    case "$2" in
+      */releases/) echo '<a href="24.10.2/">release</a>';;
+      */targets/) echo '<a href="mediatek/">target</a>';;
+      */mediatek/) echo '<a href="filogic/">subtarget</a>';;
+      */profiles.json) return 22;;
+      *) return 99;;
+    esac
+}
+. ./system/create_profile.sh
+'''
+        self.assert_missing_json_returns_to_target([bash_executable(), "-c", stub], bash_environment())
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_single_subtarget_missing_json_returns_to_target(self):
+        self.copy_wizard()
+        fixture = self.output / "wizard-offline.ps1"
+        fixture.write_text('''
+function Clear-Host {}
+$script:tries = 0
+function Start-Sleep { if (++$script:tries -ge 3) { throw 'Repeated retry' } }
+function Invoke-WebRequest($Uri, [switch]$UseBasicParsing) {
+    $html = switch -Wildcard ($Uri) {
+        '*/releases/' { '<a href="24.10.2/">release</a>' }
+        '*/targets/' { '<a href="mediatek/">target</a>' }
+        '*/mediatek/' { '<a href="filogic/">subtarget</a>' }
+        default { throw "Unexpected URL: $Uri" }
+    }
+    return @{Content=$html}
+}
+function Invoke-RestMethod { throw 'offline' }
+. ./system/create_profile.ps1
+''', encoding="utf-8-sig")
+        self.assert_missing_json_returns_to_target(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(fixture)],
+            os.environ.copy())
+
     def test_existing_profiles_default_to_prebuilt_off(self):
         profiles = sorted((ROOT / "profiles").glob("*.conf"))
         self.assertTrue(profiles)

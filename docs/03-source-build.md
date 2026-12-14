@@ -145,6 +145,8 @@ set ROUTERFW_SRC_PROFILE=1
 
 В Windows запустите `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat` или `scripts\acceptance.bat` без аргументов для меню. Добавьте `--help` для справки CLI. Для TestGate и упаковщика меню открывается через `testgate.bat --menu` и `package_source_zip.bat --menu`.
 
+В Git-копии клавиша `T` в главном меню запускает TestGate, если он есть в корне. На Windows и в WSL он проверяет оба набора, не собирая прошивку. Полные журналы сохраняются в `artifacts/testgate/`; для подробностей прямо в консоли запустите `testgate.bat --verbose`. В выпускной комплект TestGate не входит.
+
 Или передайте каталог сборки, образ и профиль через CLI:
 
 ```powershell
@@ -160,4 +162,4 @@ set ROUTERFW_SRC_PROFILE=1
 
 **Итог:** Вы освоили процесс Source Builder с полноценным `make defconfig` и компиляцией из исходников. Он позволяет проверить разрешение зависимостей самим OpenWrt build system, но не гарантирует совместимость всех сторонних пакетов и изменений. Это более полный процесс, чем простое редактирование `SRC_EXTRA_CONFIG`.
 В следующем продвинутом уроке мы покажем как встраивать свои файлы в SourceBuild и как работать с файлами и VerMagic сборки.
-# checksum:MD5=638de55296a4c7e043ea9f360e134a37
+# checksum:MD5=4c43e0d281fca2a95d25ce0076839218

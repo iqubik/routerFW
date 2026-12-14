@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import temp_support
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import acceptance
@@ -63,10 +65,9 @@ class AuditCliLocaleTests(unittest.TestCase):
                 self.assertEqual(acceptance.interactive_args(), ["preflight", "R01", "--offline"])
 
     def test_generated_compose_mounts_runtime_catalogs_readonly_in_both_modes(self):
-        (ROOT / "tmp").mkdir(exist_ok=True)
         for mode in ("sourcebuilder", "imagebuilder"):
             scenario = next(s for s in acceptance.load_scenarios()["scenarios"] if s["builder"] == mode)
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=ROOT / "tmp") as work:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as work:
                 work = Path(work)
                 stage = acceptance.stage_scenario(scenario, work)
                 compose, _ = acceptance.compose_file(scenario, stage, work)

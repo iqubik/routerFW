@@ -32,6 +32,12 @@ awk '
     inside { print; count++ }
     END { if (!count) exit 1 }
 ' "$ROOT/_Builder.sh" >> "$TMP/production.sh"
+awk '
+    /^(ensure_profile_dirs|create_perms_script)\(\) \{$/ { inside=1; helpers++ }
+    inside { print }
+    inside && /^}$/ { inside=0 }
+    END { if (helpers != 2) exit 1 }
+' "$ROOT/_Builder.sh" >> "$TMP/production.sh"
 bash -n "$TMP/production.sh"
 # shellcheck source=/dev/null
 source "$TMP/production.sh"
@@ -71,7 +77,7 @@ run_compose() {
         down) return 0 ;;
         up)
             case "$CASE" in
-                fresh_decline|fresh_accept|cli_no_prompt|missing_snapshot)
+                fresh_decline|fresh_accept|pinned_accept|cli_no_prompt|missing_snapshot)
                     make_result new 'CONFIG_IB=y' yes ;;
                 old_only) : ;;
                 new_not_ib) make_result new '# CONFIG_IB is not set' yes ;;
@@ -80,7 +86,7 @@ run_compose() {
                 ambiguous_new_directories)
                     make_result new1 'CONFIG_IB=y' yes
                     make_result new2 'CONFIG_IB=y' yes ;;
-                commented_only_accept) make_result new 'CONFIG_IB=y' yes ;;
+                commented_only_accept|commented_no_eol_accept) make_result new 'CONFIG_IB=y' yes ;;
                 failed_build)
                     make_result new 'CONFIG_IB=y' yes
                     return 42 ;;
@@ -105,6 +111,7 @@ L_BUILD_FATAL='BUILD_FAILED'
 L_IB_UPDATE_ASK='ROUTERFW_POSTBUILD_OFFER'
 L_IB_UPDATE_PROMPT='Update ImageBuilder?'
 L_IB_UPDATE_OK='ROUTERFW_POSTBUILD_UPDATED'
+L_IB_UPDATE_PINNED='ROUTERFW_POSTBUILD_PINNED'
 L_K_STAY='Stay in container?'
 L_K_ENTER_SHELL='Shell'
 L_K_SHELL_H3='Shell instructions'
@@ -123,10 +130,16 @@ run_case() (
     # The live URL is intentionally the last line: accepting an update must
     # comment it exactly once and insert exactly one new active URL.
     local original_profile
-    if [ "$CASE" = commented_only_accept ]; then
-        original_profile=$'SRC_BRANCH="v25.12.6"\n# profile marker\n#IMAGEBUILDER_URL="previous-url"\n'
+    if [[ "$CASE" == commented_only_accept || "$CASE" == commented_no_eol_accept ]]; then
+        original_profile=$'SRC_BRANCH="v25.12.6"\n#IMAGEBUILDER_SHA256="ignored"\n#IMAGEBUILDER_URL="previous-url"\n'
     else
-        original_profile=$'SRC_BRANCH="v25.12.6"\n# profile marker\nIMAGEBUILDER_URL="previous-url"\n'
+        original_profile=$'SRC_BRANCH="v25.12.6"\n#IMAGEBUILDER_SHA256="ignored"\nIMAGEBUILDER_URL="previous-url"\n'
+    fi
+    if [ "$CASE" = commented_no_eol_accept ]; then
+        original_profile="${original_profile%$'\n'}"
+    fi
+    if [ "$CASE" = pinned_accept ]; then
+        original_profile=$'   export IMAGEBUILDER_SHA256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"\r\n'"$original_profile"
     fi
     printf '%s' "$original_profile" > profiles/fixture.conf
     local before_sha after_sha expected_url expected_profile
@@ -142,7 +155,7 @@ run_case() (
     CLI_CMD=''
     [ "$CASE" = cli_no_prompt ] && CLI_CMD=BUILD
     case "$CASE" in
-        fresh_accept|commented_only_accept) printf 'y\nn\n' > input.txt ;;
+        fresh_accept|commented_only_accept|commented_no_eol_accept|pinned_accept) printf 'y\nn\n' > input.txt ;;
         *) printf 'n\nn\n' > input.txt ;;
     esac
 
@@ -156,11 +169,14 @@ run_case() (
     grep -Fq ROUTERFW_POSTBUILD_OFFER result.txt && offer=1
     grep -Fq ROUTERFW_POSTBUILD_UPDATED result.txt && updated=1
     case "$CASE" in
-        fresh_decline|fresh_accept|commented_only_accept|cli_no_prompt) expect_offer=1 ;;
+        fresh_decline|fresh_accept|commented_only_accept|commented_no_eol_accept|pinned_accept|cli_no_prompt) expect_offer=1 ;;
     esac
     case "$CASE" in
-        fresh_accept|commented_only_accept) expect_updated=1 ;;
+        fresh_accept|commented_only_accept|commented_no_eol_accept) expect_updated=1 ;;
     esac
+    if [ "$CASE" = pinned_accept ]; then
+        grep -Fq ROUTERFW_POSTBUILD_PINNED result.txt || fail 'missing SHA256 explanation'
+    fi
     [ "$offer" -eq "$expect_offer" ] || fail "offer=$offer expected=$expect_offer; $(tail -12 result.txt)"
     [ "$updated" -eq "$expect_updated" ] || fail "updated=$updated expected=$expect_updated; $(tail -12 result.txt)"
     [ ! -e "$case_root/tmp"/tmp.* ] || fail 'snapshot temp file was not cleaned up'
@@ -170,7 +186,7 @@ run_case() (
         grep -Fq "$expected_url" result.txt || fail 'wrong ImageBuilder archive offered'
     fi
     if [ "$expect_updated" -eq 1 ]; then
-        expected_profile=$(printf 'SRC_BRANCH="v25.12.6"\n# profile marker\n#IMAGEBUILDER_URL="previous-url"\nIMAGEBUILDER_URL="%s"\n' "$expected_url")
+        expected_profile=$(printf 'SRC_BRANCH="v25.12.6"\n#IMAGEBUILDER_SHA256="ignored"\n#IMAGEBUILDER_URL="previous-url"\nIMAGEBUILDER_URL="%s"\n' "$expected_url")
         # Compare files, not command-substitution values, to retain trailing EOL.
         printf '%s\n' "$expected_profile" > expected-profile.txt
         cmp -s profiles/fixture.conf expected-profile.txt || fail "incorrect profile rewrite: $(cat profiles/fixture.conf)"
@@ -184,7 +200,7 @@ run_case() (
 for scenario in \
     fresh_decline old_only new_not_ib new_no_config new_no_archive \
     ambiguous_new_directories missing_snapshot fresh_accept \
-    commented_only_accept cli_no_prompt failed_build; do
+    commented_only_accept commented_no_eol_accept pinned_accept cli_no_prompt failed_build; do
     run_case "$scenario"
 done
-printf '[OK] Source Builder post-build: 11 functional Bash integration scenarios passed\n'
+printf '[OK] Source Builder post-build: 13 functional Bash integration scenarios passed\n'

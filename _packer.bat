@@ -6,6 +6,7 @@ chcp 65001 >nul
 
 :: Проверка аргумента для запуска рабочего потока (WORKER)
 if "%~1"==":WORKER" goto :WORKER
+cd /d "%~dp0" || exit /b 1
 
 set "PACK_MENU_WINDOW="
 if /i "%~1"=="--menu-window" set "PACK_MENU_WINDOW=1"
@@ -14,17 +15,15 @@ set "PACK_RC=1"
 set "RF_LANG=!SYS_LANG!"
 if not defined RF_LANG set "RF_LANG=!ROUTERFW_LANG!"
 set "RF_CATALOG=system\lang\release.en.env"
-set "RF_ARG_LANG=EN"
 for %%L in (ru fa zh) do if /i "!RF_LANG!"=="%%L" (
     set "RF_CATALOG=system\lang\release.%%L.env"
-    set "RF_ARG_LANG=%%L"
 )
 if not exist "!RF_CATALOG!" (
     echo [i18n] !RF_CATALOG! 1>&2
     goto PACK_FINISH
 )
 for /f "usebackq eol=# tokens=1,* delims==" %%K in ("!RF_CATALOG!") do set "%%K=%%L"
-if not defined ROUTERFW_TEST_MODE CALL _Builder.bat --lang=!RF_ARG_LANG! check-all
+:: Воркеры обновляют checksum на временных копиях, не изменяя исходники.
 echo =========================================
 if defined ROUTERFW_TEST_MODE goto PACK_CONFIRMED
 set "PACK_PROMPT=!Packer_Start!"
@@ -159,24 +158,20 @@ call :ADD_FILE "profiles\netcore_n60_pro_25120_ow_full.conf"
 call :ADD_FILE "profiles\tplink_841n_v9_190710_full.conf"
 call :ADD_FILE "profiles\friendlyarm_nanopi_r3s_24105_ow_full.conf"
 
-:: Настройки путей
-set "NEW_UNPACKER_FILE=_unpacker.bat.new"
-set "TEMP_DIR_NAME=temp_packer_worker_%RANDOM%_%RANDOM%"
+:: Никаких общих файлов .new: при совпадении имён не трогаем чужой каталог.
+set "TEMP_DIR_NAME=tmp\routerfw-packer-%RANDOM%-%RANDOM%"
 set "FULL_TEMP_DIR=%~dp0%TEMP_DIR_NAME%"
-
-:: Очистка и подготовка
-if exist "%NEW_UNPACKER_FILE%" del /f /q "%NEW_UNPACKER_FILE%" >nul 2>&1
-if exist "%NEW_UNPACKER_FILE%" goto PACK_STALE_NEW
-if exist "%FULL_TEMP_DIR%" rd /s /q "%FULL_TEMP_DIR%"
-md "%FULL_TEMP_DIR%"
-if not exist "%FULL_TEMP_DIR%" goto PACK_TEMP_ERROR
+set "NEW_UNPACKER_FILE=%TEMP_DIR_NAME%\_unpacker.bat"
+md "%FULL_TEMP_DIR%" || goto PACK_TEMP_ERROR
 
 :: === 2. Генерируем ШАПКУ _unpacker.bat ===
 echo [PACKER] !Packer_Structure!
 
 (
     echo @echo off
-    echo setlocal enabledelayedexpansion
+    echo setlocal DisableDelayedExpansion
+    echo cd /d "%%~dp0" ^|^| exit /b 1
+    echo set "RF_UNPACK_SELF=%%~f0"
     echo chcp 65001 ^>nul
     echo.
     echo :: =========================================================
@@ -193,12 +188,17 @@ echo [PACKER] !Packer_Structure!
     echo     set "SKIP_DEFAULTS=1"
     echo ^)
     echo.
-) > "%NEW_UNPACKER_FILE%"
+) > "%NEW_UNPACKER_FILE%" || goto PACK_ERROR
 
 :: === 3. МНОГОПОТОЧНАЯ ГЕНЕРАЦИЯ BASE64 ===
 echo.
 echo [PACKER] !Packer_Workers! %IDX%
 
+:: Не запускаем фоновые процессы, если заведомо не хватает одного из исходников.
+for /L %%i in (1,1,%IDX%) do if not exist "!FILE_%%i!" (
+    echo [ERROR] !Packer_MissingInput! "!FILE_%%i!" 1>&2
+    goto PACK_ERROR
+)
 set "ACTIVE_TASKS=0"
 for /L %%i in (1,1,%IDX%) do (
     call :PROCESS_FILE "%%i"
@@ -210,7 +210,7 @@ set "WAIT_SECONDS=0"
 set "WAIT_LIMIT=600"
 
 :WAIT_LOOP
-if exist "%FULL_TEMP_DIR%\*.failed" goto PACK_WORKER_FAILED
+set "DONE_COUNT=0"
 for /f %%C in ('dir /b /a-d "%FULL_TEMP_DIR%\*.ready" 2^>nul ^| find /c /v ""') do set "DONE_COUNT=%%C"
 <nul set /p "=!Packer_Progress! !DONE_COUNT! / !IDX!   " >con
 <nul set /p "=                          " >con
@@ -220,6 +220,8 @@ if !DONE_COUNT! LSS !IDX! (
     if !WAIT_SECONDS! GEQ !WAIT_LIMIT! goto PACK_WORKER_TIMEOUT
     goto :WAIT_LOOP
 )
+:: Воркеры пишут .failed перед .ready: проверяем ошибку после ожидания всех.
+if exist "%FULL_TEMP_DIR%\*.failed" goto PACK_WORKER_FAILED
 echo.
 echo [PACKER] !Packer_WorkersDone!
 
@@ -229,11 +231,12 @@ for /L %%i in (1,1,%IDX%) do (
     set "FNAME=!FILE_%%i!"
     set "CHECK_NAME=!FNAME:/=\!"
     set "IS_PROTECTED=0"
-    set "F_HASH=unknown"
-    
-    if exist "%FULL_TEMP_DIR%\%%i.md5" (
-        for /f "usebackq tokens=*" %%H in ("%FULL_TEMP_DIR%\%%i.md5") do set "F_HASH=%%H"
-    )
+    set "F_HASH="
+    if not exist "%FULL_TEMP_DIR%\%%i.md5" goto PACK_MISSING_HASH
+    set /p "F_HASH="<"%FULL_TEMP_DIR%\%%i.md5"
+    if "!F_HASH:~31,1!"=="" goto PACK_MISSING_HASH
+    if not "!F_HASH:~32!"=="" goto PACK_MISSING_HASH
+    for /f "delims=0123456789abcdefABCDEF" %%H in ("!F_HASH!") do goto PACK_MISSING_HASH
 
     echo "!CHECK_NAME!" | findstr /C:"profiles\\" >nul && set "IS_PROTECTED=1"
     echo "!CHECK_NAME!" | findstr /C:"firmware_output\\" >nul && set "IS_PROTECTED=1"
@@ -274,7 +277,7 @@ for /L %%i in (1,1,%IDX%) do (
     echo exit /b
     echo.
     echo :DECODE_FILE
-    echo     powershell -NoProfile -ExecutionPolicy Bypass -Command "function Md5($p){ $m=[Security.Cryptography.MD5]::Create(); $s=[IO.File]::OpenRead($p); try { $bytes=$m.ComputeHash($s) } finally { $s.Dispose(); $m.Dispose() }; $sb=New-Object Text.StringBuilder; foreach($b in $bytes){ [void]$sb.Append($b.ToString('x2')) }; $sb.ToString() }; $ext='%%~1'; $hash='%%~2'.Trim().ToLowerInvariant(); $self='%%~f0'; if(Test-Path -LiteralPath $ext){ if($hash -and $hash -ne 'unknown'){ $existing=Md5 $ext; if($existing -eq $hash){ exit 0 }; if($env:ROUTERFW_REPAIR -ne '1'){ Write-Host ($env:Unpack_Preserved + ' ' + $ext); exit 0 }; Write-Host ($env:Unpack_Repair + ' ' + $ext); Copy-Item -LiteralPath $ext -Destination ($ext + '.routerfw.bak') -Force -ErrorAction Stop } else { exit 0 } }; Write-Host ($env:Unpack_Recover + ' ' + $ext + ' - md5( ' + $hash + ' )'); $content=Get-Content -LiteralPath $self; $start=$false; $b64=''; foreach($line in $content){ if($line -eq (':: BEGIN_B64_ ' + $ext)){ $start=$true; continue }; if($line -eq (':: END_B64_ ' + $ext)){ $start=$false; break }; if($start){ $b64 += $line.Trim() } }; if(-not $b64){ Write-Error ($env:Unpack_MissingPayload + ' ' + $ext); exit 1 }; $tmp=[IO.Path]::GetTempFileName(); try { [IO.File]::WriteAllBytes($tmp,[Convert]::FromBase64String($b64)); if($hash -and $hash -ne 'unknown'){ $actual=Md5 $tmp; if($actual -ne $hash){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-Error ($env:Unpack_ChecksumMismatch + ' ' + $ext + ' ' + $env:Unpack_Expected + ' ' + $hash + ' ' + $env:Unpack_Actual + ' ' + $actual); exit 1 } }; $dir=Split-Path -Parent $ext; if($dir){ [void](New-Item -ItemType Directory -Force -Path $dir) }; Move-Item -LiteralPath $tmp -Destination $ext -Force; exit 0 } catch { if(Test-Path -LiteralPath $tmp){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; Write-Error $_.Exception.Message; exit 1 }"
+    echo     powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; function Md5($p){ $m=[Security.Cryptography.MD5]::Create(); $s=[IO.File]::OpenRead($p); try { $bytes=$m.ComputeHash($s) } finally { $s.Dispose(); $m.Dispose() }; $sb=New-Object Text.StringBuilder; foreach($b in $bytes){ [void]$sb.Append($b.ToString('x2')) }; $sb.ToString() }; $ext='%%~1'; $hash='%%~2'.Trim().ToLowerInvariant(); $self=$env:RF_UNPACK_SELF; if(Test-Path -LiteralPath $ext){ if($hash -and $hash -ne 'unknown'){ $existing=Md5 $ext; if($existing -eq $hash){ exit 0 }; if($env:ROUTERFW_REPAIR -ne '1'){ Write-Host ($env:Unpack_Preserved + ' ' + $ext); exit 0 }; Write-Host ($env:Unpack_Repair + ' ' + $ext); Copy-Item -LiteralPath $ext -Destination ($ext + '.routerfw.bak') -Force -ErrorAction Stop } else { exit 0 } }; Write-Host ($env:Unpack_Recover + ' ' + $ext + ' - md5( ' + $hash + ' )'); $content=Get-Content -LiteralPath $self; $start=$false; $b64=''; foreach($line in $content){ if($line -eq (':: BEGIN_B64_ ' + $ext)){ $start=$true; continue }; if($line -eq (':: END_B64_ ' + $ext)){ $start=$false; break }; if($start){ $b64 += $line.Trim() } }; if(-not $b64){ Write-Error ($env:Unpack_MissingPayload + ' ' + $ext); exit 1 }; $tmp=[IO.Path]::GetTempFileName(); try { [IO.File]::WriteAllBytes($tmp,[Convert]::FromBase64String($b64)); if($hash -and $hash -ne 'unknown'){ $actual=Md5 $tmp; if($actual -ne $hash){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-Error ($env:Unpack_ChecksumMismatch + ' ' + $ext + ' ' + $env:Unpack_Expected + ' ' + $hash + ' ' + $env:Unpack_Actual + ' ' + $actual); exit 1 } }; $dir=Split-Path -Parent $ext; if($dir){ [void](New-Item -ItemType Directory -Force -Path $dir) }; Move-Item -LiteralPath $tmp -Destination $ext -Force; exit 0 } catch { if(Test-Path -LiteralPath $tmp){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; Write-Error $_.Exception.Message; exit 1 }"
     echo     if errorlevel 1 exit /b 1
     echo exit /b
     echo.
@@ -291,28 +294,34 @@ for %%G in (en ru fa zh) do (
 
 :: 4.3 Прикрепляем данные
 for /L %%i in (1,1,%IDX%) do (
-    if exist "%FULL_TEMP_DIR%\%%i.chunk" (
-        type "%FULL_TEMP_DIR%\%%i.chunk" >> "%NEW_UNPACKER_FILE%"
-    )
+    set "FNAME=!FILE_%%i!"
+    if not exist "%FULL_TEMP_DIR%\%%i.chunk" goto PACK_MISSING_CHUNK
+    for %%C in ("%FULL_TEMP_DIR%\%%i.chunk") do if %%~zC LEQ 0 goto PACK_MISSING_CHUNK
+    type "%FULL_TEMP_DIR%\%%i.chunk" >> "%NEW_UNPACKER_FILE%" || goto PACK_MISSING_CHUNK
 )
 
-echo [PACKER] !Packer_Replace!
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Move-Item -LiteralPath '%NEW_UNPACKER_FILE%' -Destination '_unpacker.bat' -Force -ErrorAction Stop; exit 0 } catch { Write-Error $_.Exception.Message; exit 1 }"
-if errorlevel 1 goto PACK_MOVE_ERROR
-if exist "%NEW_UNPACKER_FILE%" goto PACK_MOVE_LEFTOVER
-
-:: === 5. Очистка и создание ZIP ===
-rd /s /q "%FULL_TEMP_DIR%"
-
+:: === 5. Собираем ZIP до замены готовых файлов ===
 echo.
+set "ZIP_DATE="
 for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "Get-Date -Format 'dd.MM.yyyy_HH-mm'"`) do set "ZIP_DATE=%%D"
+if not defined ZIP_DATE goto PACK_ERROR
 set "ZIP_NAME=routerFW_WinDockerBuilder_v!ZIP_DATE!.zip"
 echo [PACKER] !Packer_Archive! !ZIP_NAME!
-powershell -NoProfile -Command "Compress-Archive -Path '_unpacker.bat' -DestinationPath '!ZIP_NAME!' -Force -ErrorAction Stop"
+:: ZipFile не зависит от того, чью версию Compress-Archive подхватил PowerShell 5 после запуска из pwsh.
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip=[IO.Compression.ZipFile]::Open((Join-Path $env:FULL_TEMP_DIR $env:ZIP_NAME),'Create'); try { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,[IO.Path]::GetFullPath($env:NEW_UNPACKER_FILE),'_unpacker.bat') } finally { $zip.Dispose() }"
 if errorlevel 1 (
+    rd /s /q "%FULL_TEMP_DIR%" >nul 2>&1
     echo [ERROR] !Packer_ArchiveFailed! 1>&2
     goto PACK_FINISH
 )
+
+:: Каждый готовый файл заменяем отдельно без предварительного удаления старой версии.
+echo [PACKER] !Packer_Replace!
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; function Publish([string]$src,[string]$dst,[string]$backup){if([IO.File]::Exists($dst)){[IO.File]::Replace($src,$dst,$backup)}else{[IO.File]::Move($src,$dst)}}; $arc=Join-Path $PWD.Path $env:ZIP_NAME; $unpack=Join-Path $PWD.Path '_unpacker.bat'; foreach($dst in $arc,$unpack){if([IO.Directory]::Exists($dst) -or ([IO.File]::Exists($dst) -and ([IO.File]::GetAttributes($dst) -band [IO.FileAttributes]::ReparsePoint))){throw $dst}}; $src=Join-Path $env:FULL_TEMP_DIR $env:ZIP_NAME; $backup=$src+'.bak'; Publish $src $arc $backup; try { Publish (Join-Path $env:FULL_TEMP_DIR '_unpacker.bat') $unpack (Join-Path $env:FULL_TEMP_DIR '_unpacker.bat.bak') } catch { $publicationError=$_; try { if([IO.File]::Exists($backup)){[IO.File]::Replace($backup,$arc,[NullString]::Value)}else{[IO.File]::Delete($arc)} } catch { [Console]::Error.WriteLine($env:FULL_TEMP_DIR); exit 2 }; throw $publicationError }"
+if errorlevel 2 goto PACK_KEEP_RECOVERY
+if errorlevel 1 goto PACK_MOVE_ERROR
+if exist "%NEW_UNPACKER_FILE%" goto PACK_MOVE_LEFTOVER
+rd /s /q "%FULL_TEMP_DIR%"
 
 echo.
 echo ========================================
@@ -328,13 +337,17 @@ goto PACK_FINISH
 ::  ФУНКЦИИ И РАБОЧИЕ ПОТОКИ
 :: =========================================================
 
-:PACK_STALE_NEW
-echo [ERROR] !Packer_Stale! %NEW_UNPACKER_FILE%
+:PACK_MISSING_HASH
+echo [ERROR] !Packer_MissingHash! "!FNAME!" 1>&2
+goto PACK_ERROR
+
+:PACK_MISSING_CHUNK
+echo [ERROR] !Packer_MissingChunk! "!FNAME!" 1>&2
 goto PACK_ERROR
 
 :PACK_TEMP_ERROR
-echo [ERROR] !Packer_TempFailed! %FULL_TEMP_DIR%
-goto PACK_ERROR
+echo [ERROR] !Packer_TempFailed! "%FULL_TEMP_DIR%"
+goto PACK_FINISH
 
 :PACK_WORKER_START_ERROR
 echo [ERROR] !Packer_WorkerStartFailed! "%PACK_ERROR_FILE%"
@@ -350,6 +363,10 @@ echo.
 echo [ERROR] !Packer_WorkerTimeout!
 goto PACK_ERROR
 
+:PACK_KEEP_RECOVERY
+echo [ERROR] !Packer_ReplaceFailed! "%FULL_TEMP_DIR%" 1>&2
+goto PACK_FINISH
+
 :PACK_MOVE_ERROR
 echo.
 echo [ERROR] !Packer_ReplaceFailed!
@@ -364,7 +381,6 @@ goto PACK_ERROR
 echo.
 echo [ERROR] !Packer_Aborted!
 if exist "%FULL_TEMP_DIR%" rd /s /q "%FULL_TEMP_DIR%" >nul 2>&1
-if exist "%NEW_UNPACKER_FILE%" del /f /q "%NEW_UNPACKER_FILE%" >nul 2>&1
 
 :PACK_FINISH
 rem Only the child window launched from Builder waits for a key.
@@ -438,4 +454,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=350486d8238a1ef4cd3ca99c51214e70
+:: checksum:MD5=6c56a4448a8dc6b6c72061899f1fbac0

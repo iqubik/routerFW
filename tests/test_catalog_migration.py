@@ -25,6 +25,21 @@ class CatalogMigration(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_batch_runner_recognizes_nested_prose_not_generated_code(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location("check_i18n_coverage", ROOT / "scripts/check_i18n_coverage.py")
+        coverage = module_from_spec(spec)
+        spec.loader.exec_module(coverage)
+
+        generated = r'''echo # A comment in the generated runner >> "%RUNNER_SCRIPT%"
+echo     grep -Fq ': export CCACHE_DIR:=$(STAGING_DIR)/ccache)' include/package.mk ^&^& >> "%RUNNER_SCRIPT%"
+echo if [ "$MC_CCACHE_LEGACY" = 0 ]; then printf '%%s\n' 'CONFIG_CCACHE_DIR="/ccache"' ^>^> .config; fi >> "%RUNNER_SCRIPT%"
+echo printf 'translate this text' >> "%RUNNER_SCRIPT%"
+'''
+        self.assertEqual(list(coverage.shell_lines(generated)), [
+            (4, "printf 'translate this text' >> \"%RUNNER_SCRIPT%\""),
+        ])
+
     def test_domain_catalogs_have_identical_contracts(self):
         for domain in ("helper", "build", "release"):
             catalogs = {loc: read_catalog(LANG / f"{domain}.{loc}.env") for loc in LOCALES}

@@ -45,7 +45,7 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
 
 **IB/SB 文件权限：** 参见[第 9 课](09-file-permissions.zh.md)，了解共用的 `custom_files` 权限策略、安全例外及暂存验证。
 
-**本地检查和 CI：** GitHub Actions 执行同一套 `tester.bat` / `tester.sh`，YAML 不重复定义检查。托管系统标签固定为 `ubuntu-24.04` / `windows-2025`，对应镜像系列仍会更新。两套测试均覆盖 CLI、打包和解包往返、打包确定性、拒绝损坏载荷。Bash 套件还执行语法检查及 ShellCheck（需安装 `shellcheck`）。
+**本地检查和 CI：** GitHub Actions 执行同一套 `tester.bat` / `tester.sh`，YAML 不重复定义检查。托管系统标签固定为 `ubuntu-24.04` / `windows-2025`，对应镜像系列仍会更新。两套测试均检查 CLI，并对单个测试文件执行打包和解包。Bash 套件还执行语法检查及 ShellCheck（需安装 `shellcheck`）。
 
 - Windows：`tester.bat` 运行完整 Windows 套件；`ROUTERFW_TEST_SKIP_PACKER=1` 明确跳过打包，因此不是完整运行。
 - Linux：`bash ./tester.sh` 不启动容器；`bash ./tester.sh --ci` 则运行全套检查，包括 Docker 和 Podman。
@@ -245,6 +245,8 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   └─ 根据运行时修复输出权限，匹配宿主用户 UID
 ```
 
+**IB 产物导出。** 产物保持平铺结构，不含 `packages/`；复制成功且写入构建快照和 `sha256sums` 后才发布。仅有元数据或软件包不算生成了固件。文件名重复会中止导出，不会覆盖产物。
+
 ---
 
 ## 6. 构建流程：SOURCE BUILDER 模式
@@ -337,6 +339,8 @@ _Builder.sh/bat  →  build_routine(profile.conf)
         （Perl 正则替换现有 SRC_EXTRA_CONFIG 块，或追加新块）
 ```
 
+在相同运行时中，Menuconfig 与同一配置的 SB 使用同一把 `src-workdir` 锁，并拒绝初始化未知的非空工作树。如果应用设置失败，不会报告配置更新成功，并保留 `manual_config`。
+
 ---
 
 ## 8. scripts/hooks.sh：构建前 Hook（Source Builder）
@@ -415,11 +419,11 @@ _packer.sh / _packer.bat  (v2.7MT)
 
 ```
 
-Linux 和 Windows CI 均覆盖打包器和解包器：确定性重建、关键文件往返、严格 Base64/MD5 校验，以及载荷恢复失败时不误报成功。Windows 打包器使用 PowerShell worker 实现安全的并行打包，避免易错的 CMD 引号处理。
+在 Linux 和 Windows 上，测试会在隔离目录中创建归档，运行解包器，并核对还原的内容和文件末尾的 MD5 校验行。测试还会确认取消操作、编码失败（Linux）、缺少哈希值或数据块（Windows）或创建归档失败时，原有解包器保持不变。这些测试不能证明完整发行包可重复构建，也不能保证所有损坏的归档都会被拒绝。
 
 ---
 
 ## 13. 完整流程图（Mermaid）
 
 见[简体中文流程图](ARCHITECTURE_diagram_zh.md)：**§1** 启动、**§2** 主菜单（全部选项）、**§3** 构建及收尾、**§4** 清理向导、**§5** Menuconfig 和图例。俄文版见[俄文流程图](ARCHITECTURE_diagram_ru.md)。
-# checksum:MD5=5d1429397f996d7abb559169bca761b7
+# checksum:MD5=39d5aba8ab28a3f4369e70380ebc0b08

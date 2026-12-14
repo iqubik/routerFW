@@ -157,6 +157,8 @@ set ROUTERFW_SRC_PROFILE=1
 
 在 Windows 上，无参数运行 `scripts\build_and_audit.bat`、`scripts\validate_build.bat`、`scripts\audit_firmware.bat` 或 `scripts\acceptance.bat` 即可进入各自菜单；加 `--help` 查看 CLI 用法。TestGate 和源码打包菜单分别用 `testgate.bat --menu` 和 `package_source_zip.bat --menu` 打开。
 
+在 Git 工作副本中，如果项目根目录存在 TestGate，主菜单按 `T` 即可启动。在 Windows 和 WSL 中会运行两套测试，不会构建固件。完整日志保存在 `artifacts/testgate/`；如需在终端查看详情，请运行 `testgate.bat --verbose`。解包后的发行包不包含 TestGate。
+
 也可以通过 CLI 指定构建产物集合、镜像和配置：
 
 ```powershell
@@ -173,4 +175,4 @@ set ROUTERFW_SRC_PROFILE=1
 **总结：**你已使用 `make defconfig` 和源码编译走完 Source Builder 流程。它让 OpenWrt 构建系统自动解析配置依赖，但不能保证任意第三方软件包或修改都兼容。与只修改 `SRC_EXTRA_CONFIG` 相比，这是更完整的操作流程。
 
 下一节进阶课将介绍如何在源码构建中嵌入自己的文件，以及怎样处理构建文件和 Vermagic。
-# checksum:MD5=9aff618d5cf0bd439cf330921418452f
+# checksum:MD5=b029169c808fe871141064655ba1a016

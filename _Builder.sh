@@ -885,12 +885,18 @@ check_dir "custom_patches"
 
 # BEGIN SOURCE OUTPUT HELPERS
 source_profile_value() {
-    awk -F= -v key="$1" '
-        $0 !~ /^[[:space:]]*#/ && $1 ~ "^[[:space:]]*" key "[[:space:]]*$" {
+    LC_ALL=C awk -F= -v key="$1" '
+        NR == 1 { sub(/^\357\273\277/, "") }
+        $0 !~ /^[[:space:]]*#/ && $1 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*$" {
             value = substr($0, index($0, "=") + 1)
             sub(/^[[:space:]]*"/, "", value)
             sub(/".*$/, "", value)
             gsub(/\r/, "", value)
+            if (key == "SRC_ARCH" || key == "SRC_TARGET" || key == "SRC_SUBTARGET") {
+                # Без исполнения профиля: снимаем одинарные кавычки и пояснение за значением.
+                sub(/^[[:space:]]*\047?/, "", value)
+                sub(/[\047#[:space:]].*$/, "", value)
+            }
             result = value
         }
         END { print result }
@@ -978,6 +984,8 @@ build_routine() {
     target_val=$(source_profile_value "$target_var" "profiles/$conf_file")
     [ -z "$target_val" ] && { echo -e "${C_ERR}[SKIP] $target_var ${L_ERR_VAR_NF}${C_RST}"; return 1; }
 
+    ensure_profile_dirs "$p_id" "$BUILD_MODE" || return 1
+
     # Строгая проверка Legacy, как в BAT файле
     local is_legacy=0
     # 1. Проверка URL (ImageBuilder) - ищем паттерн "/XX."
@@ -991,7 +999,6 @@ build_routine() {
     export SELECTED_CONF="$conf_file"
     export HOST_FILES_DIR="./custom_files/$p_id"
     # [NEW] Поддержка патчей (Sync v4.32)
-    check_dir "custom_patches/$p_id"
     export HOST_PATCHES_DIR="./custom_patches/$p_id"
     
     if [ "$BUILD_MODE" == "IMAGE" ]; then
@@ -1016,7 +1023,6 @@ build_routine() {
         proj_name="$ROUTERFW_ACCEPTANCE_PROJECT"
         echo -e "${C_GRY}[ACCEPTANCE] Compose project: ${proj_name}${C_RST}"
     fi
-    check_dir "$HOST_OUTPUT_DIR"
 
     echo -e "${C_LBL}[BUILD]${C_RST} ${L_BUILD_TARGET} ${C_VAL}$p_id${C_RST}"
 
@@ -1154,16 +1160,24 @@ build_routine() {
                 if [[ "$ib_upd_choice" =~ ^[Yy]$ ]]; then
                     local prof_path="profiles/${conf_file}"
                     local new_url_line="IMAGEBUILDER_URL=\"${ib_archive}\""
-                    if grep -qE '^IMAGEBUILDER_URL=' "$prof_path"; then
-                        # Комментируем старую строку и вставляем новую после неё
-                        sed -i -E "s|^(IMAGEBUILDER_URL=.*)$|#\1\n${new_url_line}|" "$prof_path"
-                    elif grep -qE '^#.*IMAGEBUILDER_URL=' "$prof_path"; then
-                        # Добавляем новую строку в конец файла
-                        echo "$new_url_line" >> "$prof_path"
-                    else
-                        echo "$new_url_line" >> "$prof_path"
+                    # После согласия перечитываем профиль: нельзя менять URL отдельно
+                    # от закреплённой суммы или принимать ошибку чтения за отсутствие pin.
+                    local pin_status=0
+                    LC_ALL=C grep -Eq $'^(\xef\xbb\xbf)?[[:space:]]*(export[[:space:]]+)?IMAGEBUILDER_SHA256[[:space:]]*=' "$prof_path" || pin_status=$?
+                    if (( pin_status == 0 )); then
+                        printf '%s\n' "$L_IB_UPDATE_PINNED"
+                    elif (( pin_status == 1 )); then
+                        if grep -qE '^IMAGEBUILDER_URL=' "$prof_path"; then
+                            sed -i -E "s|^(IMAGEBUILDER_URL=.*)$|#\1\n${new_url_line}|" "$prof_path" && echo -e "${L_IB_UPDATE_OK}"
+                        else
+                            # Без завершающего LF новая строка попала бы в предыдущий комментарий.
+                            local last_byte
+                            if last_byte=$(tail -c 1 -- "$prof_path"); then
+                                [[ -z "$last_byte" ]] || new_url_line=$'\n'"$new_url_line"
+                                printf '%s\n' "$new_url_line" >> "$prof_path" && echo -e "${L_IB_UPDATE_OK}"
+                            fi
+                        fi
                     fi
-                    echo -e "${L_IB_UPDATE_OK}"
                 fi
             fi
         else
@@ -1248,6 +1262,11 @@ run_build_all() {
     local success_profiles=()
     local failed_profiles=()
 
+    if (( ${#profiles[@]} == 0 )); then
+        printf '[ERROR] %s: %s\n' "$L_PROFILES" "$L_EMPTY" >&2
+        [ "$interactive_mode" = "1" ] && read -r -p "$L_PRESS_ENTER"
+        return 1
+    fi
     if [[ -n "${ROUTERFW_TEST_BUILD_STATUS:-}" ]]; then
         local forced_status="${ROUTERFW_TEST_BUILD_STATUS}"
         if [[ "$forced_status" =~ ^[0-9]+$ ]]; then
@@ -1438,6 +1457,14 @@ checksum_comment_prefix() {
     [[ "$ext" == "bat" || "$ext" == "cmd" ]] && echo "::" || echo "#"
 }
 
+# mktemp is 0600; preserve e.g. +x of a launcher before publishing.
+replace_checksum_file() {
+    local staged=$1 target=$2
+    [[ -f "$target" && ! -L "$target" ]] &&
+        chmod --reference="$target" -- "$staged" &&
+        mv -fT -- "$staged" "$target"
+}
+
 add_checksum_to_file() {
     local file="$1"
     [ ! -f "$file" ] && { echo -e "${C_ERR}[SKIP] ${L_CHKSUM_ERR_FILE} $file${C_RST}"; return 1; }
@@ -1450,11 +1477,11 @@ add_checksum_to_file() {
     old_hash="${old_hash,,}" # приводим к нижнему регистру
 
     local staged
-    staged=$(mktemp)
+    staged=$(mktemp -- "$file.routerfw-checksum.XXXXXXXX") || return 1
     
     # Точная копия логики из _packer.sh и .bat (PowerShell) с помощью awk.
     # Гарантирует правильные окончания строк и решает проблему "прилипания".
-    awk '
+    if ! awk '
     BEGIN { has_cr = 0 }
     {
         if (NR == 1 && /\r$/) has_cr = 1;
@@ -1466,7 +1493,7 @@ add_checksum_to_file() {
         while (last > 0) {
             if (lines[last] ~ /^[ \t]*$/) {
                 last--;
-            } else if (lines[last] ~ /^[ \t]*(::|#)?[ \t]*checksum:MD5=[0-9a-fA-F]{32}[ \t]*$/) {
+            } else if (lines[last] ~ /^[ \t]*(::|#)?[ \t]*checksum:MD5=[0-9a-fA-F]+[ \t]*$/ && match(lines[last], /=[0-9a-fA-F]+/) && RLENGTH == 33) {
                 last--;
             } else {
                 break;
@@ -1476,10 +1503,17 @@ add_checksum_to_file() {
         for (i = 1; i <= last; i++) {
             printf "%s%s", lines[i], eol;
         }
-    }' "$file" > "$staged"
+    }' "$file" > "$staged"; then
+        rm -f -- "$staged"
+        return 1
+    fi
 
     local hash
-    hash=$(md5sum < "$staged" | cut -d' ' -f1)
+    if ! hash=$(md5sum < "$staged"); then
+        rm -f -- "$staged"
+        return 1
+    fi
+    hash=${hash%% *}
     hash="${hash,,}"
 
     # 2. Сравнение
@@ -1494,8 +1528,11 @@ add_checksum_to_file() {
     
     # Файл теперь гарантированно заканчивается переносом строки (EOL),
     # поэтому printf безопасно начнет запись с новой строки.
-    printf '%s checksum:MD5=%s' "$prefix" "$hash" >> "$staged"
-    mv "$staged" "$file"
+    if ! printf '%s checksum:MD5=%s' "$prefix" "$hash" >> "$staged" ||
+       ! replace_checksum_file "$staged" "$file"; then
+        rm -f -- "$staged"
+        return 1
+    fi
     echo -e "  ${C_GRY}-${C_RST} File: ${C_VAL}${file}${C_RST} ${C_GRY}MD5=${C_KEY}${hash}${C_RST}${status_msg}"
 }
 
@@ -1521,11 +1558,9 @@ do_checksum_all() {
     local c=0
     for f in "${files[@]}"; do
         if [ -f "$f" ]; then
-            add_checksum_to_file "$f"
-            if [ $? -eq 0 ]; then
-                ((n++))
-                [ "$WAS_CHANGED" == "1" ] && ((c++))
-            fi
+            add_checksum_to_file "$f" || return 1
+            ((++n))
+            if [ "$WAS_CHANGED" == "1" ]; then ((++c)); fi
         fi
     done
     echo -e "${C_OK}$L_CHKSUM_DONE $n${C_RST} ${C_LBL}Changed: $c${C_RST}"
@@ -1536,7 +1571,7 @@ do_checksum_profile() {
     local p_id="${conf_file%.conf}"
     local target="profiles/$conf_file"
     [ ! -f "$target" ] && { echo -e "${C_ERR}$L_CHKSUM_ERR_FILE $target${C_RST}"; return 1; }
-    add_checksum_to_file "$target"
+    add_checksum_to_file "$target" || return 1
     local hash
     hash=$(grep "checksum:MD5=" "$target" | tail -1 | sed 's/.*checksum:MD5=//' | tr -d '\r')
     echo -e "${C_OK}$L_CHKSUM_PROFILE_OK${C_RST} ${C_VAL}$target${C_RST} ${C_GRY}MD5=$hash${C_RST}"
@@ -1546,10 +1581,10 @@ remove_checksum_from_file() {
     local file="$1"
     [ ! -f "$file" ] && { echo -e "${C_ERR}[SKIP] ${L_CHKSUM_ERR_FILE} $file${C_RST}"; return 1; }
     local staged
-    staged=$(mktemp)
+    staged=$(mktemp -- "$file.routerfw-checksum.XXXXXXXX") || return 1
     
     # Тот же AWK скрипт, что и при добавлении, который отрезает хеш и пустые строки с конца
-    awk '
+    if ! awk '
     BEGIN { has_cr = 0 }
     {
         if (NR == 1 && /\r$/) has_cr = 1;
@@ -1561,7 +1596,7 @@ remove_checksum_from_file() {
         while (last > 0) {
             if (lines[last] ~ /^[ \t]*$/) {
                 last--;
-            } else if (lines[last] ~ /^[ \t]*(::|#)?[ \t]*checksum:MD5=[0-9a-fA-F]{32}[ \t]*$/) {
+            } else if (lines[last] ~ /^[ \t]*(::|#)?[ \t]*checksum:MD5=[0-9a-fA-F]+[ \t]*$/ && match(lines[last], /=[0-9a-fA-F]+/) && RLENGTH == 33) {
                 last--;
             } else {
                 break;
@@ -1571,9 +1606,10 @@ remove_checksum_from_file() {
         for (i = 1; i <= last; i++) {
             printf "%s%s", lines[i], eol;
         }
-    }' "$file" > "$staged"
-
-    mv "$staged" "$file"
+    }' "$file" > "$staged" || ! replace_checksum_file "$staged" "$file"; then
+        rm -f -- "$staged"
+        return 1
+    fi
     echo -e "  ${C_GRY}-${C_RST} Cleared: ${C_VAL}${file}${C_RST}"
 }
 
@@ -1594,7 +1630,8 @@ do_checksum_clear() {
         
         # 1. Очищаем сам распаковщик, если он есть
         if [ -n "$unpacker" ]; then
-            remove_checksum_from_file "$unpacker" && ((n++))
+            remove_checksum_from_file "$unpacker" || return 1
+            ((++n))
         fi
         
         # 2. Очищаем все файлы из списка распаковщика
@@ -1602,7 +1639,8 @@ do_checksum_clear() {
         files=($(extract_files_from_unpacker))
         for f in "${files[@]}"; do
             if [ -f "$f" ]; then
-                remove_checksum_from_file "$f" && ((n++))
+                remove_checksum_from_file "$f" || return 1
+                ((++n))
             fi
         done
         
@@ -1618,7 +1656,7 @@ do_checksum_clear() {
         return 1
     fi
     
-    remove_checksum_from_file "$target"
+    remove_checksum_from_file "$target" || return 1
     echo -e "${C_OK}[CLEARED]${C_RST} ${C_VAL}$target${C_RST}"
 }
 
@@ -1637,6 +1675,47 @@ confirm_saved_menuconfig() {
     fi
 }
 
+# Поддерживаем только отдельное присваивание, не исполняем профиль.
+# Временная копия рядом с профилем: до rename старый файл не затрагивается.
+save_menuconfig_profile() {
+    perl - "$1" "$2" <<'PERL'
+use strict;
+use warnings;
+use File::Temp qw(tempfile);
+use File::Basename qw(dirname);
+my ($path, $manual) = @ARGV;
+sub read_text {
+    my ($file) = @_;
+    die "$file\n" unless -f $file && !-l $file;
+    open my $fh, '<:raw', $file or die "$file: $!\n";
+    local $/;
+    my $text = <$fh>;
+    die "$file\n" unless defined($text) && length($text) == -s $fh && $text !~ /\x00/;
+    close $fh or die "$file: $!\n";
+    return $text;
+}
+my $old = read_text($path);
+my $value = read_text($manual);
+$value =~ s/\r//g;
+$value =~ s/\n+\z//;
+die "$manual\n" unless $value =~ /\S/;
+$value =~ s/\x27/\x27\\\x27\x27/g;
+my $block = "SRC_EXTRA_CONFIG='$value'";
+my @keys = $old =~ /^[^#\r\n]*\bSRC_EXTRA_CONFIG[ \t]*=/gm;
+if (@keys) {
+    die "$path: SRC_EXTRA_CONFIG\n" unless @keys == 1 &&
+        $old =~ s/^([ \t]*(?:export[ \t]+)?)SRC_EXTRA_CONFIG=(?:\x27(?:[^\x27]|\x27\\\x27\x27)*\x27|\x22(?:[^\x22\\]|\\[\s\S])*\x22|[a-zA-Z0-9_.:+-]*)(?=[ \t]*(?:\#[^\r\n]*)?\r?$)/$1$block/m;
+} else {
+    $old .= "\n$block\n";
+}
+my ($out, $tmp) = tempfile('.routerfw-config-XXXXXXXX', DIR => dirname($path), UNLINK => 1);
+binmode $out;
+print {$out} $old or die "$tmp: $!\n";
+close $out or die "$tmp: $!\n";
+chmod((stat($path))[2] & 0777, $tmp) or die "$tmp: $!\n";
+rename $tmp, $path or die "$path: $!\n";
+PERL
+}
 run_menuconfig() {
     local conf_file="$1"
     local p_id="${conf_file%.conf}"
@@ -1646,7 +1725,8 @@ run_menuconfig() {
     echo -e "${C_LBL}${L_K_LAUNCH}${C_RST}"
 
     # 1. Определяем версию (Legacy или New)
-    local target_val=$(grep "SRC_BRANCH=" "profiles/$conf_file" | cut -d'"' -f2)
+    local target_val
+    target_val=$(source_profile_value SRC_BRANCH "profiles/$conf_file")
     # Строгая проверка Legacy, как в BAT файле
     local is_legacy=0    
     # 1. Проверка URL (ImageBuilder) - ищем паттерн "/XX."
@@ -1660,6 +1740,7 @@ run_menuconfig() {
     export HOST_FILES_DIR="./custom_files/$p_id"
     export HOST_OUTPUT_DIR="$out_path"
     export HOST_PKGS_DIR="./src_packages/$p_id"
+    export HOST_PATCHES_DIR="./custom_patches/$p_id"
 
     # Quote localized strings as shell data before writing the runner.
     local text_key
@@ -1673,6 +1754,19 @@ run_menuconfig() {
 set -e
 export HOME=/home/build
 cd /home/build/openwrt
+# BEGIN MENUCONFIG WORKDIR
+source /routerfw-lang/helper.sh
+hui_init "\$SYS_LANG" build
+exec 9<.
+flock -n 9 || { echo "[SOURCE ERROR] \$(hui Sb_InUse)" >&2; exit 1; }
+[ -f Makefile ] || {
+    other=\$(find . -mindepth 1 -maxdepth 1 -not -name dl -print -quit) || exit 1
+    if [ -n "\$other" ]; then
+        echo "[SOURCE SAFETY] \$(hui Sb_OriginHint)" >&2
+        exit 1
+    fi
+}
+# END MENUCONFIG WORKDIR
 
 # Menuconfig is a transaction: a rejected edit must never change the persistent
 # build worktree's .config (and the next Source Builder's incremental state).
@@ -1700,7 +1794,6 @@ source /tmp/env.sh
 # --- 2. Check Git State ---
 if [ ! -f "Makefile" ]; then
     printf '[GIT] %s\n' $q_L_MC_INIT_GIT
-    rm -rf .git
     git init
     git remote add origin "\$SRC_REPO"
     git fetch origin "\$SRC_BRANCH"
@@ -1732,7 +1825,7 @@ else
     
     # [NEW] Smart Device Detection (Sync with Bat v4.32)
     # Check if DEVICE is already set in SRC_EXTRA_CONFIG to avoid conflict
-    if echo "\$SRC_EXTRA_CONFIG" | grep -q "CONFIG_TARGET_.*_DEVICE_"; then
+    if printf '%b\n' "\$SRC_EXTRA_CONFIG" | tr -d '\r' | grep -Eq '^CONFIG_TARGET_[^=[:space:]]+_DEVICE_[^=[:space:]]+=y$'; then
         printf '[CONFIG] %s\n' $q_L_MC_EXPLICIT_DEVICE
     else
         # Use TARGET_PROFILE as-is: OpenWrt Kconfig device IDs use hyphens (e.g. tplink_tl-wr1043nd-v2)
@@ -1751,16 +1844,34 @@ else
     
     if [ -n "\$SRC_EXTRA_CONFIG" ]; then
         printf "%b\n" "\$SRC_EXTRA_CONFIG" | tr -d '\r' | while IFS= read -r line; do
-            [ -n "\$line" ] && echo "\$line" >> .config
+            if [ -n "\$line" ]; then printf '%s\n' "\$line" >> .config; fi
         done
     fi
 fi
 
 # Keep the interactive configuration consistent with normal Source Builder.
 sed -i -e '/^CONFIG_DEVEL=/d' -e '/^# CONFIG_DEVEL is not set$/d' -e '/^CONFIG_CCACHE=/d' -e '/^# CONFIG_CCACHE is not set$/d' -e '/^CONFIG_CCACHE_DIR=/d' -e '/^# CONFIG_CCACHE_DIR is not set$/d' .config
-printf '%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' 'CONFIG_CCACHE_DIR="/ccache"' >> .config
+# BEGIN MENUCONFIG CCACHE
+# На старых ветках путь к CCache задают оба make-файла, а не Kconfig.
+# Исключение допустимо лишь при двух известных привязках и отсутствии символа.
+MC_CCACHE_LEGACY=0
+if [ -f config/Config-devel.in ] &&
+    awk '\$1 == "config" && \$2 == "CCACHE_DIR" { exit 1 }' config/Config-devel.in &&
+    grep -Fq ': export CCACHE_DIR:=\$(STAGING_DIR)/ccache)' include/package.mk &&
+    grep -Fq ': export CCACHE_DIR:=\$(STAGING_DIR_HOST)/ccache)' include/host-build.mk; then
+    MC_CCACHE_LEGACY=1
+fi
+printf '%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' >> .config
+if [ "\$MC_CCACHE_LEGACY" = 0 ]; then printf '%s\n' 'CONFIG_CCACHE_DIR="/ccache"' >> .config; fi
 make defconfig
-if ! grep -qx 'CONFIG_DEVEL=y' .config || ! grep -qx 'CONFIG_CCACHE=y' .config || ! grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then printf '[CONFIG ERROR] %s\n' $q_L_MC_CCACHE_FAILED >&2; exit 1; fi
+if grep -qx 'CONFIG_DEVEL=y' .config && grep -qx 'CONFIG_CCACHE=y' .config &&
+    { [ "\$MC_CCACHE_LEGACY" = 1 ] || grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; }; then
+    :
+else
+    printf '[CONFIG ERROR] %s\n' $q_L_MC_CCACHE_FAILED >&2
+    exit 1
+fi
+# END MENUCONFIG CCACHE
 
 # --- 4. Menuconfig ---
 printf '[START] %s\n' $q_L_MC_LAUNCH
@@ -1807,6 +1918,7 @@ EOF
         return "$menuconfig_status"
     fi
     
+    rm -f -- "$out_path/_menuconfig_runner.sh"
     # --- БЛОК ПОСТ-ОБРАБОТКИ КОНФИГУРАЦИИ ---
     if [ -f "$out_path/manual_config" ]; then
         echo -e "\n${C_KEY}${L_SEPARATOR}${C_RST}"
@@ -1819,39 +1931,30 @@ EOF
         printf '%s ' "$L_K_MOVE_ASK"
         read -r m_apply || m_apply=
         
+        local archive="$out_path/discarded_config_${ts}.bak"
+        if [[ "$m_apply" =~ ^[Yy]$ ]]; then
+            archive="$out_path/applied_config_${ts}.bak"
+        fi
+        if [[ -e "$archive" || -L "$archive" ]]; then
+            printf '%s %s\n' "$L_R_ERR" "$archive" >&2
+            return 1
+        fi
         if [[ "$m_apply" =~ ^[Yy]$ ]]; then
             echo -e "${L_K_UPDATING_PROFILE} profiles/$conf_file..."
-            # Читаем конфиг, убираем \r, экранируем одинарные кавычки для Bash (' -> '\'')
-            manual_data=$(cat "$out_path/manual_config" | tr -d '\r' | sed "s/'/'\\\\''/g")
-            
-            # Формируем новый блок
-            new_block="SRC_EXTRA_CONFIG='${manual_data}'"
-            export NEW_BLOCK="$new_block"
-
-            if grep -q "^SRC_EXTRA_CONFIG=" "profiles/$conf_file"; then
-                # Perl Regex: 
-                # 1. Ищем SRC_EXTRA_CONFIG=
-                # 2. (?: ... ) - группа вариантов
-                # 3. (["\x27]).*?\1 - Вариант А: Есть кавычки (двойные или одинарные). Матчим до закрывающей.
-                # 4. |[^\n]* - Вариант Б (Fallback): Кавычек нет или пустая строка. Матчим все до конца строки.
-                # 5. Заменяем на $ENV{NEW_BLOCK}
-                perl -i -0777 -pe 's/^SRC_EXTRA_CONFIG=(?:(["\x27]).*?\1|[^\n]*)/$ENV{NEW_BLOCK}/ms' "profiles/$conf_file"
-            else
-                echo -e "\n$new_block" >> "profiles/$conf_file"
+            if ! save_menuconfig_profile "profiles/$conf_file" "$out_path/manual_config"; then
+                printf '%s SRC_EXTRA_CONFIG: %s\n' "$L_R_ERR" "profiles/$conf_file" >&2
+                return 1
             fi
-            echo -e "$L_K_MOVE_OK"
-            mv "$out_path/manual_config" "$out_path/applied_config_${ts}.bak"
-            printf '[INFO] %s %s\n' "$L_ARCHIVED_TO" "$out_path/applied_config_${ts}.bak"
-        else            
-            mv "$out_path/manual_config" "$out_path/discarded_config_${ts}.bak"
-            printf '[INFO] %s %s\n' "$L_ARCHIVED_TO" "$out_path/discarded_config_${ts}.bak"
         fi
+        if ! mv -n -- "$out_path/manual_config" "$archive" || [[ -e "$out_path/manual_config" || ! -f "$archive" ]]; then
+            printf '%s %s\n' "$L_R_ERR" "$archive" >&2
+            return 1
+        fi
+        [[ "$m_apply" =~ ^[Yy]$ ]] && echo -e "$L_K_MOVE_OK"
+        printf '[INFO] %s %s\n' "$L_ARCHIVED_TO" "$archive"
         echo -e "${C_KEY}${L_SEPARATOR}${C_RST}"
     fi
 
-    # Очистка временного файла
-    rm -f "$out_path/_menuconfig_runner.sh"
-    
     # Пауза нужна только в интерактивном меню, не в CLI Menuconfig.
     echo ""
     if [ -z "${CLI_CMD:-}" ]; then
@@ -2008,24 +2111,24 @@ do_cleanup_by_type() {
     local c_choice="$1"
     local target_id="$2"
     if [ "$BUILD_MODE" == "SOURCE" ]; then
+        # Compose добавляет ../ сам: привязки задаются от корня проекта.
+        if [[ "$c_choice" == 1 || "$c_choice" == 5 ]]; then
+            if [ "$target_id" == "ALL" ]; then echo -e "${L_CLEAN_SOFT_ALL_ERR}"; return 1; fi
+            echo "$L_CLEAN_START_CONTAINER"
+            export SELECTED_CONF="$target_id.conf"
+            export HOST_FILES_DIR="./custom_files/$target_id"
+            export HOST_OUTPUT_DIR="./firmware_output/sourcebuilder/$target_id"
+            export HOST_PKGS_DIR="./src_packages/$target_id"
+            export HOST_PATCHES_DIR="./custom_patches/$target_id"
+        fi
         case $c_choice in
             1)
-                if [ "$target_id" == "ALL" ]; then echo -e "${L_CLEAN_SOFT_ALL_ERR}"; return 1; fi
-                echo "$L_CLEAN_START_CONTAINER"
-                export HOST_FILES_DIR="$(pwd)/custom_files/$target_id"
-                export HOST_OUTPUT_DIR="$(pwd)/firmware_output/sourcebuilder/$target_id"
-                export HOST_PKGS_DIR="$(pwd)/src_packages/$target_id"
                 run_compose "system/docker-compose-src.yaml" -p "srcbuild_$target_id" run --rm builder-src-openwrt /bin/bash -c 'cd /home/build/openwrt || exit 1; if [ -f Makefile ]; then make clean; else printf "%s\n" "$1" >&2; exit 1; fi' sh "$L_CLEAN_MAKEFILE_MISSING" || return 1
                 ;;
             2) cleanup_logic "src-workdir" "$target_id" || return 1 ;;
             3) cleanup_logic "src-dl-cache" "$target_id" || return 1 ;;
             4) cleanup_logic "src-ccache" "$target_id" || return 1 ;;
             5)
-                if [ "$target_id" == "ALL" ]; then echo -e "${L_CLEAN_SOFT_ALL_ERR}"; return 1; fi
-                echo "$L_CLEAN_START_CONTAINER"
-                export HOST_FILES_DIR="$(pwd)/custom_files/$target_id"
-                export HOST_OUTPUT_DIR="$(pwd)/firmware_output/sourcebuilder/$target_id"
-                export HOST_PKGS_DIR="$(pwd)/src_packages/$target_id"
                 run_compose "system/docker-compose-src.yaml" -p "srcbuild_$target_id" run --rm builder-src-openwrt /bin/bash -c 'cd /home/build/openwrt && rm -rf tmp/' || return 1
                 ;;
             6)
@@ -2063,20 +2166,21 @@ cleanup_wizard_cli() {
     fi
     local target_id="ALL"
     if [ -n "$t_choice" ] && [[ "${t_choice^^}" != "A" ]]; then
-        if [[ "$t_choice" =~ ^[0-9]+$ ]] && [ -n "${profiles[$t_choice]}" ]; then
-            target_id="${profiles[$t_choice]%.conf}"
-            target_id=$(echo "$target_id" | tr -d '\r')
-        else
-            resolve_profile_by_id "$t_choice" || return 1
-            target_id="${SELECTED_CONF%.conf}"
-            target_id=$(echo "$target_id" | tr -d '\r')
-        fi
+        resolve_profile_by_id "$t_choice" || return 1
+        target_id="${SELECTED_CONF%.conf}"
+        target_id="${target_id//$'\r'/}"
     fi
     local reset_mode=""
     if [ "$BUILD_MODE" == "SOURCE" ]; then
         case $c_choice in
             6) reset_mode=sourcebuilder ;;
-            1|2|3|4|5) ;;
+            1|5)
+                # Отклонить до release_locks: запрет не должен прерывать сборки.
+                if [[ "$target_id" == ALL ]]; then
+                    printf '%s\n%s\n' "$L_CLEAN_SOFT_ALL_ERR" "$L_CLEAN_SOFT_ALL_HINT" >&2
+                    return 1
+                fi ;;
+            2|3|4) ;;
             *) echo -e "${L_CLI_ERR_INVALID_CLEAN_TYPE}${c_choice}${C_RST}${L_CLI_ERR_CLEAN_TYPE_HINT}"; return 1 ;;
         esac
     else
@@ -2108,7 +2212,8 @@ cleanup_wizard() {
     local full_reset=0
     local -a options
     [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
-    printf '%s [%s]\n\n%s\n' "$L_CLEAN_TITLE" "$BUILD_MODE" "$L_CLEAN_TYPE"
+    print_menu_frame "$L_CLEAN_TITLE"
+    printf '    %s%s:%s\n\n' "$C_LBL" "$L_CLEAN_TYPE" "$C_RST"
     if [ "$BUILD_MODE" == "SOURCE" ]; then
         options=("" "$L_CLEAN_SRC_SOFT" "$L_CLEAN_SRC_HARD" "$L_CLEAN_SRC_DL" "$L_CLEAN_SRC_CC" "$L_CLEAN_SRC_TMP" "$L_CLEAN_FULL")
         output_root="firmware_output/sourcebuilder"
@@ -2118,10 +2223,12 @@ cleanup_wizard() {
     fi
     local i
     for ((i=1; i<${#options[@]}; i++)); do
-        printf ' [%d] %s\n' "$i" "${options[$i]}"
+        printf '    %s[%s%d%s] %s%s\n' "$C_LBL" "$C_KEY" "$i" "$C_LBL" "${options[$i]}" "$C_RST"
     done
-    printf ' [9] %s\n [0] %s\n' "$L_DOCKER_PRUNE" "$L_BACK"
-    read -r -p "$L_CHOICE: " c_choice || return 0
+    # Пункт 9 оставляем для привычной навигации, но не изображаем его как действие удаления.
+    printf '\n    %s[9] %s%s\n' "$C_GRY" "$L_GLOBAL_PRUNE_SAFE" "$C_RST"
+    printf '    %s[%s0%s] %s%s\n\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_BACK" "$C_RST"
+    read -r -p "    ${C_LBL}${L_CHOICE}:${C_VAL} ⚡ ${C_RST}" c_choice || return 0
     case "$c_choice" in
         ''|0) return 0 ;;
         9)
@@ -2134,12 +2241,13 @@ cleanup_wizard() {
     selected="${options[$c_choice]}"
     [ "$c_choice" -ne "$(("${#options[@]}" - 1))" ] || full_reset=1
 
-    printf '\n%s\n' "$L_CLEAN_PROF_SEL"
-    for ((i=1; i<=count; i++)); do
-        printf ' [%d] %s\n' "$i" "${profiles[$i]%.conf}"
-    done
-    printf ' [A] %s\n [0] %s\n' "$L_CLEAN_ALL_PROF" "$L_BACK"
-    read -r -p "${L_TARGET_PROMPT}: " t_choice || return 0
+    local allow_all=1
+    # Для make clean и очистки tmp не предлагаем недоступный выбор «все».
+    if [[ "$BUILD_MODE" == SOURCE && ( "$c_choice" == 1 || "$c_choice" == 5 ) ]]; then
+        allow_all=0
+    fi
+    show_profile_picker CLEAN "$selected" "$allow_all"
+    read -r -p "    ${C_LBL}${L_PROFILE_NUMBER}: ${C_RST}" t_choice || return 0
     case "${t_choice^^}" in
         ''|0) return 0 ;;
         A)
@@ -2206,19 +2314,44 @@ cleanup_wizard() {
 }
 
 # === Вспомогательные функции ===
+# В меню готовим каталоги для обоих режимов. Сборку не блокируем
+# из-за путей другого режима и никогда не удаляем конфликтующие файлы.
+ensure_profile_dirs() {
+    local profile_id=$1 mode=$2 path
+    local -a paths=("custom_files/$profile_id/etc/uci-defaults")
+    case "$mode" in IMAGE|SOURCE|ALL) ;; *) return 1 ;; esac
+    if [[ "$mode" == IMAGE || "$mode" == ALL ]]; then
+        paths+=("custom_packages/$profile_id" "firmware_output/imagebuilder/$profile_id")
+    fi
+    if [[ "$mode" == SOURCE || "$mode" == ALL ]]; then
+        paths+=("src_packages/$profile_id" "custom_patches/$profile_id"
+                "firmware_output/sourcebuilder/$profile_id")
+    fi
+    for path in "${paths[@]}"; do
+        if ! mkdir -p -- "$path"; then
+            printf '[ERROR] %s %s\n' "$L_CAPTURE_CREATE_DIR" "$path" >&2
+            return 1
+        fi
+    done
+    if ! create_perms_script "$profile_id"; then
+        printf '[ERROR] %s %s\n' "$L_CAPTURE_CREATE_DIR" "custom_files/$profile_id/etc/uci-defaults" >&2
+        return 1
+    fi
+}
+
 create_perms_script() {
     local p_id=$1
     local dir="custom_files/${p_id}/etc/uci-defaults"
     local target="${dir}/99-permissions.sh"
     
-    # Пытаемся создать путь, игнорируя ошибки
-    mkdir -p "$dir" 2>/dev/null
-    
-    # Если файл уже существует - выходим
-    [ -f "$target" ] && return 
+    # Keep any existing customization; reject a directory or dangling link.
+    if [[ -e "$target" || -L "$target" ]]; then
+        [[ -f "$target" ]]
+        return $?
+    fi
     
     # Пишем файл
-    cat <<EOF > "$target"
+    cat <<EOF > "$target" || return 1
 #!/bin/sh
 # Fix SSH permissions
 [ -d /etc/dropbear ] && chmod 700 /etc/dropbear
@@ -2273,12 +2406,16 @@ patch_architectures() {
     echo -e "${C_LBL}${L_INIT_MAP}${C_RST}"
     for p in profiles/*.conf; do
         [ -e "$p" ] || continue
-        if ! grep -q "SRC_ARCH=" "$p"; then
-            local target=$(grep "SRC_TARGET=" "$p" | cut -d'"' -f2)
-            local sub=$(grep "SRC_SUBTARGET=" "$p" | cut -d'"' -f2)
-            [ -z "$target" ] && target=$(grep "IMAGEBUILDER_URL=" "$p" | sed -n 's|.*/targets/\([^/]*\)/\([^/]*\)/.*|\1|p')
-            [ -z "$sub" ] && sub=$(grep "IMAGEBUILDER_URL=" "$p" | sed -n 's|.*/targets/\([^/]*\)/\([^/]*\)/.*|\2|p')
-            
+        if [[ -z "$(source_profile_value SRC_ARCH "$p")" ]]; then
+            local target sub url
+            target=$(source_profile_value SRC_TARGET "$p")
+            sub=$(source_profile_value SRC_SUBTARGET "$p")
+            url=$(source_profile_value IMAGEBUILDER_URL "$p")
+            if [[ "$url" =~ /targets/([^/]+)/([^/]+)/ ]]; then
+                target=${target:-${BASH_REMATCH[1]}}
+                sub=${sub:-${BASH_REMATCH[2]}}
+            fi
+
             local arch=""
             case "$target" in
                 ramips) arch="mipsel_24kc" ;;
@@ -2304,7 +2441,10 @@ patch_architectures() {
             esac
             
             if [ -n "$arch" ]; then
-                echo "SRC_ARCH=\"$arch\"" >> "$p"
+                local last_byte
+                last_byte=$(tail -c 1 -- "$p") || continue
+                { [[ -z "$last_byte" ]] || printf '\n'; printf 'SRC_ARCH="%s"\n' "$arch"; } >> "$p" ||
+                    continue
                 echo -e "  ${C_OK}${L_INIT_PATCHED}${C_RST} $(basename "$p") -> $arch"
             fi
         fi
@@ -2356,6 +2496,14 @@ if [ -n "$p1" ]; then
     esac
 fi
 
+# В Bash индекс массива — арифметическое выражение. Номер из меню/CLI
+# проверяем до индексации и нормализуем в десятичный: 010 означает 10.
+profile_index() {
+    [[ "$1" =~ ^[0-9]{1,6}$ ]] || return 1
+    local index=$((10#$1))
+    (( index >= 1 && index <= count )) || return 1
+    printf '%d\n' "$index"
+}
 # === CLI: разрешение профиля по id (номер или имя) ===
 resolve_profile_by_id() {
     SELECTED_CONF=""
@@ -2366,8 +2514,9 @@ resolve_profile_by_id() {
         echo -e "$L_CLI_ERR_PROFILE_REQUIRED"
         return 1
     fi
-    if [[ "$arg_trim" =~ ^[0-9]+$ ]] && [ "$arg_trim" -ge 1 ] && [ "$arg_trim" -le "$count" ]; then
-        SELECTED_CONF="${profiles[$arg_trim]}"
+    local index
+    if index=$(profile_index "$arg_trim"); then
+        SELECTED_CONF="${profiles[$index]}"
         validate_selected_conf "$SELECTED_CONF" || {
             SELECTED_CONF=""
             return 1
@@ -2436,6 +2585,7 @@ dispatch_cli() {
             exit 0
             ;;
         STATE)
+            local st_f st_p st_s st_m st_h st_pt st_oi st_os
             # Optional phase profiling; keep normal state output unchanged.
             state_now_us() {
                 if [[ -n "${EPOCHREALTIME:-}" ]]; then
@@ -2443,9 +2593,6 @@ dispatch_cli() {
                 else
                     date +%s%6N
                 fi
-            }
-            state_file_present() {
-                [[ -d "$1" && -n "$(find "$1" -type f -print -quit 2>/dev/null)" ]]
             }
             echo ""
             echo -e "${C_LBL}${L_ANALYSIS}${C_RST}"
@@ -2458,18 +2605,12 @@ dispatch_cli() {
                 p_id="${profiles[$i]%.conf}"
                 p_id=$(echo "$p_id" | tr -d '\r')
                 f="profiles/${profiles[$i]}"
-                this_arch=$(grep "SRC_ARCH=" "$f" 2>/dev/null | cut -d'"' -f2 | tr -d '\r')
+                this_arch=$(source_profile_value SRC_ARCH "$f")
                 [ -z "$this_arch" ] && this_arch="--------"
                 if ((state_profile_enabled)); then state_arch_end=$(state_now_us); fi
-                st_f="${C_GRY}·${C_RST}"; state_file_present "custom_files/$p_id" && st_f="${C_GRY}F${C_RST}"
-                st_p="${C_GRY}·${C_RST}"; state_file_present "custom_packages/$p_id" && st_p="${C_KEY}P${C_RST}"
-                st_s="${C_GRY}·${C_RST}"; state_file_present "src_packages/$p_id" && st_s="${C_VAL}S${C_RST}"
-                st_m="${C_GRY}·${C_RST}"; [ -f "firmware_output/sourcebuilder/$p_id/manual_config" ] && st_m="${C_ERR}M${C_RST}"
-                st_h="${C_GRY}·${C_RST}"; [ -f "custom_files/$p_id/hooks.sh" ] && st_h="${C_LBL}H${C_RST}"
-                st_pt="${C_GRY}·${C_RST}"; state_file_present "custom_patches/$p_id" && st_pt="${C_GRY}X${C_RST}"
+                read_profile_input_marks "$p_id"
                 if ((state_profile_enabled)); then state_input_end=$(state_now_us); fi
-                st_oi="${C_GRY}··${C_RST}"; state_file_present "firmware_output/imagebuilder/$p_id" && st_oi="${C_VAL}OI${C_RST}"
-                st_os="${C_GRY}··${C_RST}"; state_file_present "firmware_output/sourcebuilder/$p_id" && st_os="${C_VAL}OS${C_RST}"
+                read_profile_output_marks "$p_id"
                 if ((state_profile_enabled)); then
                     state_output_end=$(state_now_us)
                     printf '[STATE-PROFILE] %s arch=%dms inputs=%dms outputs=%dms total=%dms\n' \
@@ -2493,8 +2634,12 @@ dispatch_cli() {
             exit 0
             ;;
         WIZARD)
-            [ -f "system/create_profile.sh" ] && bash "system/create_profile.sh" || echo "$L_ERR_WIZ"
-            exit 0
+            if [[ ! -f system/create_profile.sh ]]; then
+                printf '%s\n' "$L_ERR_WIZ" >&2
+                exit 1
+            fi
+            bash system/create_profile.sh
+            exit $?
             ;;
         CHECKSUM_ALL)
             do_checksum_all
@@ -2528,29 +2673,20 @@ dispatch_cli() {
             ;;
         EDIT)
             if [ -z "$CLI_ARG1" ]; then
-                clear
-                echo -e "${C_VAL}${L_EDIT_TITLE}${C_RST}"
-                echo -e "  ${L_CHOICE}:"
-                echo ""
-                for ((i=1; i<=count; i++)); do
-                    printf "  ${C_LBL}[${C_KEY}%d${C_LBL}]${C_RST} %s\n" "$i" "${profiles[$i]%.conf}"
-                done
-                echo ""
-                echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
-                echo ""
-                if ! read -r -p "  ${L_PROFILE_NUMBER}: " e_choice; then
+                show_profile_picker EDIT
+                if ! read -r -p "    ${C_LBL}${L_PROFILE_NUMBER}: ${C_RST}" e_choice; then
                     echo -e "$L_CLI_ERR_PROFILE_REQUIRED"
                     exit 1
                 fi
                 e_choice="${e_choice%$'\r'}"
                 # CLI without an ID deliberately offers the same profile picker as the menu.
                 [ "$e_choice" = "0" ] && exit 0
-                if [[ ! "$e_choice" =~ ^[0-9]+$ ]] || [ "$e_choice" -lt 1 ] || [ "$e_choice" -gt "$count" ]; then
+                if ! e_index=$(profile_index "$e_choice"); then
                     echo -e "${L_CLI_ERR_PROFILE} $e_choice"
                     exit 1
                 fi
-                if [ "$e_choice" -gt 0 ]; then
-                    sel_conf="${profiles[$e_choice]}"
+                if [ "$e_index" -gt 0 ]; then
+                    sel_conf="${profiles[$e_index]}"
                     sel_id="${sel_conf%.conf}"
                     echo -e "${C_VAL}[${L_ANALYSIS}]${C_RST} ${C_KEY}${sel_id}${C_RST}"
                     echo -e "${C_GRY}${L_SEPARATOR}${C_RST}"
@@ -2614,9 +2750,9 @@ dispatch_cli() {
             resolve_profile_by_id "$CLI_ARG1" || exit 1
             local p_id="${SELECTED_CONF%.conf}"
             p_id=$(echo "$p_id" | tr -d '\r')
-            local p_arch=$(grep "SRC_ARCH=" "profiles/$SELECTED_CONF" | cut -d'"' -f2 | tr -d '\r')
+            local p_arch=$(source_profile_value SRC_ARCH "profiles/$SELECTED_CONF")
             ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash system/import_ipk.sh "$p_id" "$p_arch"
-            exit 0
+            exit $?
             ;;
         CLEAN)
             if [ -z "$CLI_ARG1" ] && [ -z "$CLI_ARG2" ]; then
@@ -2639,11 +2775,98 @@ dispatch_cli() {
             ;;
     esac
 }
+# Возвращаем индикаторы в локальные st_* вызывающей функции. Разделяем фазы для замеров CLI state.
+read_profile_input_marks() {
+    local p_id=$1
+    st_f="${C_GRY}·${C_RST}"; state_file_present "custom_files/$p_id" && st_f="${C_GRY}F${C_RST}"
+    st_p="${C_GRY}·${C_RST}"; state_file_present "custom_packages/$p_id" && st_p="${C_KEY}P${C_RST}"
+    st_s="${C_GRY}·${C_RST}"; state_file_present "src_packages/$p_id" && st_s="${C_VAL}S${C_RST}"
+    st_m="${C_GRY}·${C_RST}"; [ -f "firmware_output/sourcebuilder/$p_id/manual_config" ] && st_m="${C_ERR}M${C_RST}"
+    st_h="${C_GRY}·${C_RST}"; [ -f "custom_files/$p_id/hooks.sh" ] && st_h="${C_LBL}H${C_RST}"
+    st_pt="${C_GRY}·${C_RST}"; state_file_present "custom_patches/$p_id" && st_pt="${C_GRY}X${C_RST}"
+    return 0
+}
+
+read_profile_output_marks() {
+    local p_id=$1
+    st_oi="${C_GRY}··${C_RST}"; state_file_present "firmware_output/imagebuilder/$p_id" && st_oi="${C_VAL}OI${C_RST}"
+    st_os="${C_GRY}··${C_RST}"; state_file_present "firmware_output/sourcebuilder/$p_id" && st_os="${C_VAL}OS${C_RST}"
+    return 0
+}
+
+state_file_present() {
+    [[ -d "$1" && -n "$(find "$1" -type f -print -quit 2>/dev/null)" ]]
+}
+
+print_profile_columns() {
+    # Ширина полей совпадает с форматом строки. В заголовках ZH каждый иероглиф занимает две ячейки.
+    local cell=1
+    [[ "$SYS_LANG" != ZH ]] || cell=2
+    printf '\n    %s ID  %s%*s%s%*s%s%s\n' "$C_GRY" "$H_PROF" "$((51 - ${#H_PROF} * cell))" '' \
+        "$H_ARCH" "$((29 - ${#H_ARCH} * cell))" '' "$H_RES" "$C_RST"
+    echo -e "    ${C_GRY}────────────────────────────────────────────────────────────────────────────────────────────────────────────${C_RST}"
+}
+
+print_profile_legend() {
+    echo -e "    ${C_GRY}────────────────────────────────────────────────────────────────────────────────────────────────────────────${C_RST}"
+    echo -e "    ${L_LEGEND_IND}"
+    echo -e "    ${C_GRY}${L_LEGEND_TEXT}${C_RST}\n"
+}
+
+print_menu_frame() {
+    # Общая рамка и строка режима у главного экрана и всех подменю.
+    local engine=''
+    if [[ -n "$CONTAINER_LABEL" ]]; then
+        engine=" ${L_BY} ${C_VAL}${CONTAINER_LABEL}${C_RST}"
+    fi
+    echo -e "${C_GRY}┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐${C_RST}"
+    printf '  %s%s%s [%s%s%s]%s\n' "$C_VAL" "$1" "$C_RST" "$C_VAL" "$SYS_LANG" "$C_RST" "${2-}"
+    printf '  %s: [%s%s]\n' "$L_CUR_MODE" "$MODE_TITLE" "$engine"
+    [[ -z "${3-}" ]] || printf '  %s\n' "$3"
+    echo -e "${C_GRY}└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘${C_RST}"
+}
+
+show_profile_picker() {
+    # Только вывод. Берём уже проверенный список, чтобы номера совпадали с главным меню.
+    # CLI edit не требует запуска движка: не показываем неподтверждённое имя среды.
+    local title hint='' info='' i
+    [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
+    case "$1" in
+        EDIT)       title=$L_EDIT_TITLE; hint=$L_SEL_PROF ;;
+        APK)        title=$L_APK_SELECT_PROFILE ;;
+        IMPORT)     title=$L_IMPORT_IPK_TITLE; hint=$L_SEL_IMPORT ;;
+        MENUCONFIG) title=$L_K_TITLE; hint=$L_K_SEL
+            info="${L_K_DESC}: ${C_LBL}firmware_output/sourcebuilder/${C_VAL}[PROFILE_ID]${C_RST}" ;;
+        CLEAN)      title=$L_CLEAN_HEADER; hint=$L_CLEAN_PROF_SEL; info=$2 ;;
+        *) return 1 ;;
+    esac
+    print_menu_frame "$title" "" "$info"
+    [[ -z "$hint" ]] || printf '    %s%s:%s\n' "$C_LBL" "$hint" "$C_RST"
+    print_profile_columns
+    for ((i=1; i<=count; i++)); do
+        print_menu_profile_row "$i" "${profiles[$i]%.conf}"
+    done
+    ((count)) || printf '    %s\n' "$L_EMPTY"
+    print_profile_legend
+    if [[ "$1" == CLEAN && ${3:-0} == 1 ]]; then
+        printf '    %s[%sA%s] %s%s\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_CLEAN_ALL_PROF" "$C_RST"
+    fi
+    printf '    %s[%s0%s] %s%s\n\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_BACK" "$C_RST"
+}
 
 # Paint the entire menu row, including the spaces between columns. Reset only
 # the foreground inside a stripe, then reset all attributes at the row boundary.
 print_menu_profile_row() {
     local row_bg='' row_fg="$C_RST" i
+    # Оба меню читают только метаданные. Как в state, пустая подпапка ещё не означает наличие файла.
+    if (( $# == 2 )); then
+        local p_id=$2 arch st_f st_p st_s st_m st_h st_pt st_oi st_os
+        arch=$(source_profile_value SRC_ARCH "profiles/$p_id.conf")
+        [[ -n "$arch" ]] || arch="--------"
+        read_profile_input_marks "$p_id"
+        read_profile_output_marks "$p_id"
+        set -- "$1" "$p_id" "$arch" "$st_f" "$st_p" "$st_s" "$st_m" "$st_h" "$st_pt" "$st_oi" "$st_os"
+    fi
     local -a marks=("${@:4}")
     if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]] && (( $1 % 2 == 0 )); then
         row_bg="${ESC}[48;5;235m"
@@ -2652,14 +2875,14 @@ print_menu_profile_row() {
             marks[i]=${marks[i]//"$C_RST"/"$row_fg"}
         done
     fi
-    printf '%s    %s[%s%2d%s]%s %-45s %s%-20s%s %s[%s%s%s%s%s%s | %s %s]%s\n' \
+    printf '%s    %s[%s%2d%s]%s %-50s %s%-28s%s %s[%s%s%s%s%s%s | %s %s]%s\n' \
         "$row_bg" "$C_GRY" "$C_KEY" "$1" "$C_GRY" "$row_fg" "$2" "$C_LBL" "$3" "$row_fg" \
         "$C_GRY" "${marks[@]}" "$C_RST"
 }
 
 # === ГЛАВНОЕ МЕНЮ ===
 while true; do
-    clear
+    [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
     if [ "$BUILD_MODE" == "IMAGE" ]; then
         MODE_TITLE="$L_MODE_IMG"
         OPPOSITE_MODE="SOURCE"
@@ -2676,14 +2899,9 @@ while true; do
     count=0
 
     if [ -z "$CLI_CMD" ]; then
-        echo -e "${C_GRY}┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐${C_RST}"
-        echo -e "  ${C_VAL}OpenWrt FW Linux Builder ${VER_NUM}${C_RST} [${C_VAL}${SYS_LANG}${C_RST}]          ${C_LBL}https://github.com/iqubik/routerFW${C_RST}"
-        echo -e "  ${L_CUR_MODE}: [${MODE_TITLE} ${L_BY} ${C_VAL}${CONTAINER_LABEL}${C_RST}]"
-        echo -e "${C_GRY}└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘${C_RST}"
-        echo ""
-        printf "    %-5s %-54s %-31s %-20s\n" "${C_GRY}ID" "$H_PROF" "$H_ARCH" "$H_RES${C_RST}"
-        echo -e "    ${C_GRY}────────────────────────────────────────────────────────────────────────────────────────────────────────────${C_RST}"
-        echo -e "    ${C_LBL}${L_PROFILES}:${C_RST}\n"
+        print_menu_frame "OpenWrt FW Linux Builder ${VER_NUM}" "          ${C_LBL}https://github.com/iqubik/routerFW${C_RST}"
+        echo -e "    ${C_LBL}${L_PROFILES}:${C_RST}"
+        print_profile_columns
     fi
 
     while IFS= read -r f; do
@@ -2698,64 +2916,16 @@ while true; do
         ((count++))
         profiles[$count]=$p_name
         
-        # --- [БЫСТРАЯ ИНИЦИАЛИЗАЦИЯ] ---
-        # Создаем только основные пути один раз, без лишних проверок
-        # --- [FORCE INITIALIZATION] ---
-        # --- [FORCE INITIALIZATION] ---        
-        for base in "custom_files" "custom_packages" "src_packages" "custom_patches" "firmware_output/imagebuilder" "firmware_output/sourcebuilder"; do
-            target_path="$base/$p_id"
-            
-            # 1. Если там файл-призрак или мусор - сносим (rm -rf: на WSL/NTFS каталог может быть определён как не-dir)
-            if [ -e "$target_path" ] && [ ! -d "$target_path" ]; then
-                rm -rf "$target_path"
-            fi
+        # Build workers initialize only the profile that will actually run.
+        # Help/state do not rewrite the per-profile inputs just to list them.
+        case "$CLI_CMD" in
+            HELP|STATE|BUILD|BUILD_ALL) ;;
+            *) ensure_profile_dirs "$p_id" ALL || : ;;
+        esac
 
-            # 2. Пытаемся создать. Если ошибка (глюк NTFS) - повторяем жестко. Если пути уже нет — не удалять.
-            if ! mkdir -p "$target_path" 2>/dev/null; then
-                [ -e "$target_path" ] && rm -rf "$target_path"
-                sleep 0.1
-                mkdir -p "$target_path" 2>/dev/null
-            fi
-        done
+        [[ -z "$CLI_CMD" ]] || continue
 
-        # Создаем вложенную структуру (etc/uci-defaults)
-        # Если 'etc' - это файл (или призрак-каталог), сносим
-        if [ -e "custom_files/$p_id/etc" ] && [ ! -d "custom_files/$p_id/etc" ]; then
-             rm -rf "custom_files/$p_id/etc"
-        fi
-        mkdir -p "custom_files/$p_id/etc/uci-defaults" 2>/dev/null
-
-        # Теперь создание скрипта точно сработает
-        create_perms_script "$p_id"
-        # ------------------------------
-
-        # Архитектура
-        this_arch=$(grep "SRC_ARCH=" "$f" | cut -d'"' -f2 | tr -d '\r')
-        [ -z "$this_arch" ] && this_arch="--------"
-
-        # Статусы ресурсов (F P S M H)        
-        st_f="${C_GRY}·${C_RST}"; [ "$(ls -A "custom_files/$p_id" 2>/dev/null)" ] && st_f="${C_GRY}F${C_RST}"
-        st_p="${C_GRY}·${C_RST}"; [ "$(ls -A "custom_packages/$p_id" 2>/dev/null)" ] && st_p="${C_KEY}P${C_RST}"
-        st_s="${C_GRY}·${C_RST}"; [ "$(ls -A "src_packages/$p_id" 2>/dev/null)" ] && st_s="${C_VAL}S${C_RST}"
-        st_m="${C_GRY}·${C_RST}"; [ -f "firmware_output/sourcebuilder/$p_id/manual_config" ] && st_m="${C_ERR}M${C_RST}"
-        
-        # Индикатор Хуков (H)
-        st_h="${C_GRY}·${C_RST}"
-        [ -f "custom_files/$p_id/hooks.sh" ] && st_h="${C_LBL}H${C_RST}"
-
-        # [NEW] Индикатор Патчей (X)
-        st_pt="${C_GRY}·${C_RST}"
-        [ -d "custom_patches/$p_id" ] && [ "$(ls -A "custom_patches/$p_id" 2>/dev/null)" ] && st_pt="${C_GRY}X${C_RST}"        
-
-        # Статусы билдов (OI OS) - Реагируют на ЛЮБЫЕ файлы в любых подпапках
-        st_oi="${C_GRY}··${C_RST}"; [ -n "$(find "firmware_output/imagebuilder/$p_id" -type f 2>/dev/null)" ] && st_oi="${C_VAL}OI${C_RST}"
-        st_os="${C_GRY}··${C_RST}"; [ -n "$(find "firmware_output/sourcebuilder/$p_id" -type f 2>/dev/null)" ] && st_os="${C_VAL}OS${C_RST}"
-
-        # Вывод (в CLI режиме не рисуем таблицу)
-        if [ -z "$CLI_CMD" ]; then
-            print_menu_profile_row "$count" "$p_id" "$this_arch" \
-                "$st_f" "$st_p" "$st_s" "$st_m" "$st_h" "$st_pt" "$st_oi" "$st_os"
-        fi
+        print_menu_profile_row "$count" "$p_id"
     done < <(printf '%s\n' profiles/*.conf | LC_ALL=C sort)
 
     # === CLI: диспетчеризация (после построения списка профилей) ===
@@ -2767,9 +2937,7 @@ while true; do
         dispatch_cli
     fi
 
-    echo -e "    ${C_GRY}────────────────────────────────────────────────────────────────────────────────────────────────────────────${C_RST}"
-    echo -e "    ${L_LEGEND_IND}"
-    echo -e "    ${C_GRY}${L_LEGEND_TEXT}${C_RST}\n"
+    print_profile_legend
     
 # Убрали %-18s и %-22s. 
     # После "Собрать ВСЕ" стоит 2 пробела, а после "Обслуживание" — 1. Это выровняет [M] и [W].
@@ -2807,48 +2975,24 @@ while true; do
             [[ "$BUILD_MODE" == "IMAGE" ]] && BUILD_MODE="SOURCE" || BUILD_MODE="IMAGE" ;;
         S)
             if [ "$BUILD_MODE" == "SOURCE" ]; then continue; fi
-            clear
-            echo -e "${C_CYAN}==========================================================${C_RST}"
-            printf '  %s\n' "${L_APK_SELECT_PROFILE}"
-            echo -e "${C_CYAN}==========================================================${C_RST}"
-            echo ""
-            for ((i=1; i<=count; i++)); do
-                p_name_display="${profiles[$i]%.conf}"
-                printf "  ${C_LBL}[${C_KEY}%d${C_LBL}]${C_RST} %s\n" "$i" "$p_name_display"
-            done
-            echo ""
-            echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
-            echo ""
-            read -r -p "  ${L_APK_PROFILE_ID}: " s_choice
-            if [[ "$s_choice" =~ ^[0-9]+$ ]] && [ "$s_choice" -le "$count" ] && [ "$s_choice" -gt 0 ]; then
+            show_profile_picker APK
+            read -r -p "    ${C_LBL}${L_APK_PROFILE_ID}: ${C_RST}" s_choice
+            if s_choice=$(profile_index "$s_choice"); then
                 sel_conf="${profiles[$s_choice]}"
                 sel_id="${sel_conf%.conf}"
                 # Извлекаем SRC_ARCH из профиля
-                sel_arch=$(grep "SRC_ARCH=" "profiles/$sel_conf" | sed 's/SRC_ARCH=//;s/"//g' | tr -d '\r')
+                sel_arch=$(source_profile_value SRC_ARCH "profiles/$sel_conf")
                 echo ""
                 export APK_SCANNER_LANG="$SYS_LANG"
-                ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$sel_id" "$sel_arch" || true
-                echo ""
+                ROUTERFW_APK_MENU_WAITS=1 ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$sel_id" "$sel_arch" || true
+                read -r -p "$L_PRESS_ENTER" || true
             fi
-            pause
             continue ;;
         E)
-            clear
-            # === EDITOR & ANALYSIS DASHBOARD (Ported from .bat) ===
-            echo -e "${C_VAL}${L_EDIT_TITLE}${C_RST}"
-            echo -e "  ${L_CHOICE}:"
-            echo ""
-            for ((i=1; i<=count; i++)); do
-                # Убираем расширение .conf для отображения
-                p_name_display="${profiles[$i]%.conf}"
-                printf "  ${C_LBL}[${C_KEY}%d${C_LBL}]${C_RST} %s\n" "$i" "$p_name_display"
-            done
-            echo ""
-            echo -e "  ${C_LBL}[${C_KEY}0${C_LBL}]${C_RST} ${L_BACK}"
-            echo ""
-            read -r -p "  ${L_PROFILE_NUMBER}: " e_choice
+            show_profile_picker EDIT
+            read -r -p "    ${C_LBL}${L_PROFILE_NUMBER}: ${C_RST}" e_choice
             
-            if [[ "$e_choice" =~ ^[0-9]+$ ]] && [ "$e_choice" -le "$count" ] && [ "$e_choice" -gt 0 ]; then
+            if e_choice=$(profile_index "$e_choice"); then
                 sel_conf="${profiles[$e_choice]}"
                 sel_id="${sel_conf%.conf}"
                 
@@ -2914,24 +3058,10 @@ while true; do
             ;;
         K)
             if [ "$BUILD_MODE" == "SOURCE" ]; then
-                # Очищаем экран, чтобы список не прилипал к главному меню
-                clear
-                echo -e "${C_GRY}┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐${C_RST}"
-                echo -e "  ${C_VAL}${L_BTN_MENUCONFIG}${C_RST}"
-                echo -e "${C_GRY}└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘${C_RST}"
-                echo ""
-                echo -e "  ${L_K_SEL}:"
-                echo ""
-                # Выводим список красиво, с выравниванием и цветами
-                for ((i=1; i<=count; i++)); do
-                    printf "  ${C_LBL}[%2d]${C_RST} %s\n" "$i" "${profiles[$i]}"
-                done                
-                echo ""
-                echo -e "  ${C_GRY}${L_CANCEL_0}${C_RST}"
-                echo ""
-                read -p "  ${L_CHOICE}: " k_id
+                show_profile_picker MENUCONFIG
+                read -r -p "    ${C_LBL}${L_PROFILE_NUMBER}: ${C_RST}" k_id
                 # Проверка ввода и запуск (если 0 или пусто - ничего не делаем)
-                if [ "$k_id" != "0" ] && [ -n "${profiles[$k_id]}" ]; then
+                if k_id=$(profile_index "$k_id"); then
                     if confirm_saved_menuconfig "${profiles[$k_id]}"; then
                         run_menuconfig "${profiles[$k_id]}"
                     else
@@ -2949,18 +3079,36 @@ while true; do
                 bash "_packer.sh"
             fi
             ;;
+        T)
+            # Штатный Windows TestGate доступен из WSL только в рабочем дереве
+            # на Windows-диске. Для Linux не подменяем его другим набором тестов.
+            if [[ -f ./testgate.sh ]]; then
+                SYS_LANG="$SYS_LANG" bash ./testgate.sh </dev/null
+            elif [[ -f ./testgate.bat ]] && is_wsl_environment &&
+                 command -v cmd.exe >/dev/null 2>&1 &&
+                 [[ "$(wslpath -w "$PROJECT_DIR" 2>/dev/null)" == [A-Za-z]:\\* ]]; then
+                testgate_color=auto
+                if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
+                    testgate_color=always
+                fi
+                cmd.exe /d /c call testgate.bat --lang "$SYS_LANG" --color "$testgate_color" </dev/null
+            else
+                echo -e "${C_ERR}${L_ERR_INPUT}${C_RST}"
+                sleep 1
+                continue
+            fi
+            read -r -p "$L_PRESS_ENTER" || true
+            ;;
         C)
             cleanup_wizard ;;
         I)
-            clear
             if [ "$BUILD_MODE" == "SOURCE" ]; then
-                echo -e "${L_SEL_IMPORT}:"
-                for ((i=1; i<=count; i++)); do printf "  [%d] %s\n" "$i" "${profiles[$i]}"; done
-                read -r -p "${L_PROFILE_NUMBER}: " i_id
-                if [ -n "${profiles[$i_id]}" ]; then
+                show_profile_picker IMPORT
+                read -r -p "    ${C_LBL}${L_PROFILE_NUMBER}: ${C_RST}" i_id
+                if i_id=$(profile_index "$i_id"); then
                     p_id="${profiles[$i_id]%.conf}"
                     # FIX: Добавили tr -d '\r' для защиты от Windows-символов
-                    p_arch=$(grep "SRC_ARCH=" "profiles/${profiles[$i_id]}" | cut -d'"' -f2 | tr -d '\r')
+                    p_arch=$(source_profile_value SRC_ARCH "profiles/${profiles[$i_id]}")
                     ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash system/import_ipk.sh "$p_id" "$p_arch"
                 fi
             fi ;;
@@ -2968,9 +3116,9 @@ while true; do
             [ -f "system/create_profile.sh" ] && bash "system/create_profile.sh" || echo "$L_ERR_WIZ"
             read -p "$L_PRESS_ENTER" ;;
         *)
-            if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -le "$count" ] && [ "$choice" -gt 0 ]; then
+            if choice_index=$(profile_index "$choice"); then
                 # Фактический вызов функции сборки
-                build_routine "${profiles[$choice]}"
+                build_routine "${profiles[$choice_index]}"
                 read -p "$L_DONE_MENU"
             else
                 # Важно: здесь тоже должны быть пробелы!
@@ -2979,4 +3127,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=0b7f04bab33e40b978ec1c5a942e3563
+# checksum:MD5=d67261ce653eb96f58f61a54133f8b38

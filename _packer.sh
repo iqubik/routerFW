@@ -11,7 +11,7 @@ release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}
 release_lang="${release_lang%%[-_.@]*}"
 case "${release_lang,,}" in en|ru|fa|zh) ;; *) release_lang=en ;; esac
 hui_init "$release_lang" release || exit 1
-bash ./_Builder.sh "--lang=${release_lang^^}" check-all
+# Воркеры обновляют checksum на временных копиях, не изменяя исходники.
 if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
     pack_reply=
     if ! read -r -p "$(hui Packer_Start) " pack_reply || [[ -n "$pack_reply" && "${pack_reply^^}" != Y ]]; then
@@ -147,17 +147,19 @@ FILES=(
     "profiles/friendlyarm_nanopi_r3s_24105_ow_full.conf"
 )
 
-TEMP_DIR="temp_packer_sh"
-NEW_UNPACKER="_unpacker.sh"
-
+# Не трогаем опубликованные файлы до успешной сборки и архивации.
+# Остановка при ошибке обязательна и для отдельных операций записи (cat, chmod).
+set -e
+if ! mkdir -p tmp || ! TEMP_DIR=$(mktemp -d ./tmp/routerfw-packer.XXXXXXXX); then
+    echo -e "${C_ERR}[ERROR] $(hui Packer_TempFailed) tmp${C_RST}" >&2
+    exit 1
+fi
+NEW_UNPACKER="$TEMP_DIR/_unpacker.sh"
 cleanup() {
-    rm -rf "$TEMP_DIR"
+    [[ "${PACK_KEEP_STAGE:-0}" == 0 ]] || return 0
+    rm -rf -- "$TEMP_DIR"
 }
-
-# Очистка
-rm -f "$NEW_UNPACKER"
-rm -rf "$TEMP_DIR"
-mkdir -p "$TEMP_DIR"
+trap cleanup EXIT
 
 # --- 2. Генерация шапки распаковщика ---
 echo -e "[PACKER] $(hui Packer_Structure)"
@@ -224,7 +226,8 @@ decode_file() {
                 return 0
             fi
             release_text Unpack_Repair "$target"
-            cp -p -- "$target" "${target}.routerfw.bak" 2>/dev/null || cp -- "$target" "${target}.routerfw.bak"
+            cp -p -- "$target" "${target}.routerfw.bak" 2>/dev/null ||
+                cp -- "$target" "${target}.routerfw.bak" || return 1
         else
             return 0
         fi
@@ -256,8 +259,10 @@ decode_file() {
         fi
     fi
 
-    mkdir -p "$(dirname "$target")"
-    mv "$tmp" "$target"
+    if ! mkdir -p "$(dirname "$target")" || ! mv -fT -- "$tmp" "$target"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
 
     # Если это скрипт - даем права на исполнение
     if [[ "$target" == *.sh ]]; then
@@ -283,7 +288,6 @@ process_file() {
     local id="$2"
     local temp_dir="$3"
     local out="$temp_dir/$id.chunk"
-    local ready="$temp_dir/$id.ready"
     local staged="$temp_dir/$id.staged"
     local hash_out="$temp_dir/$id.md5"
 
@@ -292,8 +296,8 @@ process_file() {
         return 1
     fi
 
-    # Подготовка файла (Оригинальная логика AWK)
-    # Удаляет BOM, CRLF и старый checksum
+    # Готовим отдельную копию для архива: сохраняем LF/CRLF исходника, но заменяем старый MD5-футер.
+    # Старые версии mawk не поддерживают интервалы {32}; проверяем длину вместе со знаком =.
     if ! awk '
         BEGIN { has_cr = 0 }
         {
@@ -306,7 +310,8 @@ process_file() {
             while (last > 0) {
                 if (lines[last] ~ /^[ \t]*$/) {
                     last--;
-                } else if (lines[last] ~ /^[ \t]*(::|#)?[ \t]*checksum:MD5=[0-9a-fA-F]{32}[ \t]*$/) {
+                } else if (lines[last] ~ /^[ \t]*(::|#)?[ \t]*checksum:MD5=[0-9a-fA-F]+[ \t]*$/ &&
+                           match(lines[last], /=[0-9a-fA-F]+/) && RLENGTH == 33) {
                     last--;
                 } else {
                     break;
@@ -324,7 +329,7 @@ process_file() {
 
     # Считаем хеш (для staged версии без checksum строки)
     local hash
-    if ! hash=$(md5sum < "$staged" | cut -d' ' -f1); then
+    if ! hash=$(md5sum < "$staged" | cut -d' ' -f1) || [[ ! "$hash" =~ ^[0-9a-fA-F]{32}$ ]]; then
         rm -f "$staged"
         echo -e "${C_ERR}   [ERROR] $(hui Packer_HashFailed) $file${C_RST}" >&2
         return 1
@@ -355,13 +360,14 @@ process_file() {
         return 1
     fi
 
+    # Последнее echo не должно скрывать ошибку кодировщика.
+    local rc=0
     {
-        echo ""
-        echo "# BEGIN_B64_ $file"
-        base64 "$staged"
+        echo "" &&
+        echo "# BEGIN_B64_ $file" &&
+        base64 "$staged" &&
         echo "# END_B64_ $file"
-    } > "$out"
-    local rc=$?
+    } > "$out" || rc=$?
     rm -f "$staged"
     if [ "$rc" -ne 0 ]; then
         rm -f "$out"
@@ -369,42 +375,27 @@ process_file() {
         return 1
     fi
 
-    # Сигнализируем о готовности
-    touch "$ready" || return 1
 }
 
-# Запуск процессов в фоне
+# Ждём реальные PID: сбой записи маркера не должен навсегда остановить упаковку.
 pids=()
 for i in "${!FILES[@]}"; do
-    (
-        process_file "${FILES[$i]}" "$i" "$TEMP_DIR"
-        rc=$?
-        touch "$TEMP_DIR/$i.ready" 2>/dev/null || true
-        exit "$rc"
-    ) &
+    process_file "${FILES[$i]}" "$i" "$TEMP_DIR" &
     pids+=("$!")
 done
 
-# Цикл ожидания прогресса
 TOTAL=${#FILES[@]}
-while true; do
-    DONE=$(ls -1 "$TEMP_DIR"/*.ready 2>/dev/null | wc -l)
-    echo -ne "\r[PACKER] $(hui Packer_Progress) $DONE / $TOTAL   "
-    if [ "$DONE" -ge "$TOTAL" ]; then
-        break
-    fi
-    sleep 0.2
-done
-echo ""
-
+DONE=0
 worker_failed=0
 for pid in "${pids[@]}"; do
     wait "$pid" || worker_failed=1
+    ((++DONE))
+    echo -ne "\r[PACKER] $(hui Packer_Progress) $DONE / $TOTAL   "
 done
+echo ""
 
 if [ "$worker_failed" -ne 0 ]; then
     echo -e "${C_ERR}[ERROR] $(hui Packer_WorkerFailed)${C_RST}" >&2
-    cleanup
     exit 1
 fi
 
@@ -416,13 +407,12 @@ echo -e "[PACKER] $(hui Packer_WorkersDone)"
 for i in "${!FILES[@]}"; do
     FILE="${FILES[$i]}"
     HASH_FILE="$TEMP_DIR/$i.md5"
-    
-    if [ ! -f "$HASH_FILE" ]; then
+
+    if [ ! -f "$HASH_FILE" ] || ! F_HASH=$(cat "$HASH_FILE") ||
+       [[ ! "$F_HASH" =~ ^[0-9a-f]{32}$ ]]; then
         echo -e "${C_ERR}[ERROR] $(hui Packer_MissingHash) $HASH_FILE${C_RST}" >&2
-        cleanup
         exit 1
     fi
-    F_HASH=$(cat "$HASH_FILE")
 
     IS_PROTECTED=0
     [[ "$FILE" == profiles/* ]] && IS_PROTECTED=1
@@ -459,11 +449,10 @@ EOF
 
 # 4.3 Прикрепление данных
 for i in "${!FILES[@]}"; do
-    if [ -f "$TEMP_DIR/$i.chunk" ]; then
+    if [ -s "$TEMP_DIR/$i.chunk" ]; then
         cat "$TEMP_DIR/$i.chunk" >> "$NEW_UNPACKER"
     else
         echo -e "${C_ERR}[ERROR] $(hui Packer_MissingChunk) $TEMP_DIR/$i.chunk${C_RST}" >&2
-        cleanup
         exit 1
     fi
 done
@@ -471,22 +460,42 @@ done
 # Делаем распаковщик исполняемым
 chmod +x "$NEW_UNPACKER"
 
-# Удаляем временную папку
-cleanup
-
 # --- 5. Создание архива ---
 ZIP_DATE=$(date +"%d.%m.%Y_%H-%M")
 ARCHIVE_NAME="routerFW_LinuxDockerBuilder_v$ZIP_DATE.tar.gz"
 
 echo -e "[PACKER] $(hui Packer_Archive) $ARCHIVE_NAME"
-tar -czf "$ARCHIVE_NAME" "$NEW_UNPACKER" || {
+if ! tar -czf "$TEMP_DIR/$ARCHIVE_NAME" -C "$TEMP_DIR" -- _unpacker.sh; then
     echo -e "${C_ERR}[ERROR] $(hui Packer_ArchiveFailed) $ARCHIVE_NAME${C_RST}" >&2
     exit 1
-}
+fi
+
+# Архив и распаковщик составляют пару. При отказе второй публикации
+# возвращаем старый архив, а если старого не было — убираем только новый.
+archive_backup="$TEMP_DIR/previous-archive"
+if [[ -d _unpacker.sh || -d "$ARCHIVE_NAME" || -L _unpacker.sh || -L "$ARCHIVE_NAME" ]] ||
+   { [[ -e "$ARCHIVE_NAME" ]] && ! cp -p -- "$ARCHIVE_NAME" "$archive_backup"; }; then
+    echo -e "${C_ERR}[ERROR] $(hui Packer_ReplaceFailed)${C_RST}" >&2
+    exit 1
+fi
+if ! mv -fT -- "$TEMP_DIR/$ARCHIVE_NAME" "$ARCHIVE_NAME"; then
+    echo -e "${C_ERR}[ERROR] $(hui Packer_ReplaceFailed)${C_RST}" >&2
+    exit 1
+fi
+if ! mv -fT -- "$NEW_UNPACKER" _unpacker.sh; then
+    if [[ -f "$archive_backup" ]]; then
+        mv -fT -- "$archive_backup" "$ARCHIVE_NAME" || PACK_KEEP_STAGE=1
+    else
+        rm -f -- "$ARCHIVE_NAME" || PACK_KEEP_STAGE=1
+    fi
+    echo -e "${C_ERR}[ERROR] $(hui Packer_ReplaceFailed)${C_RST}" >&2
+    if [[ "${PACK_KEEP_STAGE:-0}" == 1 ]]; then printf '%s\n' "$TEMP_DIR" >&2; fi
+    exit 1
+fi
 
 echo -e "${C_OK}========================================${C_RST}"
-echo -e "  $(hui Packer_Updated) $NEW_UNPACKER"
+echo -e "  $(hui Packer_Updated) _unpacker.sh"
 echo -e "  $(hui Packer_Archived)  $ARCHIVE_NAME"
 echo -e "  $(hui Packer_Done) (v${PACKER_VER} SH)"
 echo -e "${C_OK}========================================${C_RST}"
-# checksum:MD5=803a27bf194c38be85f6900df48fe991
+# checksum:MD5=e43c0bdab5a403fb63caea719e5f1b75

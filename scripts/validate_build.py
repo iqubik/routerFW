@@ -38,7 +38,7 @@ def tree_hash(path):
     return digest.hexdigest()
 
 
-def profile_values(path):
+def profile_values(path, *, package_mode=None):
     """Read only simple profile assignments; never source/evaluate profile text."""
     values: dict[str, str] = {}
     lines = path.read_text(encoding="utf-8-sig").splitlines()
@@ -53,14 +53,29 @@ def profile_values(path):
         pending = ""
     if pending:
         logical_lines.append(pending)
+
+    def package_reference(match):
+        # В профиле подстановки используют только уже заданные значения.
+        # IB явно сбрасывает эти переменные перед чтением профиля.
+        key = match[1] or match[2]
+        if key in values:
+            return values[key]
+        if package_mode == "imagebuilder" and key in {"IMAGE_PKGS", "PKGS", "SRC_PACKAGES"}:
+            return ""
+        return match[0]
+
     for line in logical_lines:
         match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line)
         if not match:
             continue
         key, value = match.groups()
         value = value.strip()
+        literal = value.startswith("'")
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
+        if package_mode in ("imagebuilder", "sourcebuilder") and not literal:
+            value = re.sub(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))",
+                           package_reference, value)
         values[key] = value
     return values
 
@@ -84,11 +99,17 @@ def image_target_profile(metadata, image):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def profile_packages(values):
-    raw = values.get("SRC_PACKAGES", values.get("IMAGE_PKGS", values.get("PKGS", "")))
-    for _ in range(4):
-        raw = re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?",
-                     lambda match: values.get(match.group(1), match.group(0)), raw)
+def profile_packages(values, mode=None):
+    if mode == "imagebuilder":
+        raw = values.get("IMAGE_PKGS") or values.get("PKGS", "")
+    elif mode == "sourcebuilder":
+        raw = values.get("SRC_PACKAGES", "")
+    else:
+        # У старых снимков нет mode. Сохраняем прежний разбор для них.
+        raw = values.get("SRC_PACKAGES", values.get("IMAGE_PKGS", values.get("PKGS", "")))
+        for _ in range(4):
+            raw = re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?",
+                         lambda match: values.get(match.group(1), match.group(0)), raw)
     words = raw.split()
     excluded = {word[1:] for word in words if word.startswith("-") and len(word) > 1}
     return ({word for word in words if not word.startswith("-")} - excluded, excluded)
@@ -155,12 +176,39 @@ def kconfig_options(text):
     """Distinguish explicitly disabled Kconfig symbols from unknown symbols."""
     options = {}
     for line in text.splitlines():
-        enabled = re.fullmatch(r"\s*(CONFIG_[A-Za-z0-9_]+)=(.*)", line)
-        disabled = re.fullmatch(r"\s*# (CONFIG_[A-Za-z0-9_]+) is not set\s*", line)
+        enabled = re.fullmatch(r"\s*(CONFIG_[A-Za-z0-9_.+-]+)=(.*)", line)
+        disabled = re.fullmatch(r"\s*# (CONFIG_[A-Za-z0-9_.+-]+) is not set\s*", line)
         if enabled:
             options[enabled[1]] = enabled[2]
         elif disabled:
             options[disabled[1]] = "n"
+    return options
+
+
+def profile_kconfig_options(text, mode):
+    """Parse literal Kconfig blocks without evaluating shell expressions."""
+    assignment = r"(?m)^[ \t]*(?:export[ \t]+)?SRC_EXTRA_CONFIG="
+    block = re.compile(assignment + r"""('(?:[^']|'\\'')*'|"(?:[^"\\]|\\.)*"|[^\s'"#]*)[ \t]*(?:#.*)?$""")
+    remainder = block.sub("", text)
+    # Отдельные CONFIG_* — прежний формат; вне блока '#' является комментарием shell.
+    options = kconfig_options("\n".join(line for line in remainder.splitlines()
+                                         if line.lstrip().startswith("CONFIG_")))
+    if mode == "imagebuilder":
+        return options
+    if re.search(assignment, remainder):
+        raise ValueError("unsupported SRC_EXTRA_CONFIG assignment")
+    matches = list(block.finditer(text))
+    if matches:
+        raw = matches[-1][1]
+        if raw.startswith("'"):
+            # Menuconfig сохраняет апостроф как POSIX-стык двух одинарных кавычек.
+            raw = raw[1:-1].replace(r"'\''", "'")
+        elif raw.startswith('"'):
+            raw = raw[1:-1].replace(r'\"', '"')
+        # Source Builder передаёт этот блок в printf %b, включая первую строку.
+        if "$" in raw and not matches[-1][1].startswith("'"):
+            raise ValueError("dynamic SRC_EXTRA_CONFIG cannot be verified without shell evaluation")
+        options.update(kconfig_options(raw.replace(r"\n", "\n").replace(r"\r", "")))
     return options
 
 
@@ -188,6 +236,24 @@ def matches_config_hash(path, expected):
             is not None and path.is_file() and sha256(path).lower() == expected.lower())
 
 
+def _checksum_entry(line):
+    # GNU sha256sum ставит обратную косую перед хешем, если экранировал имя.
+    # В старых снимках без такого префикса имя уже записано буквально.
+    match = re.fullmatch(r"(\\?)([0-9a-fA-F]{64}) [ *](.+)", line)
+    if not match:
+        return None
+    escaped, digest, name = match.groups()
+    if escaped:
+        if not re.fullmatch(r"(?:[^\\]|\\[\\nr])+", name):
+            return None
+        escapes = {"\\": "\\", "n": "\n", "r": "\r"}
+        name = re.sub(r"\\([\\nr])", lambda m: escapes[m[1]], name)
+        # В GNU-манифесте это часть имени, не разделитель каталогов Windows.
+        if os.name == "nt" and "\\" in name:
+            return None
+    return digest, name
+
+
 def verify(output, profile_id, strict_profile=False, selected_image=None):
     checks = []
     def add(name, ok, detail):
@@ -199,12 +265,16 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
     else:
         errors = []
         covered = set()
-        for line in sums.read_text(encoding="utf-8", errors="replace").splitlines():
-            match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
-            if not match:
+        # Разделитель записи — LF, а не любой Unicode-разрыв внутри имени.
+        lines = sums.read_text(encoding="utf-8", errors="replace").split("\n")
+        if not lines[-1]:
+            lines.pop()
+        for line in lines:
+            entry = _checksum_entry(line)
+            if entry is None:
                 errors.append("malformed checksum entry")
                 continue
-            expected, name = match.groups()
+            expected, name = entry
             target = (output / name).resolve()
             if output.resolve() not in target.parents or not target.is_file():
                 errors.append(f"missing/unsafe: {name}")
@@ -219,19 +289,22 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
             errors.append(f"not covered: {', '.join(absent)}")
         add("SHA256 manifest", not errors, "; ".join(errors) if errors else "all entries match")
 
+    snapshot_file = output / SNAPSHOT
+    snapshot_error = None
+    try:
+        snapshot_data = json.loads(snapshot_file.read_text(encoding="utf-8")) if snapshot_file.is_file() else {}
+        if not isinstance(snapshot_data, dict):
+            raise ValueError("snapshot must contain a JSON object")
+    except (OSError, ValueError) as error:
+        snapshot_error = str(error)
+        snapshot_data = {}
+    build_mode = snapshot_data.get("mode")
     profiles_json = output / "profiles.json"
     selected = None
     if profiles_json.is_file():
         try:
             metadata = json.loads(profiles_json.read_text(encoding="utf-8"))
             profile = ROOT / "profiles" / f"{profile_id}.conf" if profile_id else None
-            snapshot_file = output / SNAPSHOT
-            try:
-                snapshot_data = json.loads(snapshot_file.read_text(encoding="utf-8")) if snapshot_file.is_file() else {}
-            except (OSError, ValueError):
-                snapshot_data = {}
-            if not isinstance(snapshot_data, dict):
-                snapshot_data = {}
             target_id = snapshot_data.get("target_profile")
             if profile_id and snapshot_data.get("profile_id") != profile_id:
                 target_id = None
@@ -292,7 +365,8 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
         if profile_id:
             profile_file = ROOT / "profiles" / f"{profile_id}.conf"
             installed = {line.partition(" - ")[0].strip() for line in manifest_lines}
-            expected, excluded = profile_packages(profile_values(profile_file)) if profile_file.is_file() else (set(), set())
+            values = profile_values(profile_file, package_mode=build_mode) if profile_file.is_file() else {}
+            expected, excluded = profile_packages(values, build_mode)
             aliases = {"libgcc": ("libgcc1",), "libustream-mbedtls": ("libustream-mbedtls20201210",),
                        "libustream-openssl": ("libustream-openssl20201210",),
                        "libustream-wolfssl": ("libustream-wolfssl20201210",),
@@ -306,17 +380,16 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
     else:
         add("package manifest", False, "no *.manifest file")
 
-    snapshot_file = output / SNAPSHOT
-    build_mode = None
     trusted_build_config = False
     if not snapshot_file.is_file():
         add("build snapshot", False, "missing; available on builds made with this validator")
     else:
         try:
-            snapshot = json.loads(snapshot_file.read_text(encoding="utf-8"))
-            if not isinstance(snapshot, dict):
-                raise ValueError("snapshot must contain a JSON object")
-            build_mode = snapshot.get("mode")
+            if snapshot_error is not None:
+                raise ValueError(snapshot_error)
+            snapshot = snapshot_data
+            if "mode" in snapshot and build_mode not in ("imagebuilder", "sourcebuilder"):
+                raise ValueError("invalid snapshot builder mode")
             inputs = snapshot.get("inputs", {})
             if not isinstance(inputs, dict):
                 raise ValueError("snapshot inputs must contain a JSON object")
@@ -360,30 +433,18 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
                 "undetermined: no snapshot-verified full build.config")
         elif profile.is_file() and config.is_file():
             profile_text = profile.read_text(encoding="utf-8-sig")
-            if build_mode == "imagebuilder":
-                lines = []
-                inside_src_extra = False
-                for line in profile_text.splitlines():
-                    if inside_src_extra:
-                        if line.rstrip().endswith("'"):
-                            inside_src_extra = False
-                        continue
-                    if re.match(r"^\s*SRC_EXTRA_CONFIG='", line):
-                        inside_src_extra = not line.rstrip().endswith("'")
-                        continue
-                    lines.append(line)
-                profile_text = "\n".join(lines)
-            expected_options = dict(re.findall(
-                r"(?m)^\s*(CONFIG_[A-Za-z0-9_]+)=(.*)$", profile_text))
-            expected_options = {key: (value[:-1] if value.endswith("'") else value)
-                                for key, value in expected_options.items()}
-            actual_options = kconfig_options(config.read_text(encoding="utf-8", errors="replace"))
-            differences = config_export_differences(expected_options, actual_options, output, build_mode)
-            detail = ("not applicable: SRC_EXTRA_CONFIG is used by Source Builder"
-                      if build_mode == "imagebuilder" and not expected_options else
-                      "all currently declared CONFIG options match" if not differences else
-                      f"input drift: missing/different: {', '.join(differences)}")
-            add("current profile build options", not differences or not strict_profile, detail)
+            try:
+                expected_options = profile_kconfig_options(profile_text, build_mode)
+            except ValueError as error:
+                add("current profile build options", not strict_profile, f"input drift: undetermined: {error}")
+            else:
+                actual_options = kconfig_options(config.read_text(encoding="utf-8", errors="replace"))
+                differences = config_export_differences(expected_options, actual_options, output, build_mode)
+                detail = ("not applicable: SRC_EXTRA_CONFIG is used by Source Builder"
+                          if build_mode == "imagebuilder" and not expected_options else
+                          "all currently declared CONFIG options match" if not differences else
+                          f"input drift: missing/different: {', '.join(differences)}")
+                add("current profile build options", not differences or not strict_profile, detail)
     return checks
 
 

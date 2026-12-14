@@ -142,13 +142,10 @@ foreach ($apk in $apkFiles) {
     # --- 1. Runtime adbdump ---
     try {
         $mountArg = if ($IsPodmanRuntime) { "$($apk.DirectoryName):/data:ro,z" } else { "$($apk.DirectoryName):/data:ro" }
-        if ($CheckOnly) {
-            # No -i or -t: container has no terminal input. Keep runtime stderr visible.
-            $adbdumpOutput = & $ContainerRuntime run --rm --network none -v $mountArg alpine:latest apk adbdump "/data/$apkName"
-            if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
-        } else {
-            $adbdumpOutput = & $ContainerRuntime run --rm -v $mountArg alpine:latest apk adbdump "/data/$apkName"
-        }
+        # Локальный adbdump не требует сети и ввода с терминала. Даже полный
+        # вывод не считаем достоверным, если контейнер вернул ошибку.
+        $adbdumpOutput = & $ContainerRuntime run --rm --network none -v $mountArg alpine:latest apk adbdump "/data/$apkName"
+        if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
         $adbdumpString = $adbdumpOutput -join "`n"
 
         if (-not $adbdumpString) { throw (Get-HelperText Scan_NoMetadataOutput) }
@@ -181,29 +178,10 @@ foreach ($apk in $apkFiles) {
     }
 
     # --- 2. Проверка имени файла ---
-    $fileBase = $apk.BaseName
-    $expectedName = ""
-    $expectedVer  = ""
-
-    # Пытаемся распарсить {name}-{version}
-    if ($fileBase -match "^(.*)-([0-9].*)$") {
-        $expectedName = $matches[1].Trim()
-        $expectedVer  = $matches[2].Trim()
-    } else {
-        $expectedName = $fileBase.Trim()
-        $expectedVer  = ""
-    }
-
-    $nameMismatch = $false
-    if ($expectedName -ne $pkgName) { $nameMismatch = $true }
-    if ($expectedVer -and $expectedVer -ne $pkgVersion) { $nameMismatch = $true }
-
+    # Имя и версия могут содержать дефисы. Составляем имя из метаданных,
+    # не угадывая границу между ними ни в меню, ни в пакетной проверке.
     $correctName = "${pkgName}-${pkgVersion}.apk"
-    if ($CheckOnly) {
-        $nameMismatch = $correctName -cne $apkName
-    }
-
-    if ($nameMismatch) {
+    if ($correctName -cne $apkName) {
         Write-Host "    --- $T_NAME_WARN ---" -ForegroundColor Yellow
         Write-Host "$T_NAME_FILE $apkName"
         Write-Host "$T_NAME_INT ${pkgName}-${pkgVersion}"
@@ -211,13 +189,17 @@ foreach ($apk in $apkFiles) {
         if ($CheckOnly) {
             Write-Host "    $(Get-HelperText Scan_NeedsManual)" -ForegroundColor Yellow
             $warnings++
-        } elseif ($correctName -ne $apkName) {
+        } else {
+            # На NTFS Test-Path находит и сам исходный файл при смене регистра.
+            # Если существует отдельный файл с точным именем, замена запрещена.
             $correctPath = Join-Path $apk.DirectoryName $correctName
             $choice = Read-Host (Get-HelperText Scan_RenamePrompt @($apkName, $correctName))
             if ($null -eq $choice -or ($choice -ne "" -and $choice -ne "y")) {
                 Write-Host "    $T_SKIPPED" -ForegroundColor Gray
                 $warnings++
-            } elseif (Test-Path -LiteralPath $correctPath) {
+            } elseif ((Test-Path -LiteralPath $correctPath) -and
+                      ($correctName -ne $apkName -or
+                       [IO.Directory]::EnumerateFileSystemEntries($apk.DirectoryName) -ccontains $correctPath)) {
                 Write-Host "    [ERR] $(Get-HelperText Scan_RenameOccupied @($correctName))" -ForegroundColor Red
                 $warnings++
             } else {
@@ -271,4 +253,4 @@ if ($warnings -gt 0) {
     exit 1
 }
 exit 0
-# checksum:MD5=dce201608c096a41c750b933394fbb45
+# checksum:MD5=81513f3f8e298a2ed5df9b5c85fca1d6

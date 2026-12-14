@@ -112,9 +112,9 @@ class DiffPublicationTests(unittest.TestCase):
         (self.source / "WORKTREE_TREE.md").write_bytes(b"d" * (100 if include_tree else 1))
         (self.source / "unrelated.bin").write_bytes(b"not in the ZIP")
 
-    def publish(self):
+    def publish(self, script=PUBLISH):
         return subprocess.run(
-            [PORTABLE_PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PUBLISH),
+            [PORTABLE_PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
              "-SourceDir", str(self.source), "-Temporary", str(self.staged), "-Fresh", str(self.fresh), "-Latest", str(self.latest)],
             capture_output=True, timeout=30,
         )
@@ -145,6 +145,22 @@ class DiffPublicationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(self.latest.read_bytes(), self.original)
         self.assertFalse(self.fresh.exists())
+
+    def test_corrupted_alias_copy_does_not_replace_previous_archive(self):
+        self.stage()
+        script = self.root / "damaged-copy.ps1"
+        source = PUBLISH.read_text(encoding="utf-8-sig")
+        copy = "    [IO.File]::Copy($Fresh, $Temporary)"
+        self.assertIn(copy, source)
+        script.write_text(source.replace(
+            copy, copy + "\n    [IO.File]::WriteAllText($Temporary, 'interrupted copy')", 1,
+        ), encoding="utf-8-sig")
+        result = self.publish(script)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.latest.read_bytes(), self.original)
+        with zipfile.ZipFile(self.fresh) as archive:
+            self.assertEqual(archive.read("diff.patch"), b"fresh")
+        self.assertFalse(self.staged.exists())
 
     def test_first_run_creates_alias(self):
         self.latest.unlink()
@@ -186,7 +202,13 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
                 subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
             latest = root / "diff.zip"
             latest.write_bytes(b"old")
-            probe.write_text("after\n")
+            probe.write_text("after  \n")
+            extra = root / "new file!.txt"
+            extra.write_bytes("added  \nТестовая строка\n".encode("utf-8"))
+            empty = root / "empty.txt"
+            empty.write_bytes(b"")
+            binary = root / "blob.dat"
+            binary.write_bytes(b"\x00\x01\xff")
             catalog = dict(line.split("=", 1) for line in
                            (root / "system/lang/en.env").read_text(encoding="utf-8").splitlines()
                            if line.startswith("L_CAPTURE_"))
@@ -197,13 +219,40 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn(catalog["L_CAPTURE_WHITESPACE"].encode(), result.stdout)
+            self.assertNotIn(catalog["L_CAPTURE_CHECK_FAILED"].encode(), result.stdout)
             fresh, = (root / "artifacts/worktree_diffs").glob("*/diff-*.zip")
             payload = fresh.read_bytes()
             self.assertEqual(latest.read_bytes(), payload)
             self.assertIn((catalog["L_CAPTURE_SHARE"] + " " + str(fresh)).encode(), result.stdout)
             self.assertIn(hashlib.sha256(payload).hexdigest().upper().encode(), result.stdout)
             with zipfile.ZipFile(fresh) as z:
-                self.assertIn(b"+after", z.read("diff.patch"))
+                patch = z.read("diff.patch")
+                self.assertIn(b"+after", patch)
+                self.assertIn(b"+added", patch)
+                self.assertIn(b"b/empty.txt", patch)
+                self.assertIn(b"GIT binary patch", patch)
+                self.assertIn("Тестовая строка".encode("utf-8"), patch)
+
+            # The first prompt only appears after git ls-files. Remove one of
+            # those files before confirming, without timing sleeps or mocks.
+            def replies():
+                prompt = (catalog["L_CAPTURE_OVERWRITE"] + ": ").encode()
+                yield prompt, b"maybe\r\n"
+                extra.unlink()
+                yield prompt, b"\r\n"
+
+            missing = run_prompt(
+                ["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
+                env=os.environ | {"SYS_LANG": "EN"}, exchanges=replies(), timeout=60,
+            )
+            self.assertNotEqual(missing.returncode, 0, missing.stdout)
+            self.assertIn(catalog["L_CAPTURE_GIT_FAILED"].encode(), missing.stdout)
+            self.assertNotIn(catalog["L_CAPTURE_SHARE"].encode(), missing.stdout)
+            self.assertEqual(latest.read_bytes(), payload)
+            self.assertEqual(list((root / "artifacts/worktree_diffs").glob("*/diff-*.zip")), [fresh])
+            empty.unlink()
+            binary.unlink()
             probe.write_text("before\n")
             clean = subprocess.run(["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
                                    env=os.environ | {"SYS_LANG": "EN"}, stdin=subprocess.DEVNULL,

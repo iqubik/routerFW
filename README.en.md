@@ -274,7 +274,7 @@ The package includes the `scripts/hooks.sh` template. To enable it for a profile
 
 Starting with version 4.09, the builder's architecture has been significantly redesigned with a focus on predictability and stability.
 
-*   **Supported Vermagic rollback (Source Builder):** when `hooks.sh` is absent, the builder checks specific markers and the backup for `include/kernel-defaults.mk`. If the supported modified state is detected, it restores the backup, cleans related kernel build directories, and resets CCache. This is not a universal rollback of arbitrary files left by custom hooks or overlays.
+*   **Vermagic check:** Enable or remove the Vermagic override by adding or removing `hooks.sh` or the explicit `include/kernel-defaults.mk` patch in the profile. Source Builder uses the current checkout and the supplied patch, never a stale `.bak`. If the effective file changes, it cleans kernel build outputs, keeps CCache, and archives recognized bookkeeping files when the hook is removed.
 
 *   **Container storage on WSL/Linux:** persistent volumes and WSL/Docker/Podman virtual disks depend on healthy storage and sufficient free space. `EROFS`, `EIO`, or a full disk cannot be repaired by retrying `make`; inspect the runtime, volume, filesystem, and host disk first.
 
@@ -367,8 +367,8 @@ This feature turns closed-source software integration from a complex engineering
 
 ### ❓ What to do in case of network errors (wget error 4)?
 > The system is adapted for unstable communication channels thanks to **Smart Retries**:
-> *   An aggressive `wgetrc` is configured inside the containers (5 attempts for each file).
-> *   `ib_builder.sh` retries each `wget` request (up to 5 attempts) and runs `make image` at most twice. Source Builder retries `make download` with verbose output; after a failed parallel compile it makes one `make -j1 V=s` attempt. There are no three automatic full-build restarts.
+> * ImageBuilder archive downloads have time and speed limits. The general `wgetrc` uses five attempts; the archive downloader sets its own limits.
+> * Image Builder runs `make image` at most twice. Source Builder retries `make download` with verbose output; after a failed parallel compile it makes one `make -j1 V=s` attempt. There are no three automatic full-build restarts.
 
 ---
 
@@ -439,4 +439,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=933d7a9043dcfbe514055e286b775e2e
+# checksum:MD5=4e82079794cbbf9bfc4af4bfd04a6fa2

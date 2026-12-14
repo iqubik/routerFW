@@ -51,6 +51,7 @@ $cases = @(
     @{ Name='new_no_archive'; Before=@(); Results=@(@{Name='new'; Config='CONFIG_IB=y'; Archive=$false}); Snapshot=$true; Answer='n'; Offer=$false; Update=$false },
     @{ Name='ambiguous_new_directories'; Before=@('old'); Results=@(@{Name='old'; Config='CONFIG_IB=y'; Archive=$true}, @{Name='new1'; Config='CONFIG_IB=y'; Archive=$true}, @{Name='new2'; Config='CONFIG_IB=y'; Archive=$true}); Snapshot=$true; Answer='n'; Offer=$false; Update=$false },
     @{ Name='missing_snapshot'; Before=@(); Results=@(@{Name='new'; Config='CONFIG_IB=y'; Archive=$true}); Snapshot=$false; Answer='n'; Offer=$false; Update=$false },
+    @{ Name='pinned_accept'; Before=@('old'); Results=@(@{Name='old'; Config='CONFIG_IB=y'; Archive=$true}, @{Name='new'; Config='CONFIG_IB=y'; Archive=$true}); Snapshot=$true; Answer='y'; Offer=$true; Update=$false; Expected='firmware_output/new/nested/openwrt-imagebuilder-test.tar.zst' },
     @{ Name='fresh_accept'; Before=@('old'); Results=@(@{Name='old'; Config='CONFIG_IB=y'; Archive=$true}, @{Name='new'; Config='CONFIG_IB=y'; Archive=$true}); Snapshot=$true; Answer='y'; Offer=$true; Update=$true; Expected='firmware_output/new/nested/openwrt-imagebuilder-test.tar.zst' }
 )
 
@@ -62,6 +63,7 @@ set "SOURCE_OUTPUT_SNAPSHOT=%CD%\before.txt"
 set "L_IB_UPDATE_ASK=ROUTERFW_POSTBUILD_OFFER"
 set "L_IB_UPDATE_PROMPT=Update ImageBuilder? "
 set "L_IB_UPDATE_OK=ROUTERFW_POSTBUILD_UPDATED"
+set "L_IB_UPDATE_PINNED=ROUTERFW_POSTBUILD_PINNED"
 call :SOURCE_POST_BUILD "fixture.conf" "%HOST_OUTPUT_DIR%" "fixture" "%SOURCE_OUTPUT_SNAPSHOT%"
 exit /b %errorlevel%
 '@
@@ -74,7 +76,10 @@ try {
         $profilePath = Join-Path (Join-Path $caseRoot 'profiles') 'fixture.conf'
         # Intentionally keep IMAGEBUILDER_URL last: the original BAT profile
         # insertion bug duplicated the tail of this file.
-        $originalProfile = "# source profile fixture`r`nIMAGEBUILDER_URL=`"previous-url`"`r`n"
+        $originalProfile = "#IMAGEBUILDER_SHA256=ignored`r`nIMAGEBUILDER_URL=`"previous-url`"`r`n"
+        if ($case.Name -eq 'pinned_accept') {
+            $originalProfile = 'IMAGEBUILDER_SHA256="' + ('a' * 64) + '"' + "`r`n" + $originalProfile
+        }
         Write-TestFile $profilePath $originalProfile
         $beforeBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($profilePath))
 
@@ -100,6 +105,9 @@ try {
         }
         $offered = $output.Contains('ROUTERFW_POSTBUILD_OFFER')
         $updated = $output.Contains('ROUTERFW_POSTBUILD_UPDATED')
+        if ($case.Name -eq 'pinned_accept' -and -not $output.Contains('ROUTERFW_POSTBUILD_PINNED')) {
+            throw "[$($case.Name)] Missing SHA256 explanation: $output"
+        }
         if ($offered -ne $case.Offer -or $updated -ne $case.Update) {
             throw "[$($case.Name)] offer=$offered (expected $($case.Offer)), update=$updated (expected $($case.Update)): $output"
         }
@@ -112,7 +120,7 @@ try {
             $lines = @($actualProfile -split '\r?\n' | Where-Object { $_ -ne '' })
             if (@($lines | Where-Object { $_ -ceq $expectedLine }).Count -ne 1 -or
                 @($lines | Where-Object { $_ -ceq '#IMAGEBUILDER_URL="previous-url"' }).Count -ne 1 -or
-                @($lines | Where-Object { $_ -ceq '# source profile fixture' }).Count -ne 1 -or
+                @($lines | Where-Object { $_ -ceq '#IMAGEBUILDER_SHA256=ignored' }).Count -ne 1 -or
                 $lines.Count -ne 3) {
                 throw "[$($case.Name)] Incorrect profile update: $actualProfile"
             }

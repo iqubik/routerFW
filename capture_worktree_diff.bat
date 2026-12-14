@@ -3,12 +3,13 @@ rem file: capture_worktree_diff.bat
 rem Создает diff.zip для независимого аудита изменений рабочей копии routerFW.
 rem Включает tracked, staged, unstaged, untracked и бинарные изменения.
 rem Запуск из любого каталога; путь к репозиторию определяется по расположению скрипта.
-rem Требует Git for Windows и Windows PowerShell с модулем Microsoft.PowerShell.Archive.
+rem Требует Git for Windows и Windows PowerShell с .NET ZIP API.
 rem Не меняет исходные файлы и реальный Git index; создает только служебные outputs.
 rem Output: diff.zip и artifacts\worktree_diffs\<timestamp>\ (оба пути игнорируются Git).
 rem WORKTREE_TREE.md lists workspace paths except root .git, including Git-ignored/generated paths.
 rem Index-only: does not read contents, and never follows reparse-point directories.
 setlocal EnableExtensions DisableDelayedExpansion
+set "GIT_OPTIONAL_LOCKS=0"
 
 chcp 65001 >nul
 cd /d "%~dp0" || (
@@ -84,7 +85,7 @@ git branch --show-current >"%OUT_DIR%\branch.txt" 2>>"%GIT_WARNINGS%"
 git status --short --untracked-files=all >"%OUT_DIR%\status.txt" 2>>"%GIT_WARNINGS%"
 if errorlevel 1 goto git_fail
 
-git -c core.quotepath=false ls-files --others --exclude-standard >"%UNTRACKED_PATHS%" 2>>"%GIT_WARNINGS%"
+git -c diff.autoRefreshIndex=false -c core.quotepath=false ls-files --others --exclude-standard >"%UNTRACKED_PATHS%" 2>>"%GIT_WARNINGS%"
 if errorlevel 1 goto git_fail
 
 set "WORKTREE_FILES=0"
@@ -112,29 +113,37 @@ if exist "%LATEST_ARCHIVE%" (
     )
 )
 
-git -c core.quotepath=false diff --binary --full-index --find-renames --no-ext-diff HEAD -- . >"%OUT_DIR%\diff.patch" 2>>"%GIT_WARNINGS%"
+git -c diff.autoRefreshIndex=false -c core.quotepath=false diff --binary --full-index --find-renames --no-ext-diff HEAD -- . >"%OUT_DIR%\diff.patch" 2>>"%GIT_WARNINGS%"
 if errorlevel 1 goto git_fail
 
-git -c core.quotepath=false diff --stat HEAD -- . >"%OUT_DIR%\stat.txt" 2>>"%GIT_WARNINGS%"
+git -c diff.autoRefreshIndex=false -c core.quotepath=false diff --stat HEAD -- . >"%OUT_DIR%\stat.txt" 2>>"%GIT_WARNINGS%"
 if errorlevel 1 goto git_fail
 
 rem Append untracked files as full binary patches. NUL is the Windows null device.
 rem Delayed expansion is intentionally disabled so filenames containing ! remain intact.
 for /f "usebackq eol=| delims=" %%F in ("%UNTRACKED_PATHS%") do (
-    git -c core.quotepath=false diff --binary --full-index --no-ext-diff --no-index -- NUL "%%F" >>"%OUT_DIR%\diff.patch" 2>>"%GIT_WARNINGS%"
+    rem Код 1 означает как различия, так и пропавший файл. Даже пустой новый файл даёт заголовок diff.
+    git -c diff.autoRefreshIndex=false -c core.quotepath=false diff --binary --full-index --no-ext-diff --no-index -- NUL "%%F" >"%OUT_DIR%\untracked-item.patch" 2>>"%GIT_WARNINGS%"
     if errorlevel 2 goto git_fail
-    git -c core.quotepath=false diff --stat --no-index -- NUL "%%F" >>"%OUT_DIR%\stat.txt" 2>>"%GIT_WARNINGS%"
+    if not exist "%OUT_DIR%\untracked-item.patch" goto git_fail
+    for %%Z in ("%OUT_DIR%\untracked-item.patch") do if %%~zZ EQU 0 goto git_fail
+    type "%OUT_DIR%\untracked-item.patch" >>"%OUT_DIR%\diff.patch" || goto git_fail
+    del /q "%OUT_DIR%\untracked-item.patch" || goto git_fail
+    git -c diff.autoRefreshIndex=false -c core.quotepath=false diff --stat --no-index -- NUL "%%F" >>"%OUT_DIR%\stat.txt" 2>>"%GIT_WARNINGS%"
     if errorlevel 2 goto git_fail
 )
 
 rem Whitespace diagnostics are informational: do not discard a useful diff because of them.
 set "CHECK_COMMAND_ERROR=0"
-git -c core.quotepath=false -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check HEAD -- . >"%OUT_DIR%\diff-check.txt" 2>>"%GIT_WARNINGS%"
-if errorlevel 2 set "CHECK_COMMAND_ERROR=1"
+git -c diff.autoRefreshIndex=false -c core.quotepath=false -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check HEAD -- . >"%OUT_DIR%\diff-check.txt" 2>>"%GIT_WARNINGS%"
+rem --check: 2 для пробелов; --no-index добавляет 1 за различия (итого 3).
+if errorlevel 3 set "CHECK_COMMAND_ERROR=1"
+if errorlevel 1 if not errorlevel 2 set "CHECK_COMMAND_ERROR=1"
 
 for /f "usebackq eol=| delims=" %%F in ("%UNTRACKED_PATHS%") do (
-    git -c core.quotepath=false -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check --no-index -- NUL "%%F" >>"%OUT_DIR%\diff-check.txt" 2>>"%GIT_WARNINGS%"
-    if errorlevel 2 set "CHECK_COMMAND_ERROR=1"
+    git -c diff.autoRefreshIndex=false -c core.quotepath=false -c core.whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol diff --check --no-index -- NUL "%%F" >>"%OUT_DIR%\diff-check.txt" 2>>"%GIT_WARNINGS%"
+    if errorlevel 4 set "CHECK_COMMAND_ERROR=1"
+    if not exist "%%F" set "CHECK_COMMAND_ERROR=1"
 )
 
 set "CHECK_WHITESPACE=0"
@@ -254,7 +263,7 @@ echo [INFO] %L_CAPTURE_DIAG% "%OUT_DIR%"
 exit /b %RESULT%
 
 :show_fresh_archive
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $sha = (Get-FileHash -LiteralPath $env:FRESH_ARCHIVE -Algorithm SHA256).Hash; Write-Host (($env:L_CAPTURE_SHARE + ' ') + $env:FRESH_ARCHIVE) -ForegroundColor Green; [Console]::WriteLine('SHA256: ' + $sha)"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $stream=[IO.File]::OpenRead($env:FRESH_ARCHIVE); try { $h=[Security.Cryptography.SHA256]::Create(); try { $sha=[BitConverter]::ToString($h.ComputeHash($stream)).Replace('-','') } finally { $h.Dispose() } } finally { $stream.Dispose() }; Write-Host (($env:L_CAPTURE_SHARE + ' ') + $env:FRESH_ARCHIVE) -ForegroundColor Green; [Console]::WriteLine('SHA256: ' + $sha)"
 exit /b %ERRORLEVEL%
 
 :confirm_overwrite

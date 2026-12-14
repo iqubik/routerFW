@@ -41,7 +41,17 @@ def audit(rootfs, profiles_json):
         return check("module vermagic", False,
                      f"{len(modules)} modules found, but none contains vermagic metadata; "
                      "module-to-kernel ABI compatibility cannot be verified", "unverified")
-    releases = {path.name for path in modules_root.iterdir() if path.is_dir()}
+
+    def verdict(ok, detail):
+        # Подтверждённое несовпадение важнее пробела в данных по другому модулю.
+        verified = sum(values.values())
+        if ok and verified != len(modules):
+            return check("module vermagic", False,
+                         f"vermagic metadata available for only {verified}/{len(modules)} modules; {detail}",
+                         "unverified")
+        return check("module vermagic", ok, detail)
+
+    releases = {p.relative_to(modules_root).parts[0] for p in modules}
     expected = None
     metadata = json.loads(Path(profiles_json).read_text(encoding="utf-8")) if Path(profiles_json).is_file() else {}
     kernel_info = metadata.get("linux_kernel", {}) if isinstance(metadata, dict) else {}
@@ -78,22 +88,23 @@ def audit(rootfs, profiles_json):
         kernel_hash = legacy.group(2).lower()
         mismatched = sorted(value for value in values
                             if not value.startswith(str(expected) + " ") and value != str(expected))
-        path_mismatch = expected not in releases
+        path_mismatch = releases != {str(expected)}
         ok = len(values) == 1 and not mismatched and not path_mismatch
         detail = (f"modules={sum(values.values())} vermagic={values} module_dirs={sorted(releases)} "
                   f"expected_release={expected} kernel_package_hash={kernel_hash} "
                   "profiles_json_kernel_metadata=unavailable; release_verified=True")
-        return check("module vermagic", ok, detail)
+        return verdict(ok, detail)
     mismatched = sorted(value for value in values if expected and not value.startswith(str(expected) + " ") and value != str(expected))
-    path_mismatch = expected and str(expected) not in releases
+    path_mismatch = releases != {str(expected)}
     # A kernel-like package (kernel-extra, kernel-mod) or a hash elsewhere
     # in the record must never stand in for the exact kernel package.
     hash_mismatch = not (len(kernel_versions) == 1 and
+                         kernel_versions[0].startswith((str(expected) + "~", str(expected) + "-")) and
                          re.search(r"(?<![A-Za-z0-9])" + re.escape(str(kernel_hash)) +
                                    r"(?![A-Za-z0-9])", kernel_versions[0], re.IGNORECASE))
     ok = len(values) == 1 and not mismatched and not path_mismatch and not hash_mismatch
     detail = f"modules={sum(values.values())} vermagic={values} module_dirs={sorted(releases)} expected_release={expected or 'unknown'} build_hash={kernel_hash or 'unknown'} hash_matches_kernel_package={not hash_mismatch}"
-    return check("module vermagic", ok, detail)
+    return verdict(ok, detail)
 
 
 def main():

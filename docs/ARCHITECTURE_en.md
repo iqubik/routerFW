@@ -45,7 +45,7 @@ Shell ImageBuilder bulk builds run each profile without input. The read-only APK
 
 **IB/SB file permissions:** see [Lesson 9](09-file-permissions.en.md) for the shared `custom_files` permission policy, safe exceptions and staging validation.
 
-**Local checks and CI:** GitHub Actions runs the same `tester.bat` / `tester.sh`, without separate copies of checks in YAML. The hosted OS labels are pinned to `ubuntu-24.04` / `windows-2025`; those image families still receive updates. Both suites cover the CLI, packer/unpacker roundtrips, packer determinism, and rejection of corrupt payloads. The Bash suite also runs syntax checks and ShellCheck (an installed `shellcheck` is required).
+**Local checks and CI:** GitHub Actions runs the same `tester.bat` / `tester.sh`, without separate copies of checks in YAML. The hosted OS labels are pinned to `ubuntu-24.04` / `windows-2025`; those image families still receive updates. Both suites exercise the CLI and a one-file packaging and extraction roundtrip. The Bash suite also runs syntax checks and ShellCheck (an installed `shellcheck` is required).
 
 - Windows: `tester.bat` runs the full Windows suite. `ROUTERFW_TEST_SKIP_PACKER=1` explicitly skips packaging and means an incomplete run.
 - Linux: `bash ./tester.sh` runs checks without starting containers; `bash ./tester.sh --ci` runs the entire suite, including Docker and Podman.
@@ -245,6 +245,8 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   └─ Runtime-aware output permission fix to host user UID
 ```
 
+**IB artifact export.** The collection remains flat, excludes `packages/`, and is published only after copying and writing the build snapshot and `sha256sums` succeeds. Metadata or packages alone do not count as firmware. Duplicate filenames stop the export instead of overwriting results.
+
 ---
 
 ## 6. Build Flow — SOURCE BUILDER mode
@@ -337,6 +339,8 @@ Menu [K]  →  run_menuconfig(profile.conf)
         (perl regex replaces existing SRC_EXTRA_CONFIG block, or appends)
 ```
 
+Menuconfig holds the same `src-workdir` lock as the SB build for that profile in the same runtime and refuses to initialize an unknown nonempty worktree. If application fails, it does not report a successful profile update and retains `manual_config`.
+
 ---
 
 ## 8. scripts/hooks.sh — Pre-build Hook (Source Builder)
@@ -352,7 +356,7 @@ hooks.sh  (HOOKS_VERSION=1.7, runs inside container before make defconfig)
   │     ├─ Backs up include/kernel-defaults.mk
   │     ├─ Patches it to hardcode the hash
   │     └─ Writes .last_vermagic marker (used by rollback logic)
-  └─ BLOCK 5: Smart cache clean (detects structural changes → rm -rf build_dir/target-*)
+   └─ After defconfig: if inputs changed, clean kernel build outputs only and keep CCache
 ```
 
 ---
@@ -415,11 +419,11 @@ _packer.sh / _packer.bat  (v2.7MT)
 
 ```
 
-Packer and unpacker are covered by CI on Linux and Windows: deterministic regeneration, key-file roundtrip, strict Base64/MD5 validation, and no false success when payload recovery fails. The Windows packer uses a PowerShell worker for safe parallel packaging without fragile CMD quoting.
+On Linux and Windows, the test creates an isolated archive, runs the unpacker, and checks the restored content and MD5 footer. It checks that cancellation, an encoder failure (Linux), a missing hash or chunk (Windows), or an archive creation failure leaves the previous unpacker intact. This does not establish reproducibility of the full distribution or rejection of every kind of archive corruption.
 
 ---
 
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=54cc283ad4c47081bbd12ff35553828e
+# checksum:MD5=c424cdf3adbd03b4af26115d38a5ec1c

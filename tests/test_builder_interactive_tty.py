@@ -179,7 +179,8 @@ class SourceImagebuilderProfile(unittest.TestCase):
         """Simulate a successful SB build; verify its actual Bash profile-write path."""
         builder = ("\n".join(function(n) for n in (
             "source_profile_value", "source_output_snapshot", "source_output_new_dir",
-            "source_output_ib_enabled", "source_output_ib_archive", "run_single_build_compose", "build_routine"
+            "source_output_ib_enabled", "source_output_ib_archive", "run_single_build_compose",
+            "create_perms_script", "ensure_profile_dirs", "build_routine",
         )))
         for ib in (True, False):
             with self.subTest(ib=ib), tempfile.TemporaryDirectory(prefix="routerfw-ib-handoff-") as td:

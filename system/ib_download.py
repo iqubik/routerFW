@@ -78,10 +78,14 @@ def download_plan(url):
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https"):
         return [], [], False
+    # Явный стандартный порт не превращает официальный URL в непроверяемый
+    # сторонний источник. Не отбрасываем userinfo или нестандартные порты.
+    default_port = ":443" if parsed.scheme == "https" else ":80"
     for provider, (authorities, mirrors, explicit) in PROVIDERS.items():
         for configured in (*authorities, *mirrors, *explicit):
             root = urlsplit(configured)
-            if parsed.netloc.lower() != root.netloc or not parsed.path.startswith(root.path + "/"):
+            if (parsed.netloc.lower() not in (root.netloc, root.netloc + default_port)
+                    or not parsed.path.startswith(root.path + "/")):
                 continue
             relative = parsed.path[len(root.path):]
             match = PUBLISHED_ARCHIVE.fullmatch(relative)
@@ -108,7 +112,7 @@ def manifest_hash(body, name):
     for line in body.splitlines():
         # GNU sha256sum emits two spaces, or one space followed by '*'.
         fields = line.split(None, 1)
-        if len(fields) == 2 and fields[1].lstrip("*") == name and SHA256.fullmatch(fields[0]):
+        if len(fields) == 2 and fields[1] in (name, "*" + name) and SHA256.fullmatch(fields[0]):
             hits.append(fields[0].lower())
     return hits[0] if len(hits) == 1 else None
 
@@ -237,9 +241,25 @@ def cache_lock(directory, digest, limit):
         os.close(fd)
 
 
+class SharedArchiveReadError(OSError):
+    """The shared source failed, not the writable project destination."""
+
+
 def copy_verified(src, destination, expected):
     with temporary(destination.parent) as part:
-        shutil.copyfile(str(src), str(part))
+        try:
+            source = src.open("rb")
+        except OSError as error:
+            raise SharedArchiveReadError(error.errno, str(error)) from error
+        with source, part.open("wb") as target:
+            while True:
+                try:
+                    block = source.read(1024 * 1024)
+                except OSError as error:
+                    raise SharedArchiveReadError(error.errno, str(error)) from error
+                if not block:
+                    break
+                target.write(block)
         if not usable(part, expected):
             raise DownloadError("shared_copy_sha256_mismatch")
         os.replace(str(part), str(destination))
@@ -307,6 +327,7 @@ def get_archive(url, project_cache, shared_root, pin="", mirror="", seconds="", 
 
     if shared_root and expected:
         # Separate from project reset targets; do not share unverified archives or feeds.
+        shared_ready = False
         try:
             for directory in (shared_root.parent, shared_root):
                 directory.mkdir(exist_ok=True)
@@ -318,9 +339,14 @@ def get_archive(url, project_cache, shared_root, pin="", mirror="", seconds="", 
                     event("shared_cache_hit", sha256=expected)
                 else:
                     fill(sources, shared, expected, limit, speed)
+                shared_ready = True
                 copy_verified(shared, destination, expected)
                 return done(destination)
         except OSError as exc:
+            # После проверки общего архива сбой локальной записи (например,
+            # ENOSPC) не исправить повторной загрузкой с тех же серверов.
+            if shared_ready and not isinstance(exc, SharedArchiveReadError):
+                raise
             # Some bind filesystems cannot lock. A verified project-local fetch is still safe.
             event("shared_cache_unavailable", errno=exc.errno)
     fill(sources, destination, expected, limit, speed)
@@ -352,4 +378,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-# checksum:MD5=4497f682742c5eef109c190cd2062998
+# checksum:MD5=33dcf117b8fa2edaf3c3e8f676aad8bf

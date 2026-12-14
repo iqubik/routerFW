@@ -17,26 +17,31 @@ class SourcePrebuiltTests(unittest.TestCase):
         helper = (ROOT / "system/src_prebuilt.sh").read_text(encoding="utf-8")
         fixture = r"""
 set -eu
-source system/lang/helper.sh
+source "${ROUTERFW_TEST_LANG:-system/lang}"/helper.sh
 hui_init EN build
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 python3() {
-    local executable
-    executable=$(cygpath -u "$ROUTERFW_TEST_PYTHON3" 2>/dev/null || printf '%s' "$ROUTERFW_TEST_PYTHON3")
+    # В WSL путь уже POSIX: не ищем отсутствующий cygpath в Windows PATH
+    # при каждом вызове python3. Для Win32 оставляем конвертацию Git Bash.
+    local executable=$ROUTERFW_TEST_PYTHON3
+    if [[ $executable != /* ]]; then
+        executable=$(cygpath -u "$executable" 2>/dev/null || printf '%s' "$executable")
+    fi
     "$executable" "$@"
 }
 """
-        previous = os.environ.get("ROUTERFW_TEST_PYTHON3")
-        os.environ["ROUTERFW_TEST_PYTHON3"] = sys.executable
-        try:
-            result = run_bash_fixture(helper + fixture + script, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
-        finally:
-            if previous is None:
-                os.environ.pop("ROUTERFW_TEST_PYTHON3", None)
-            else:
-                os.environ["ROUTERFW_TEST_PYTHON3"] = previous
+        env = dict(os.environ, ROUTERFW_TEST_PYTHON3=sys.executable)
+        # В WSL не ищем cygpath на каждом смонтированном Windows-диске:
+        # проверяется контейнерная реализация Linux, не Windows-мосты.
+        # PATH меняется лишь в этой фикстуре. Git Bash сохраняет cygpath.
+        if sys.platform.startswith("linux") and os.environ.get("WSL_DISTRO_NAME"):
+            native = [part for part in os.get_exec_path() if not re.match(r"^/mnt/[a-zA-Z](/|$)", part)]
+            if native:
+                env["PATH"] = os.pathsep.join(native)
+        result = run_bash_fixture(helper + fixture + script, cwd=ROOT, env=env,
+                                  capture_output=True, text=True, timeout=timeout)
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         if expected is not None:
             self.assertEqual(result.stdout.strip().splitlines(), expected)

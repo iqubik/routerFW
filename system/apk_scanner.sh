@@ -168,12 +168,10 @@ for APK_PATH in "${APK_FILES[@]}"; do
             ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -i --network none alpine:latest \
                 sh -c 'cat > /tmp/routerfw-scan.apk && exec apk adbdump /tmp/routerfw-scan.apk' < "$APK_PATH") || dump_rc=$?
         fi
-    elif (( CHECK_ONLY )); then
-        # adbdump reads only the mounted APK; do not allocate another network.
-        # Keep runtime stderr visible, so engine failures are diagnosable.
-        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm --network none -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" </dev/null) || dump_rc=$?
     else
-        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" 2>/dev/null)
+        # Только локальное чтение. stdin оставляем диалогу, stderr доступен
+        # для диагностики, а при ненулевом коде не доверяем частичному выводу.
+        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm --network none -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" </dev/null) || dump_rc=$?
     fi
 
     if [ -z "$ADBDUMP_OUT" ] || (( dump_rc != 0 )); then
@@ -205,53 +203,19 @@ for APK_PATH in "${APK_FILES[@]}"; do
     fi
 
     # --- 2. Проверка имени файла ---
-    # Ожидаемый формат: {name}-{version}.apk
-    # Извлекаем версию из имени файла (всё после последнего '-')
-    FILE_BASE="${APK_NAME%.apk}"
-
-    # Пытаемся найти версию в имени файла
-    EXPECTED_NAME=""
-    EXPECTED_VER=""
-    if [[ "$FILE_BASE" =~ ^(.*)-([0-9].*)$ ]]; then
-        EXPECTED_NAME="${BASH_REMATCH[1]}"
-        EXPECTED_VER="${BASH_REMATCH[2]}"
-    else
-        EXPECTED_NAME="$FILE_BASE"
-        EXPECTED_VER=""
-    fi
-
-    # Сравниваем с метаданными
-    NAME_MISMATCH=false
-    if [ "$EXPECTED_NAME" != "$PKG_NAME" ]; then
-        NAME_MISMATCH=true
-    fi
-    # Для версии сравниваем только если она есть в имени файла
-    if [ -n "$EXPECTED_VER" ] && [ "$EXPECTED_VER" != "$PKG_VERSION" ]; then
-        NAME_MISMATCH=true
-    fi
-
-    if (( CHECK_ONLY )); then
-        # Check the literal canonical name. Parsing the suffix can misidentify
-        # a hyphen in a package's version as part of the package name.
-        if [[ "$APK_NAME" == "${PKG_NAME}-${PKG_VERSION}.apk" ]]; then
-            NAME_MISMATCH=false
-        else
-            NAME_MISMATCH=true
-        fi
-    fi
-
-    if [ "$NAME_MISMATCH" = true ]; then
+    # Имя и версия могут содержать дефисы. Составляем имя из метаданных,
+    # не угадывая границу между ними ни в меню, ни в пакетной проверке.
+    CORRECT_NAME="${PKG_NAME}-${PKG_VERSION}.apk"
+    if [[ "$APK_NAME" != "$CORRECT_NAME" ]]; then
         echo -e "    ${C_YEL}--- $T_NAME_WARN ---${C_RST}"
         echo -e "${T_NAME_FILE} $APK_NAME"
         echo -e "${T_NAME_INTERNAL} ${PKG_NAME}-${PKG_VERSION}"
 
-        # Формируем корректное имя
-        CORRECT_NAME="${PKG_NAME}-${PKG_VERSION}.apk"
         CORRECT_PATH="$APK_DIR/$CORRECT_NAME"
 
         if (( CHECK_ONLY )); then
             ((WARNINGS++))
-        elif [ "$CORRECT_NAME" != "$APK_NAME" ]; then
+        else
             printf '%s: ' "$(hui Scan_RenamePrompt "$APK_NAME" "$CORRECT_NAME")"
             if ! read -r choice || [[ -n "$choice" && "${choice,,}" != y ]]; then
                 echo -e "    ${C_GRY}  $T_SKIPPED${C_RST}"
@@ -299,8 +263,8 @@ echo -e "${C_CYAN}==========================================================${C_
 printf "${T_DONE}\n" "$SCANNED" "$RENAMED" "$WARNINGS"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
-# Язык для паузы (передаётся от билдера)
-if (( ! CHECK_ONLY )) && [ -t 0 ]; then
+# В пункте S пауза единая в меню, в том числе при отсутствии APK или ошибке запуска.
+if (( ! CHECK_ONLY )) && [ -t 0 ] && [ "${ROUTERFW_APK_MENU_WAITS:-}" != 1 ]; then
     printf '\n %s ' "$(hui Scan_Enter)"
     read -r
 fi
@@ -309,4 +273,4 @@ if [ "$WARNINGS" -gt 0 ]; then
     exit 1
 fi
 exit 0
-# checksum:MD5=6bd039f33ff306c527338ce436787e8a
+# checksum:MD5=58ace975b9880634fa63d8dc917a8324

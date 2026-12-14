@@ -65,11 +65,18 @@ if action == "capture":
     snapshot = {"schema": 1, "profile_id": profile_id, "profile_sha256": sha256(profile),
                 "inputs": {label: tree_hash(Path(path)) for label, path in
                            (value.split("=", 1) for value in inputs)}}
-    for line in Path(profile).read_text(encoding="utf-8-sig").splitlines():
-        match = re.match(r'^\s*(?:export\s+)?TARGET_PROFILE\s*=\s*["\']?([A-Za-z0-9._-]+)["\']?\s*(?:#.*)?$', line)
-        if match:
-            snapshot["target_profile"] = match.group(1)
-            break
+    # При сборке берём уже вычисленное значение из Bash, не исполняя профиль
+    # повторно. Автономный capture допускает только последнее буквальное значение.
+    target_id = os.environ.get("ROUTERFW_CAPTURE_TARGET_PROFILE")
+    if target_id is None:
+        for line in reversed(Path(profile).read_text(encoding="utf-8-sig").splitlines()):
+            assignment = re.match(r"^\s*(?:export\s+)?TARGET_PROFILE\s*=\s*(.*)$", line)
+            if assignment:
+                literal = re.fullmatch(r'(["\']?)([A-Za-z0-9._-]+)\1\s*(?:#.*)?', assignment.group(1))
+                target_id = literal.group(2) if literal else None
+                break
+    if target_id and re.fullmatch(r"[A-Za-z0-9._-]+", target_id):
+        snapshot["target_profile"] = target_id
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -104,6 +111,55 @@ else:
     raise SystemExit(f"unknown snapshot action: {action}")
 PY_ROUTERFW_SNAPSHOT
 }
+
+# BEGIN IB ARTIFACT EXPORT
+ib_export_artifacts() (
+    local source_dir=$1 target=$2 capture=$3 overlay=$4 hook=$5 cache=$6 url=$7
+    local stage='' list='' source name key payload=0
+    local -A seen=()
+
+    [[ ! -e "$target" && ! -L "$target" ]] || error "$(hui Ib_Collection)"
+    stage=$(mktemp -d -- "${target%/*}/.routerfw-staging.XXXXXXXX") || error "$(hui Ib_Collection)"
+    trap '[[ ! -d "$stage" ]] || rm -rf -- "$stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    list="$stage/.routerfw-artifacts.list"
+    # Check find itself; errors from an individual cp in find -exec were lost.
+    find "$source_dir" -type d -name packages -prune -o -type f -print0 > "$list" ||
+        error "$(hui SbExportScan)"
+    while IFS= read -r -d '' source; do
+        name=${source##*/}
+        # Коллекция переносится на NTFS: имена, отличающиеся регистром,
+        # нельзя тихо склеивать даже когда текущий том их различает.
+        key=${name,,}
+        [[ ! ${seen[$key]+x} && ! -e "$stage/$name" && ! -L "$stage/$name" ]] ||
+            error "$(hui SbExportReserved): $name"
+        seen[$key]=1
+        if [[ "$key" == config.buildinfo && "$name" != config.buildinfo ]]; then
+            error "$(hui SbExportReserved): $name"
+        fi
+        case "$key" in
+            .routerfw-artifacts.list|.routerfw-upstream.sha256sums|routerfw-build-snapshot.json)
+                error "$(hui SbExportReserved): $name" ;;
+            md5sums|sha1sums|sha256sums|sha512sums|*.json|*.buildinfo|*.manifest|*.md5|*.sha1|*.sha256|*.sha512|*.sig|*.asc|*.ipk|*.apk|*.adb) ;;
+            *) if [[ -s "$source" ]]; then payload=1; fi ;;
+        esac
+        # The public IB collection is flat. Never silently overwrite artifacts
+        # of the same name; its config.buildinfo remains the effective .config.
+        [[ $name == config.buildinfo ]] && continue
+        cp -- "$source" "$stage/$name" || error "$(hui SbExportCopy): $name"
+    done < "$list"
+    (( payload )) || error "$(hui SbExportNoFirmware)"
+    rm -- "$list" || return 1
+    cp -- .config "$stage/config.buildinfo" || error "$(hui Ib_SaveConfig)"
+    snapshot_runtime finalize "$capture" "$stage" imagebuilder "$stage/config.buildinfo" \
+        "$overlay" "$hook" 0 "$cache" "$url" || return 1
+    chmod 0755 -- "$stage" || return 1
+    # GNU mv -n can report zero when it skipped an existing target.
+    mv -nT -- "$stage" "$target" && [[ ! -d "$stage" ]] ||
+        error "$(hui Ib_Collection)"
+)
+# END IB ARTIFACT EXPORT
 
 # Shared policy: never inherit permission bits from Windows/NTFS into rootfs.
 [ -f /overlay_permissions.sh ] || error "$(hui Ib_Permissions)"
@@ -183,7 +239,7 @@ ib_profile_exit() {
 }
 # END IB BUILD PROFILE HELPERS
 trap ib_profile_exit EXIT
-snapshot_runtime capture "/profiles/$CONF_FILE" "${CONF_FILE%.conf}" "$BUILD_CAPTURE" \
+ROUTERFW_CAPTURE_TARGET_PROFILE="${TARGET_PROFILE:-}" snapshot_runtime capture "/profiles/$CONF_FILE" "${CONF_FILE%.conf}" "$BUILD_CAPTURE" \
     "custom_files=/overlay_files" "custom_packages=/input_packages"
 
 # BEGIN IB LOCAL CACHE HELPERS
@@ -388,33 +444,39 @@ if [ -f /openssl.cnf ]; then
     cp /openssl.cnf /builder/shared-workdir/build/staging_dir/host/etc/ssl/openssl.cnf 2>/dev/null || true
 fi
 
-if [ -d /input_packages ]; then
+# BEGIN IB PACKAGE STAGING
+ib_stage_input_packages() (
+    local input_dir="$1" input
+    # Перечисляем один раз. Пустая папка допустима, пустой заявленный пакет нет.
+    # nullglob ограничен подпроцессом и не влияет на последующие шаблоны SDK.
+    shopt -s nullglob
+    local -a ipks=("$input_dir"/*.ipk) apks=("$input_dir"/*.apk)
     log "$(hui Ib_Packages)"
     # КРИТИЧНО: Гарантируем наличие папки перед копированием
     mkdir -p packages/
-    HAS_CUSTOM_IPK=0
+    for input in "${ipks[@]}" "${apks[@]}"; do
+        [[ -f "$input" && -s "$input" ]] || error "$(hui Ib_PackageInvalid "${input##*/}")"
+    done
 
     # Копируем IPK (старый формат)
-    if ls /input_packages/*.ipk 1>/dev/null 2>&1; then
-        cp /input_packages/*.ipk packages/
-        HAS_CUSTOM_IPK=1
-        rm -f packages/Packages packages/Packages.gz packages/Packages.manifest packages/Packages.sig 2>/dev/null || true
-    fi
-
-    # Local IPK feeds are unsigned. Keep signature checks for normal builds,
-    # but allow explicitly supplied local packages to be indexed and installed.
-    if [ "$HAS_CUSTOM_IPK" -eq 1 ] && [ -f "repositories.conf" ]; then
-        sed -i '/^option[[:space:]]\+check_signature/d' repositories.conf
+    if (( ${#ipks[@]} )); then
+        cp -- "${ipks[@]}" packages/ || error "$(hui Ib_PackageCopy)"
+        rm -f -- packages/Packages packages/Packages.gz packages/Packages.manifest packages/Packages.sig ||
+            error "$(hui Ib_PackageIndex)"
+        # Без локальных IPK не меняем проверку подписей. Для неподписанных IPK
+        # отключаем её во всём repositories.conf текущей сборки, не в одном источнике.
+        if [ -f "repositories.conf" ]; then
+            sed -i '/^option[[:space:]]\+check_signature/d' repositories.conf
+        fi
     fi
 
     # Обработка APK (новый формат)
-    if ls /input_packages/*.apk 1>/dev/null 2>&1; then
-        apk_count=$(ls /input_packages/*.apk 2>/dev/null | wc -l)
-        log "$(hui Ib_FoundApks "$apk_count")"
-        cp /input_packages/*.apk packages/ 2>/dev/null || true
-
+    if (( ${#apks[@]} )); then
+        log "$(hui Ib_FoundApks "${#apks[@]}")"
+        # Пакеты из SDK не должны маскировать ошибку копирования локальных.
+        cp -- "${apks[@]}" packages/ || error "$(hui Ib_PackageCopy)"
         # Удаляем старый индекс, чтобы исключить stale-состояние
-        rm -f packages/packages.adb
+        rm -f -- packages/packages.adb || error "$(hui Ib_PackageIndex)"
 
         # Валидация APK (проверяем уже скопированные файлы)
         valid_apk=0
@@ -452,10 +514,14 @@ if [ -d /input_packages ]; then
                 warn "$(hui Ib_NoApkExec)"
             fi
         else
-            warn "$(hui Ib_NoValidApks)"
+            error "$(hui Ib_NoValidApks)"
         fi
     fi
+)
+if [ -d /input_packages ]; then
+    ib_stage_input_packages /input_packages
 fi
+# END IB PACKAGE STAGING
 export SOURCE_DATE_EPOCH=$(date +%s)
 
 # === ИЗМЕНЕНИЕ РАЗМЕРА РАЗДЕЛОВ ===
@@ -664,17 +730,21 @@ for i in {1..2}; do
         break
     else 
         warn "$(hui Ib_MakeExit "$MAKE_STATUS")"
+        # После последней попытки не обещаем ещё одну и не задерживаем отказ.
+        [ "$i" -eq 1 ] || break
         warn "$(hui Ib_MakeRetry)"
         # Some official release package indexes remain available on the
         # OpenWrt archive when downloads.openwrt.org is temporarily unhealthy.
         # Retry only this known package-index transport failure, and only for
         # official OpenWrt repositories; custom repositories stay untouched.
-        if [ "$i" -eq 1 ] && [ -f repositories.conf ] \
+        if [ -f repositories.conf ] \
             && grep -Eq '(Failed to download the package list from |opkg_download: Failed to download )https?://downloads\.openwrt\.org/' "$MAKE_LOG" \
             && grep -Eq '^[[:space:]]*src/gz[[:space:]]+[^[:space:]]+[[:space:]]+https?://downloads\.openwrt\.org/' repositories.conf; then
             awk '
                 FNR == NR {
-                    if (match($0, /https?:\/\/downloads\.openwrt\.org\/[^[:space:],]+/)) {
+                    # Строки Downloading об успешных индексах не являются ошибками.
+                    if (!sub(/^.*(Failed to download the package list from |opkg_download: Failed to download )/, "")) next
+                    if (match($0, /^https?:\/\/downloads\.openwrt\.org\/[^[:space:],]+/)) {
                         url = substr($0, RSTART, RLENGTH)
                         sub(/[.,;]+$/, "", url)
                         failed[url] = 1
@@ -754,11 +824,8 @@ ib_phase_start 'artifact export and snapshot'
 log "$(hui Ib_SaveArtifacts)"
 TARGET_DIR="$OUTPUT_BASE/$TIMESTAMP"
 mkdir -p "$OUTPUT_BASE"
-mkdir "$TARGET_DIR" || error "$(hui Ib_Collection)"
-find bin/targets -type f -not -path "*/packages/*" -exec cp {} "$TARGET_DIR/" \;
-cp -- .config "$TARGET_DIR/config.buildinfo" || error "$(hui Ib_SaveConfig)"
-snapshot_runtime finalize "$BUILD_CAPTURE" "$TARGET_DIR" imagebuilder "$TARGET_DIR/config.buildinfo" \
-    /tmp/clean_overlay /overlay_files/hooks.sh 0 "$CACHE_FILE" "$IMAGEBUILDER_URL"
+ib_export_artifacts bin/targets "$TARGET_DIR" "$BUILD_CAPTURE" \
+    /tmp/clean_overlay /overlay_files/hooks.sh "$CACHE_FILE" "$IMAGEBUILDER_URL"
 ib_phase_finish
 
 # Метаданные ядра из profiles.json (версия и vermagic)
@@ -798,4 +865,4 @@ echo -e "\n============================================================"
 printf '=== %s\n' "$(hui Ib_Completed "$ELAPSED")"
 printf '=== %s\n' "$(hui Ib_Artifacts "firmware_output/$REL_PATH/$TIMESTAMP")"
 echo -e "============================================================\n"
-# checksum:MD5=70cc1ea207b67cf8ec62a81a21eec369
+# checksum:MD5=fa7a4485f73e5380b03a2ccc6ba54b32

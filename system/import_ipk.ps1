@@ -54,9 +54,12 @@ if ($ProfileID -ne "") {
     $outDir = "src_packages"
 }
 
-$tempDir = "system\.ipk_temp"
+$tempBase = Join-Path $PWD.Path 'tmp'
 $overwriteAll = $false
 $importedCount = 0
+# Ошибка входного IPK не мешает разобрать следующие архивы, но весь импорт
+# обязан завершиться с ошибкой. Сбой публикации, наоборот, сразу останавливает цикл.
+$inputErrors = 0
 
 Write-Host "`n==========================================================" -ForegroundColor Cyan
 Write-Host "  $(Get-HelperText Imp_Title @($ScriptVersion, $TargetArch))" -ForegroundColor Cyan
@@ -80,22 +83,47 @@ Write-Host "$ipkDir" -ForegroundColor Gray
 Write-Host "           $(Get-HelperText Imp_Output) " -NoNewline -ForegroundColor Gray
 Write-Host "$outDir" -ForegroundColor Gray
 Write-Host "           $(Get-HelperText Imp_Temp) " -NoNewline -ForegroundColor Gray
-Write-Host "$tempDir" -ForegroundColor Gray
+Write-Host "$tempBase" -ForegroundColor Gray
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 # --- ПРОВЕРКИ ОКРУЖЕНИЯ ---
-if (-not (Test-Path $ipkDir)) { Write-Host "[!] $(Get-HelperText Imp_NoFolder @($ipkDir))" -ForegroundColor Yellow; exit }
-$ipkFiles = Get-ChildItem -Path $ipkDir | Where-Object { $_.Extension -match '\.(ipk|apk)$' }
+$ipkRoot = Join-Path $PWD.Path $ipkDir
+if (-not (Test-Path -LiteralPath $ipkRoot)) { Write-Host "[!] $(Get-HelperText Imp_NoFolder @($ipkDir))" -ForegroundColor Yellow; exit }
+$ipkFiles = Get-ChildItem -LiteralPath $ipkRoot -File -ErrorAction Stop | Where-Object { $_.Extension -match '\.(ipk|apk)$' }
 if ($ipkFiles.Count -eq 0) { Write-Host "[!] $(Get-HelperText Imp_NoFiles @($ipkDir))" -ForegroundColor Yellow; exit }
-if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
+$outRoot = [IO.Directory]::CreateDirectory((Join-Path $PWD.Path $outDir)).FullName
+[void][IO.Directory]::CreateDirectory($tempBase)
+
+# Directory.Move не объединяет каталоги и не копирует между томами.
+# До полной подготовки замены старый пакет остается на месте.
+function Publish-ImportedPackage([string]$Stage, [string]$Target, [string]$Backup, [bool]$Replace) {
+    $published = $false
+    try {
+        if ($Replace) { [IO.Directory]::Move($Target, $Backup) }
+        [IO.Directory]::Move($Stage, $Target)
+        $published = $true
+    } finally {
+        if (-not $published -and [IO.Directory]::Exists($Backup)) {
+            # При конфликте на месте назначения сохраняем копию для восстановления.
+            try { [IO.Directory]::Move($Backup, $Target) }
+            catch { throw (Get-HelperText Imp_Recovery @($Backup)) }
+        }
+    }
+}
 
 foreach ($ipk in $ipkFiles) {
     Write-Host "[+] $(Get-HelperText Imp_Processing @($ipk.Name))" -ForegroundColor Cyan
     
-    # 1. Подготовка папок
-    if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
-    $null = New-Item -ItemType Directory -Path "$tempDir\unpack" -Force
-    $null = New-Item -ItemType Directory -Path "$tempDir\control_data" -Force
+    # Отдельная временная папка на пакет: два запуска не стирают файлы друг друга.
+    $tempDir = Join-Path $tempBase ("routerfw-import." + [guid]::NewGuid().ToString("N"))
+    $stage = Join-Path $tempDir "ready"
+    $backup = Join-Path $tempDir "previous"
+    $imported = $false
+    try {
+    # Явные пути нужны и для каталогов проекта со скобками, например [dev].
+    [void][IO.Directory]::CreateDirectory($stage)
+    [void][IO.Directory]::CreateDirectory("$tempDir\unpack")
+    [void][IO.Directory]::CreateDirectory("$tempDir\control_data")
     
     $isApk = ($ipk.Extension -eq ".apk")
     $pkgName = ""; $pkgVersion = ""; $pkgDeps = ""; $pkgArch = ""; $postinst = ""; $prerm = ""; $depsList = @()
@@ -120,6 +148,7 @@ foreach ($ipk in $ipkFiles) {
         try {
             $mountArg = if ($IsPodmanRuntime) { "${apkParentDir}:/data:ro,z" } else { "${apkParentDir}:/data:ro" }
             $adbdumpOutput = & $ContainerRuntime run --rm -v $mountArg alpine:latest apk adbdump "/data/$apkFileName"
+            if ($LASTEXITCODE -ne 0) { throw "exit=$LASTEXITCODE" }
             $adbdumpOutputString = $adbdumpOutput -join "`n"
 
             # Если команда не вернула вывод, считаем это ошибкой
@@ -172,23 +201,37 @@ foreach ($ipk in $ipkFiles) {
 
     } else {
         # 2b. Распаковка IPK
-        tar -xf "$ipkDir\$($ipk.Name)" -C "$tempDir\unpack" 2>$null
+        tar -xf $ipk.FullName -C "$tempDir\unpack" 2>$null
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "    [!] $(Get-HelperText Imp_BadData @($ipk.Name))" -ForegroundColor Red
+            Write-Host "[ERR] $(Get-HelperText Imp_BadData @($ipk.Name))" -ForegroundColor Red
+            $inputErrors++
             continue
         }
         
-        if (Test-Path "$tempDir\unpack\control.tar.gz") {
+        if (-not (Test-Path -LiteralPath "$tempDir\unpack\data.tar.gz" -PathType Leaf)) {
+            Write-Host "[ERR] $($ipk.Name): $(Get-HelperText Imp_NoData)" -ForegroundColor Red
+            $inputErrors++
+            continue
+        }
+        # Проверяем вложенный архив до замены уже работающего пакета.
+        tar -tzf "$tempDir\unpack\data.tar.gz" >$null 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[ERR] $($ipk.Name): $(Get-HelperText Imp_BadData @($ipk.Name))" -ForegroundColor Red
+            $inputErrors++
+            continue
+        }
+        if (Test-Path -LiteralPath "$tempDir\unpack\control.tar.gz") {
             tar -xf "$tempDir\unpack\control.tar.gz" -C "$tempDir\control_data" 2>$null
             if ($LASTEXITCODE -ne 0) {
-                Write-Host "    [!] $(Get-HelperText Imp_NoControl @($ipk.Name))" -ForegroundColor Red
+                Write-Host "[ERR] $(Get-HelperText Imp_NoControl @($ipk.Name))" -ForegroundColor Red
+                $inputErrors++
                 continue
             }
         }
         
         # 3. Парсинг файла control
-        if (Test-Path "$tempDir\control_data\control") {
-            $controlContent = Get-Content "$tempDir\control_data\control"
+        if (Test-Path -LiteralPath "$tempDir\control_data\control") {
+            $controlContent = Get-Content -LiteralPath "$tempDir\control_data\control"
             foreach($line in $controlContent) {
                 if ($line -match "^Package:\s*(.*)") { $pkgName = $matches[1].Trim() }
                 if ($line -match "^Version:\s*(.*)") { $pkgVersion = $matches[1].Trim() }
@@ -201,13 +244,13 @@ foreach ($ipk in $ipkFiles) {
         $postinst = ""
         $prerm = ""
         # Собираем основной postinst
-        if (Test-Path "$tempDir\control_data\postinst") { $postinst = Get-Content "$tempDir\control_data\postinst" -Raw }
+        if (Test-Path -LiteralPath "$tempDir\control_data\postinst") { $postinst = Get-Content -LiteralPath "$tempDir\control_data\postinst" -Raw }
         # Добавляем логику LuCI (postinst-pkg)
-        if (Test-Path "$tempDir\control_data\postinst-pkg") { 
-            $postinst += "`n" + (Get-Content "$tempDir\control_data\postinst-pkg" -Raw) 
+        if (Test-Path -LiteralPath "$tempDir\control_data\postinst-pkg") {
+            $postinst += "`n" + (Get-Content -LiteralPath "$tempDir\control_data\postinst-pkg" -Raw)
         }
         # Захватываем скрипт удаления
-        if (Test-Path "$tempDir\control_data\prerm") { $prerm = Get-Content "$tempDir\control_data\prerm" -Raw }
+        if (Test-Path -LiteralPath "$tempDir\control_data\prerm") { $prerm = Get-Content -LiteralPath "$tempDir\control_data\prerm" -Raw }
     }
 
     # 4. Общая обработка зависимостей (Маппинг)
@@ -242,12 +285,11 @@ foreach ($ipk in $ipkFiles) {
     if (-not $pkgVersion) { $pkgVersion = "binary" }
 
     # --- 4.7 НОРМАЛИЗАЦИЯ ВЕРСИИ И РЕЛИЗА (Fix for APK r-suffixes) ---
+    # Отделяем только числовую ревизию в конце: 1.0-beta2-r3 даёт версию 1.0-beta2 и релиз 3.
     $pkgRelease = "1"
-    if ($pkgVersion -match "-") {
-        $vParts = $pkgVersion -split "-"
-        $pkgVersion = $vParts[0] # Забираем чистую версию (напр. 2.59.0)
-        $revPart = $vParts[1] -replace '\D', '' # Оставляем только цифры из хвоста (r1 -> 1)
-        if ($revPart) { $pkgRelease = $revPart }
+    if ($pkgVersion -cmatch '^(.+)-r?([0-9]+)$') {
+        $pkgVersion = $matches[1]
+        $pkgRelease = $matches[2]
     }
 
     # --- 5. УМНАЯ ВАЛИДАЦИЯ АРХИТЕКТУРЫ ---
@@ -288,8 +330,16 @@ foreach ($ipk in $ipkFiles) {
     }
 
     # 7. Логика перезаписи
-    $targetPkgDir = "$outDir\$pkgName"
-    if (Test-Path $targetPkgDir) {
+    if ($pkgName -cnotmatch '^[a-zA-Z0-9_+][a-zA-Z0-9._+-]*$') {
+        throw (Get-HelperText Imp_WriteFailed @($pkgName))
+    }
+    $targetPkgDir = Join-Path $outRoot $pkgName
+    $replaceExisting = Test-Path -LiteralPath $targetPkgDir
+    if ($replaceExisting) {
+        $existing = Get-Item -LiteralPath $targetPkgDir -Force -ErrorAction Stop
+        if (-not $existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw (Get-HelperText Imp_WriteFailed @($pkgName))
+        }
         if (-not $overwriteAll) {
             Write-Host "    [?] $(Get-HelperText Imp_Exists @($pkgName))" -ForegroundColor Gray
             Write-Host "    $(Get-HelperText Imp_ExplainOverwrite)"
@@ -297,20 +347,16 @@ foreach ($ipk in $ipkFiles) {
             if ($choice -eq 'A' -or $choice -eq 'a') { $overwriteAll = $true }
             elseif ($choice -ne 'Y' -and $choice -ne 'y') { continue }
         }
-        Remove-Item -Recurse -Force $targetPkgDir
     }
-    
-    # 8. Финализация импорта
-    $null = New-Item -ItemType Directory -Path $targetPkgDir -Force
-    if ($isApk) {
-        # Для APK просто копируем исходный файл (как payload)
-        Copy-Item "$ipkDir\$($ipk.Name)" -Destination "$targetPkgDir\data.apk"
-    } else {
-        if (Test-Path "$tempDir\unpack\data.tar.gz") {
-            Copy-Item "$tempDir\unpack\data.tar.gz" -Destination "$targetPkgDir\data.tar.gz"
-        } else {
-            Write-Host "    [!] $(Get-HelperText Imp_NoData)" -ForegroundColor Red; continue
-        }
+
+    # 8. Временная копия: для APK нужен весь архив, для IPK только data.tar.gz.
+    $dataName = if ($isApk) { 'data.apk' } else { 'data.tar.gz' }
+    $dataSource = if ($isApk) { $ipk.FullName } else { Join-Path $tempDir 'unpack/data.tar.gz' }
+    $dataPath = Join-Path $stage $dataName
+    Copy-Item -LiteralPath $dataSource -Destination $dataPath -ErrorAction Stop
+    $copiedBytes = (Get-Item -LiteralPath $dataPath -ErrorAction Stop).Length
+    if ($copiedBytes -le 0 -or $copiedBytes -ne (Get-Item -LiteralPath $dataSource -ErrorAction Stop).Length) {
+        throw (Get-HelperText Imp_WriteFailed @($pkgName))
     }
 
     # --- 9. ГЕНЕРАЦИЯ УМНОГО MAKEFILE ---
@@ -368,9 +414,7 @@ endef
         $installBlock = @"
 define Package/`$(PKG_NAME)/install
 `tmkdir -p `$(1)
-`tif [ -f `$(PKG_BUILD_DIR)/data.tar.gz ]; then \
-`t`ttar -xf `$(PKG_BUILD_DIR)/data.tar.gz -C `$(1); \
-`tfi
+`ttar -xf `$(PKG_BUILD_DIR)/data.tar.gz -C `$(1)
 `t# Принудительная правка прав
 `t[ -d `$(1)/etc/init.d ] && chmod +x `$(1)/etc/init.d/* || true
 `t[ -d `$(1)/usr/bin ] && chmod +x `$(1)/usr/bin/* || true
@@ -404,8 +448,7 @@ endef
 
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
-	[ -f ./data.tar.gz ] && cp ./data.tar.gz $(PKG_BUILD_DIR)/ || true
-	[ -f ./data.apk ] && cp ./data.apk $(PKG_BUILD_DIR)/ || true
+	cp ./{{DATA_NAME}} $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
@@ -424,7 +467,8 @@ $(eval $(call BuildPackage,$(PKG_NAME)))
 
     # Последовательно заменяем плейсхолдеры
     $makefileContent = $template.Replace('{{PKG_NAME}}', $pkgName)
-    $makefileContent = $makefileContent.Replace('{{PKG_VERSION}}', $pkgVersion)    
+    $makefileContent = $makefileContent.Replace('{{DATA_NAME}}', $dataName)
+    $makefileContent = $makefileContent.Replace('{{PKG_VERSION}}', $pkgVersion)
     $makefileContent = $makefileContent.Replace('{{PKG_RELEASE}}', $pkgRelease)
     $makefileContent = $makefileContent.Replace('{{DEPENDS_LINE}}', $dependLine)
     $makefileContent = $makefileContent.Replace('{{INSTALL_BLOCK}}', $installBlock)
@@ -435,17 +479,27 @@ $(eval $(call BuildPackage,$(PKG_NAME)))
     # Сохраняем файл с принудительными Unix-окончаниями строк (LF)
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $finalContent = $makefileContent.Replace("`r`n", "`n")
-    [System.IO.File]::WriteAllText("$targetPkgDir\Makefile", $finalContent, $utf8NoBom)    
+    [System.IO.File]::WriteAllText((Join-Path $stage 'Makefile'), $finalContent, $utf8NoBom)
+    Publish-ImportedPackage $stage $targetPkgDir $backup $replaceExisting
+    $imported = $true
+    } catch {
+        Write-Host "[ERR] $(Get-HelperText Imp_WriteFailed @($ipk.Name)) $($_.Exception.Message)" -ForegroundColor Red
+        exit 1
+    } finally {
+        # При невозможности восстановить исходный каталог не удаляем резервную копию.
+        if (($imported -or -not [IO.Directory]::Exists($backup)) -and [IO.Directory]::Exists($tempDir)) {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction Stop
+        }
+    }
     
     $importedCount++
     Write-Host "    [OK] $(Get-HelperText Imp_Success)`n" -ForegroundColor Green
 }
 
-# Очистка
-if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
-
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "  $(Get-HelperText Imp_Done @($importedCount))" -ForegroundColor Cyan
 if ($ProfileID) { Write-Host "  $(Get-HelperText Imp_Location @($outDir))" -ForegroundColor Gray }
 Write-Host "==========================================================`n"
-# checksum:MD5=bb3f2e21714194a67f2aa8e16a240701
+if ($inputErrors -gt 0) { exit 1 }
+exit 0
+# checksum:MD5=12ca3f9343e3418b402135db362a2fc3

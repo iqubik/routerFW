@@ -1,5 +1,6 @@
 """Remote archive policy runs with disposable caches, not a live firmware build."""
 import contextlib
+import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -157,9 +158,60 @@ class ArchiveCache(unittest.TestCase):
         self.assertEqual(result.parent, self.project)
         self.assertEqual(result.read_bytes(), BODY)
 
+    def test_project_write_failure_does_not_refetch_a_verified_shared_archive(self):
+        self.shared.mkdir(parents=True)
+        shared = self.shared / (HASH + ".archive")
+        shared.write_bytes(BODY)
+        actual_open = Path.open
+
+        def open_path(path, mode="r", *args, **kwargs):
+            if path.parent == self.project and mode == "wb":
+                raise OSError(errno.ENOSPC, "disk full")
+            return actual_open(path, mode, *args, **kwargs)
+
+        with patch.object(Path, "open", open_path), \
+                patch.object(dl, "transfer", return_value="wget_8") as transfers:
+            with self.assertRaises(OSError) as exc:
+                dl.get_archive(OFFICIAL, self.project, self.shared, HASH)
+        self.assertEqual(exc.exception.errno, errno.ENOSPC)
+        transfers.assert_not_called()
+        self.assertEqual(shared.read_bytes(), BODY)
+        self.assertFalse(list(self.project.iterdir()))
+
+    def test_shared_read_failure_falls_back_to_verified_project_download(self):
+        self.shared.mkdir(parents=True)
+        shared = self.shared / (HASH + ".archive")
+        shared.write_bytes(BODY)
+
+        def fake(_url, target, **_kw):
+            target.write_bytes(BODY)
+            return "ok"
+
+        with patch.object(dl, "copy_verified", side_effect=dl.SharedArchiveReadError(errno.ENOENT, "gone")), \
+                patch.object(dl, "transfer", side_effect=fake) as transfers:
+            result = dl.get_archive(OFFICIAL, self.project, self.shared, HASH)
+        transfers.assert_called_once()
+        self.assertEqual(result.parent, self.project)
+        self.assertEqual(result.read_bytes(), BODY)
+
+    def test_explicit_default_ports_keep_official_manifest_policy(self):
+        for scheme, port in (("https", "443"), ("http", "80")):
+            url = OFFICIAL.replace("https:", scheme + ":").replace(".org/", ".org:" + port + "/")
+            with self.subTest(url=url):
+                self.assertEqual(dl.download_plan(url), dl.download_plan(OFFICIAL))
+                with patch.object(dl, "transfer", return_value="wget_8") as transfers:
+                    with self.assertRaisesRegex(dl.DownloadError, "manifest_unavailable"):
+                        dl.get_archive(url, self.project, self.shared)
+                self.assertEqual(transfers.call_count, 2)
+                self.assertTrue(all(call.kwargs["manifest"] for call in transfers.call_args_list))
+        self.assertFalse(dl.download_plan(OFFICIAL.replace(".org/", ".org:8443/"))[0])
+        self.assertFalse(dl.download_plan(OFFICIAL.replace(".org/", ".org:80/"))[0])
+
     def test_manifest_digest_requires_exact_filename_and_single_entry(self):
         good = HASH + " *" + NAME + "\n"
         self.assertEqual(dl.manifest_hash(good, NAME), HASH)
+        self.assertEqual(dl.manifest_hash(HASH + "  " + NAME, NAME), HASH)
+        self.assertIsNone(dl.manifest_hash(HASH + " **" + NAME, NAME))
         self.assertIsNone(dl.manifest_hash(good + good, NAME))
         self.assertIsNone(dl.manifest_hash(good, NAME[:-1]))
         urls, authorities, moving = dl.download_plan(OFFICIAL + "?download=1")

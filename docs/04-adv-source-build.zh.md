@@ -45,7 +45,7 @@
 <a name="-3-binary-to-source-ipkapk-import"></a>
 ### 📦 3. “二进制转源码”导入 IPK/APK
 
-**问题：**你只有某个闭源程序（例如调制解调器驱动）的 `.ipk` 包（OpenWrt 23.x 及更早版本）或 `.apk` 包（OpenWrt 24.10+），没有它的源代码。
+**问题：**只有二进制软件包，没有源代码。请根据该固件的包管理器选择格式：opkg 使用 `.ipk`，apk 使用 `.apk`。
 **解决办法：**“二进制转源码”机制可以把 `.ipk` 或 `.apk` 封装成 `Source Builder` 当作源码包处理的软件包。
 
 > **APK 支持（自 v4.50 起）：**从 4.50 开始，Source Builder 完整支持导入和管理 APK 软件包，显著扩展了新版 OpenWrt 的固件定制选项。
@@ -55,17 +55,17 @@
 1.  **放置：**把 `.ipk` 或 `.apk` 文件放进 `custom_packages/%ID%/`。
 2.  **启动：**在主菜单中选择 **[I]（导入 IPK/APK）**。
 3.  **处理：**导入脚本（Windows 上是 `system/import_ipk.ps1`，Linux 上是 `system/import_ipk.sh`）会：
-    *   **解包：**提取元数据（`control`）和数据（`data.tar.gz`）。
-    *   **检查架构：**将软件包的架构与配置中的 `SRC_TARGET` 比较（例如 `aarch64_cortex-a53`）。
-    *   **修正依赖：**用当前 OpenWrt 23.xx/24.xx/25.xx 中等效的依赖替换过时项。
-    *   **兼容两种格式：**支持 `.ipk`（opkg）和 `.apk`（apk）。
+    *   **软件包数据：**对于 IPK，导入器读取 `control` 并复制 `data.tar.gz`。对于 APK，它通过 `apk adbdump` 读取元数据，并把原软件包复制为 `data.apk`。
+    *   **检查架构：**将软件包架构与配置中的 `SRC_ARCH` 比较。`all` 和 `noarch` 并不保证依赖兼容。
+    *   **依赖：**导入器会替换部分过时的 IPK 依赖名称。构建前请检查生成的 `Makefile`。
+    *   **替换：**导入器首先在同一文件系统的 `tmp/` 下创建独立目录并准备数据和 `Makefile`。如果替换失败，会尝试还原原目录。若还原也失败，则显示备份路径。恢复前请勿删除备份。
     *   **生成 Makefile：**在 `src_packages/%ID%/%package_name%/` 中生成专用 `Makefile`。
 
 <a name="b-what-happens-under-the-hood"></a>
 #### B. 内部是如何处理的？
 *   **保留文件结构：**不在 Windows 上解包 `data.tar.gz`。归档原样复制，仅在 Linux 容器内解包，由此**保留 Windows 直接解包可能丢失的符号链接和权限**。
 *   **保护二进制：**`STRIP:=:` 和 `PATCHELF:=:` 等设置防止构建系统“优化”并破坏预编译二进制。
-*   **安全执行：**安装脚本（`postinst`）用 `if [ -z "$$IPKG_INSTROOT" ]` 条件包裹，保证只在路由器上运行，而不是在构建过程中运行。
+*   **软件包脚本：**导入器不会为 `postinst` 添加 `IPKG_INSTROOT` 检查。请在构建前检查 IPK 脚本，因为它们可能在创建固件镜像时执行。
 
 ---
 
@@ -84,19 +84,11 @@
 *   **Vermagic 调整：**钩子尝试识别 OpenWrt 分支、获取对应官方清单并应用匹配的 vermagic 散列值。这可能改善与匹配的 `kmod-*` 包的兼容性，但内核、配置或 ABI 不一致时并不保证兼容。
 
 <a name="-supported-vermagic-rollback-introduced-in-v409"></a>
-#### 🛡️ 受支持的 Vermagic 回滚（自 v4.09 起）
+#### 🛡️ Vermagic 检查
 
-Source Builder 会检查 `include/kernel-defaults.mk` 的已知修改标记及其备份。它只回滚受支持的 Vermagic 流程，不一定能清理任意修改。
+添加或移除配置中的 `hooks.sh` 或显式 `include/kernel-defaults.mk` 补丁，即可启用或停用 Vermagic 修改。Source Builder 使用当前检出的源码和提供的补丁，不会用旧的 `.bak` 覆盖源码。生效文件改变时，仅清理内核构建产物并保留 CCache；停用钩子时归档可识别的状态文件。
 
-*   **问题：**停用钩子后，Vermagic 修改可能留在持久源码工作目录中。
-
-*   **支持的回滚：**不存在 `hooks.sh` 且检测到预期的 Vermagic 标记时，构建器会恢复 `include/kernel-defaults.mk` 的备份、移除已知标记，并清理相关的内核构建和 CCache 路径：
-    1.  恢复 `include/kernel-defaults.mk` 的备份。
-    2.  移除已知的 Vermagic 标记。
-    3.  清理相关内核构建目录。
-    4.  重置该工作目录的 CCache。
-
-*   **限制：**这不是 `git clean`，不会任意删除第三方钩子或补丁 overlay 创建的未跟踪文件。
+无法识别的标记、符号链接或无法验证的修改会阻止构建。请先保存重要数据，再通过清理向导仅重置该配置的 `src-workdir` 并重新构建。第三方钩子的其他副作用不会自动撤销。
 
 ---
 
@@ -164,7 +156,7 @@ SRC_PREBUILT_LLVM="auto"        # auto or off
 <a name="-7-local-image-builder-after-source-v440"></a>
 ### 📦 7. 源码构建后使用本地 Image Builder（v4.40+）
 
-**Source Builder** 成功运行后，宿主构建器会对比运行前后的输出目录名称。只有**恰好新增一个目录**、其中的 `build.config` 包含 `CONFIG_IB=y`，并且存在 `*imagebuilder*.tar.zst` 归档，才会提议更新 `IMAGEBUILDER_URL`。否则不会提示或修改配置；缺少可选归档是正常的。选择 **Y** 后，后续可以用 **Image Builder** 构建，无须重编内核。目录是新发布的，并不表示增量 `make` 刚刚生成了目录中的每个文件。
+**Source Builder** 成功运行后，宿主构建器会对比运行前后的输出目录名称。只有**恰好新增一个目录**、其中的 `build.config` 包含 `CONFIG_IB=y`，并且存在 `*imagebuilder*.tar.zst` 归档，才会提议更新 `IMAGEBUILDER_URL`。否则不会提示或修改配置；缺少可选归档是正常的。如果配置中已设置 `IMAGEBUILDER_SHA256`，即使选择 **Y**，地址和校验值也不会更改。要使用本地归档，请手动将 `IMAGEBUILDER_URL` 设为该归档的路径，将 `IMAGEBUILDER_SHA256` 设为该归档的 SHA-256 校验值。未设置校验值时，选择 **Y** 即可保存路径，后续使用 **Image Builder** 构建时无须重新编译内核。目录是新发布的，并不表示增量 `make` 刚刚生成了目录中的每个文件。
 
 **步骤：**从源码构建固件 → 结束时出现“此配置要使用本地 ImageBuilder 吗？[y/N]”提示 → 输入 **Y** → 按 **M** 切换到 Image Builder → 选择配置并构建。此后可用快速 IB 改动软件包和设置，直到需要再次更改内核或 defconfig。
 
@@ -209,4 +201,4 @@ make package/luci-app-samba4/compile V=s
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=b0606623a9bb507e616eecf3da7f3fe6
+# checksum:MD5=d641f887cbf714514f66e682bc180536

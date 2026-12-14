@@ -157,6 +157,8 @@ function Read-Selection {
         if ($AllowBack) { $prompt += ", [Z] $($L.PromptBack)" }
         $prompt += ", [0] $($L.PromptExit): "
         $inputVal = Read-Host $prompt
+        # Конец потока и явный Enter различаются: при EOF повторять вопрос некому.
+        if ($null -eq $inputVal) { exit 1 }
         # Игнорируем пустой ввод
         if ([string]::IsNullOrWhiteSpace($inputVal)) { continue }
         $val = $inputVal.Trim()
@@ -164,8 +166,9 @@ function Read-Selection {
         if ($val -eq '0') { exit }
         if ($AllowBack -and $val -eq 'z') { return -1 } 
         # Валидация числа
-        if ($val -match '^\d+$') {
-            $idx = [int]$val
+        # Как в Bash: только ASCII, до 9 цифр. Ошибочный ввод не прерывает мастер.
+        $idx = 0
+        if ($val -cmatch '^[0-9]{1,9}$' -and [int]::TryParse($val, [ref]$idx)) {
             if ($idx -ge 1 -and $idx -le $MaxCount) { return $idx }
         }
         Write-Host "$($L.ErrInput)" -ForegroundColor Red
@@ -249,7 +252,7 @@ function Get-ImageBuilderUrl([string]$Source, [string]$FinalUrl, [string]$Html, 
 
 function Normalize-ProfileName([string]$Value, [string]$Default) {
     $name = if ([string]::IsNullOrWhiteSpace($Value)) { $Default } else {
-        $Value.Trim().ToLower() -replace '[\s\-\.]+', '_' -replace '[^a-z0-9_]', ''
+        $Value.Trim().ToLowerInvariant() -replace '[\s\-\.]+', '_' -replace '[^a-z0-9_]', ''
     }
     if ([string]::IsNullOrWhiteSpace($name) -or $name -eq '.' -or $name -eq '..') {
         throw (Get-HelperText Wizard_BadName)
@@ -490,10 +493,19 @@ $Step = 1
                 try {
                     $data = Invoke-RestMethod -Uri "$($finalUrl)profiles.json"
                 } catch {
+                    $data = $null
+                }
+                # Собираем идентификаторы устройств из ключей profiles.
+                # Не показываем выбор «1–0», если каталог пуст или не загрузился.
+                $profileIds = @()
+                if ($null -ne $data.profiles) {
+                    $profileIds = @($data.profiles.PSObject.Properties.Name | Where-Object { $_ } | Sort-Object)
+                }
+                if ($profileIds.Count -eq 0) {
+                    # Иначе единственный subtarget автоматически вернёт нас к тому же сбою.
+                    $GlobalState.LastStep = 5
                     Write-Host "$($L.Step5_Err)" -ForegroundColor Red; Start-Sleep 2; $Step--; continue
                 }
-                # Получаем список ID профилей и их названий
-                $profileIds = @($data.profiles.PSObject.Properties.Name | Sort-Object)
                 $profileList = @()
                 for ($i=0; $i -lt $profileIds.Count; $i++) {
                     $id = $profileIds[$i]
@@ -541,7 +553,7 @@ $Step = 1
                 } else {
                     Write-Host "$($L.Step6_ErrIB)" -ForegroundColor Red
 
-                    $null = Read-Host (Get-HelperText Wizard_ReturnDevice)
+                    if ($null -eq (Read-Host (Get-HelperText Wizard_ReturnDevice))) { exit 1 }
                     $Step--; continue
                 }
 
@@ -549,6 +561,7 @@ $Step = 1
                 Write-Host "$($L.Step6_DefPkgs)`n$($GlobalState.DefPkgs)`n" -ForegroundColor Gray
                 Write-Host (Get-HelperText Wizard_ExplainPackages)
                 $inputPkgs = Read-Host "$($L.Step6_AddPkgs)"
+                if ($null -eq $inputPkgs) { exit 1 }
                 if ($inputPkgs.ToLower() -eq 'z') { $GlobalState.LastStep = 6; $Step--; continue }
                 
                 $extraPkgs = if ([string]::IsNullOrWhiteSpace($inputPkgs)) { "luci" } else { $inputPkgs }
@@ -570,12 +583,18 @@ $Step = 1
                     Write-Host (Get-HelperText Wizard_ExplainFilename)
                     Write-Host "`n$($L.Step6_FileName) [$defaultName]: " -NoNewline -ForegroundColor Gray
                     $inputName = Read-Host
+                    if ($null -eq $inputName) { exit 1 }
                     # continue MainLoop выбрасывает нас из do-while и из switch сразу к началу :MainLoop
                     if ($inputName.ToLower() -eq 'z') { $GlobalState.LastStep = 6; $Step--; continue MainLoop }
                     # Логика выбора и нормализации
                         # Форматирование: только мелкие буквы, цифры и подчеркивания
                     
-                    $profileName = Normalize-ProfileName $inputName $defaultName
+                    try {
+                        $profileName = Normalize-ProfileName $inputName $defaultName
+                    } catch {
+                        Write-Host $_.Exception.Message -ForegroundColor Red
+                        continue
+                    }
 
                     # Проверка на существование
                     $candidatePath = Join-Path $ProfilesDir "$profileName.conf"
@@ -583,6 +602,7 @@ $Step = 1
                         Write-Host " $($L.Step6_Exists) $candidatePath" -ForegroundColor Yellow
                         Write-Host (Get-HelperText Wizard_OverwriteNote)
                         $ovr = Read-Host " $($L.Step6_Overwrite)"
+                        if ($null -eq $ovr) { exit 1 }
                         if ($ovr.Trim().ToLower() -ne 'y') { continue }
                         $allowOverwrite = $true
                     }
@@ -601,7 +621,8 @@ $Step = 1
                 Write-Host "`n[OK] $($L.Step6_Saved) $confPath" -ForegroundColor Green
                 
                 Write-Host "`n$($L.FinalAction)"
-                if ((Read-Host).Trim() -eq '0') { exit }
+                $nextAction = Read-Host
+                if ($null -eq $nextAction -or $nextAction.Trim() -eq '0') { exit 0 }
                 $Step = 1
             } # <-- Закрывает Шаг 6
         } # <-- Закрывает Switch
@@ -614,4 +635,4 @@ $Step = 1
         $null = Read-Host (Get-HelperText Wizard_Retry)
     }
 } # <-- Закрывает While
-# checksum:MD5=ac0210cbe1bfdcfbecb88e9128bf33c7
+# checksum:MD5=637e201e7023c0af68f43e3483c8c8c4

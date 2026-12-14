@@ -16,6 +16,9 @@ import threading
 import unittest
 from unittest import mock
 
+# Имитацию матрицы и staging держим на родной ФС: в WSL тысячи мелких
+# операций на /mnt/c займут дольше самого теста. Проверки реальной границы
+# проекта (например, write_json) по-прежнему пишут в ROOT / "tmp".
 import temp_support
 from bash_runner import bash_environment, bash_executable
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +26,23 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import acceptance
 import validate_build
 from firmware_audit.rootfs_inventory import inventory_sha256
+
+
+class BuildProvenanceTests(unittest.TestCase):
+    def test_batch_launcher_and_source_cache_are_bound_to_producer(self):
+        with (tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch,
+              mock.patch.object(acceptance.subprocess, "check_output", return_value="a" * 40),
+              mock.patch.object(acceptance, "sha256", return_value="b" * 64) as digest,
+              redirect_stderr(io.StringIO())):
+            root = Path(scratch)
+            before = acceptance.routerfw_build_provenance(root)
+            for name in ("system/build_queue.ps1", "system/sb_download_cache.py"):
+                with self.subTest(name=name):
+                    digest.side_effect = lambda path: ("c" if path == root / name else "b") * 64
+                    after = acceptance.routerfw_build_provenance(root)
+                    self.assertNotEqual(before["producer"], after["producer"])
+                    self.assertEqual(before["evaluator"], after["evaluator"])
+                    self.assertFalse(acceptance._same_routerfw_identity(before, after))
 
 
 class AcceptanceProgressTests(unittest.TestCase):
@@ -219,9 +239,11 @@ class AcceptanceTests(unittest.TestCase):
         report = {"status": "PASS", "frontend": "sh", "routerfw": identity, "routerfw_end": identity,
                   "provenance_finalized": True, "scenarios": [entry]}
 
+        complete = True
+
         def verify(*args, verified, **kwargs):
             verified.update(historical_recheck=None, actual={
-                "profile_revision": "current", "prebuilt_disabled": True,
+                "profile_revision": "current", "prebuilt_disabled": True, "native_evidence_complete": complete,
             })
             return [], []
 
@@ -231,6 +253,11 @@ class AcceptanceTests(unittest.TestCase):
                                 return_value=[(ROOT / "tmp/run.json", report, entry)]),
               mock.patch.object(acceptance, "_matrix_validate_run", side_effect=verify)):
             self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"], "PASS")
+            complete = False
+            matrix = acceptance.finalize_matrix("sh")
+            self.assertEqual(matrix["historical_acceptance"]["status"], "PASS_WITH_VERIFIED_RECHECKS")
+            self.assertEqual(matrix["current_source_acceptance"]["status"], "UNVERIFIED")
+            complete = True
             report.update(status="IN_PROGRESS", routerfw_end=None, provenance_finalized=False)
             self.assertEqual(acceptance.finalize_matrix("sh")["current_source_acceptance"]["status"], "UNVERIFIED")
             report.update(status="PASS", routerfw_end=identity, provenance_finalized=True)
@@ -306,7 +333,7 @@ class AcceptanceTests(unittest.TestCase):
                 if scenario["id"] == "R10" else None
             verified.update(historical_recheck=historical, actual={
                 "profile_revision": "historical" if historical else "current",
-                "prebuilt_disabled": scenario["builder"] == "sourcebuilder",
+                "prebuilt_disabled": scenario["builder"] == "sourcebuilder", "native_evidence_complete": True,
             })
             return [], []
 
@@ -328,6 +355,20 @@ class AcceptanceTests(unittest.TestCase):
             self.assertIn(missing_id,
                           partial["current_imagebuilder_acceptance"]["scenarios_without_current_pass"])
 
+            # Успешный прямой Compose остаётся историей, но не закрывает нативный gate.
+            missing_ids.clear()
+            for scenario_id, report in reports.items():
+                report["frontend"] = "compose"
+                entries[scenario_id].update(frontend="compose", build_command=["docker", "compose", "run"])
+            direct = acceptance.finalize_matrix("compose")
+            self.assertEqual(direct["historical_acceptance"]["status"], "PASS_WITH_VERIFIED_RECHECKS")
+            self.assertEqual(direct["current_source_acceptance"]["status"], "UNVERIFIED")
+            self.assertEqual(direct["current_imagebuilder_acceptance"]["status"], "UNVERIFIED")
+            self.assertEqual(direct["current_representative_acceptance"]["legacy_waivers"], [])
+            self.assertEqual(set(direct["current_representative_acceptance"]["scenarios_without_current_pass"]),
+                             source_ids | imagebuilder_ids)
+            self.assertEqual(direct["prebuilt_release_gate"]["status"], "UNVERIFIED")
+
     def test_provenance_tamper_excludes_historical_run_but_scenario_failure_does_not(self):
         identity = {"commit": "a" * 40, "worktree_digest": "b" * 64,
                     "producer": {"build_inputs_sha256": "c" * 64},
@@ -345,7 +386,7 @@ class AcceptanceTests(unittest.TestCase):
                    "ROUTERFW_SRC_PREBUILT_TOOLCHAIN": "off",
                    "ROUTERFW_SRC_PREBUILT_LLVM": "auto"}
         scenario = acceptance.load_scenarios()["scenarios"][0]
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             run_root = Path(scratch)
             stage = acceptance.stage_scenario(scenario, run_root)
             effective = acceptance.build_prebuilt_request(scenario, {**request, "IGNORED": "true"})
@@ -499,7 +540,7 @@ class AcceptanceTests(unittest.TestCase):
                 return {"scenario_id": "R01", "status": "PASS", "phase": "post-build", "images": []}
             raise KeyboardInterrupt
 
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             with mock.patch.object(acceptance, "ROOT", root), \
                     mock.patch.object(acceptance, "load_scenarios", return_value=scenarios), \
@@ -531,7 +572,7 @@ class AcceptanceTests(unittest.TestCase):
                 "provenance_finalized": False}), "compromised routerFW provenance"),
         ]
         for progress_text, report_text, message in invalid_cases:
-            with self.subTest(message=message), tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            with self.subTest(message=message), tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
                 root = Path(scratch)
                 run_root = root / "artifacts" / "acceptance" / "resume-fixture"
                 run_root.mkdir(parents=True)
@@ -552,7 +593,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_second_sh_resume_uses_original_collection_and_build_log(self):
         scenario = {"id": "R01", "postconditions": []}
         preflight = {"status": "READY"}
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch, \
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch, \
                 mock.patch.object(acceptance, "ROOT", Path(scratch)), \
                 mock.patch.object(acceptance, "load_scenarios", return_value={"scenarios": [scenario]}), \
                 mock.patch.object(acceptance, "prior_preflight_is_bound", side_effect=lambda _, saved: saved == preflight):
@@ -689,7 +730,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_matrix_reuse_requires_original_report_and_image_hashes(self):
         scenario = next(row for row in acceptance.load_scenarios()["scenarios"] if row["id"] == "R04")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch, \
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch, \
                 mock.patch.object(acceptance, "ROOT", Path(scratch)):
             owner = acceptance.acceptance_run_dir("origin", create=True)
             collection = owner / "outputs" / "R04" / "collection"
@@ -722,7 +763,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_matrix_historical_recheck_binds_the_original_failing_audit(self):
         scenario = next(row for row in acceptance.load_scenarios()["scenarios"] if row["id"] == "R01")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch, \
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch, \
                 mock.patch.object(acceptance, "ROOT", Path(scratch)):
             owner = acceptance.acceptance_run_dir("historical", create=True)
             collection = owner / "outputs" / "R01" / "collection"
@@ -803,7 +844,7 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(coverage["out_of_scope_platforms"], ["x86", "riscv"])
 
     def test_coverage_plan_preserves_run_failures_and_separate_rechecks(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             reports = root / "artifacts" / "acceptance" / "run-one"
             reports.mkdir(parents=True)
@@ -867,6 +908,78 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(image["audit_status"], "fail")
         self.assertEqual(image["reason"], "unknown format")
 
+    def test_matrix_counts_every_retained_image_not_just_each_wildcard(self):
+        scenario = {"expected_images": ["*sysupgrade.img", "*squashfs*"]}
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
+            collection = Path(scratch)
+            for name in ("ext4-sysupgrade.img", "squashfs-sysupgrade.img", "unrelated.bin"):
+                (collection / name).write_bytes(name.encode())
+            ext4 = {"image": "ext4-sysupgrade.img", "sha256": "a" * 64}
+            squash = {"image": "squashfs-sysupgrade.img", "sha256": "b" * 64}
+            files = acceptance._matrix_image_paths(scenario, collection, {"images": [squash, ext4]})
+            self.assertEqual(set(files), {ext4["image"], squash["image"]})
+            for images in ([squash], [squash, squash], [ext4, squash, squash]):
+                with self.subTest(images=images), self.assertRaises(ValueError):
+                    acceptance._matrix_image_paths(scenario, collection, {"images": images})
+            (collection / "duplicate").mkdir()
+            (collection / "duplicate" / ext4["image"]).write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                acceptance._matrix_image_paths(scenario, collection, {"images": [squash, ext4]})
+
+    def test_native_matrix_distinguishes_legacy_gaps_from_contradictions(self):
+        scenario = {"id": "T01", "builder": "sourcebuilder", "profile": "fixture",
+                    "source": {"repository": "https://example.invalid/repo", "ref": "v1", "commit": "a" * 40},
+                    "profile_sha256": "b" * 64}
+        digest = scenario["profile_sha256"]
+        preflight = {"schema": 1, "scenario_id": "T01", "status": "READY", "blockers": [], "failures": [],
+                     "resolved_source": {**scenario["source"], "matches_pin": True},
+                     "checks": [{"check": "profile contract", "status": "pass",
+                                 "detail": {"sha256": digest, "pinned_sha256": digest}}]}
+        preflight["checks"] += [{"check": name, "status": "pass"}
+                                for name in ("source ref", "free disk", "Docker memory", "expected package manager")]
+        validation = {"schema": 1, "status": "PASS", "checks": [
+            {"name": name, "pass": True} for name in (
+                "SHA256 manifest", "profiles.json images", "package manifest", "current profile packages",
+                "snapshot profile", "current profile", "current custom_files", "build config snapshot",
+                "current profile build options", "current custom_patches", "current src_packages",
+                "full Source Builder config snapshot",
+            )]}
+        run_id = "run-one"
+        project = "routerfw-accept-" + hashlib.sha256(run_id.encode()).hexdigest()[:12] + "-t01"
+        for frontend in ("bat", "sh"):
+            command = acceptance.frontend_command(frontend, scenario)
+            entry = {"launch_command": acceptance.frontend_launch_command(frontend, command, project)}
+
+            def check(e=entry, p=preflight, v=validation):
+                return acceptance._native_matrix_evidence(scenario, frontend, run_id, e, p, v)
+
+            self.assertTrue(check())
+            self.assertFalse(check(e={}))
+            self.assertFalse(check(v={**validation, "checks": validation["checks"][:1]}))
+            self.assertFalse(check(p={**preflight, "checks": preflight["checks"][:1]}))
+            self.assertFalse(check(v={"status": "PASS"}))
+            if frontend == "sh":
+                legacy = ["bash", "-c", f"export ROUTERFW_ACCEPTANCE_PROJECT={project}; exec bash "
+                                        "./_Builder.sh --runtime=docker src build fixture"]
+                self.assertFalse(check(e={"launch_command": legacy}))
+            with self.assertRaisesRegex(ValueError, "launch command"):
+                check(e={"launch_command": ["docker", "compose", "run"]})
+            for change in ({"status": "BLOCKED"}, {"blockers": ["busy"]}, {"failures": ["moved ref"]},
+                           {"scenario_id": "T02"}, {"checks": [{"status": "fail"}]}):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "preflight"):
+                    check(p={**preflight, **change})
+            for rows in ([], [{"pass": False}], [{"pass": "true"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "validation"):
+                    check(v={**validation, "checks": rows})
+
+    def test_r10_waiver_does_not_cover_any_other_unverified_audit_check(self):
+        rows = [{"check": "module vermagic", "status": "unverified", "ok": False},
+                {"check": "hooks", "status": "warning", "ok": True}]
+        acceptance._check_audit_verdict("R10", {"results": rows})
+        rows.append({"check": "installed packages", "status": "unverified", "ok": False})
+        with self.assertRaisesRegex(ValueError, "installed packages"):
+            acceptance._check_audit_verdict("R10", {"results": rows})
+
     def test_matrix_finalizer_binds_saved_run_to_snapshot_config_and_image_bytes(self):
         scenario = {"id": "R02", "profile": "fixture-profile", "builder": "sourcebuilder",
                     "profile_sha256": "e" * 64,
@@ -877,7 +990,7 @@ class AcceptanceTests(unittest.TestCase):
                     "expected_images": ["*sysupgrade.bin"],
                     "kernel_config": {"CONFIG_FIXTURE": "y"},
                     "postconditions": [{"type": "rootfs_file", "path": "etc/marker", "sha256": "b" * 64}]}
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             source_profile = root / "profiles" / "fixture-profile.conf"
             source_profile.parent.mkdir(parents=True)
@@ -942,6 +1055,35 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertEqual(result["scenarios"][0]["images"][0]["effective_profile_sha256"],
                                  effective_profile_hash)
                 self.assertEqual(result["scenarios"][0]["actual"]["profile_revision"], "current")
+                # Даже корректный SHA256 нулевого лога не доказывает нативный запуск.
+                for frontend in ("bat", "sh"):
+                    log = run_root / "R02-build.log"
+                    log.write_bytes(b"")
+                    native = {**run, "frontend": frontend}
+                    row = {**run["scenarios"][0], "frontend": frontend,
+                           "build_command": acceptance.frontend_command(frontend, scenario),
+                           "build_log": acceptance.relative(log), "build_log_sha256": acceptance.sha256(log)}
+                    errors, _ = acceptance._matrix_validate_run(scenario, run_root / "run.json", native, row)
+                    self.assertIn("saved log does not prove", " ".join(errors))
+                    project = "routerfw-accept-" + hashlib.sha256(run_root.name.encode()).hexdigest()[:12] + "-r02"
+                    log.write_text(f"[INIT] {project} {scenario['source']['commit']} exited with code 0\n",
+                                   encoding="utf-8")
+                    row["build_log_sha256"] = acceptance.sha256(log)
+                    verified = {}
+                    errors, _ = acceptance._matrix_validate_run(
+                        scenario, run_root / "run.json", native, row, verified=verified)
+                    self.assertEqual(errors, [])
+                    self.assertFalse(verified["actual"]["native_evidence_complete"])
+                    for status in ("fail", "unverified", "pass", "warning"):
+                        bad = {"check": "installed packages", "status": status, "ok": False}
+                        conflict = {**audit, "results": [*audit["results"], bad]}
+                        audit_path.write_text(json.dumps(conflict), encoding="utf-8")
+                        errors, _ = acceptance._matrix_validate_run(scenario, run_root / "run.json", native, row)
+                        self.assertIn("firmware audit verdict contradicts", " ".join(errors))
+                    audit_path.write_text(json.dumps(audit), encoding="utf-8")
+                    row["launch_command"] = ["docker", "compose", "run"]
+                    errors, _ = acceptance._matrix_validate_run(scenario, run_root / "run.json", native, row)
+                    self.assertIn("launch command", " ".join(errors))
                 scenario["profile_sha256"] = "f" * 64
                 scenario["historical_profile_evidence"] = {profile_hash: effective_profile_hash}
                 historical = acceptance.finalize_matrix()
@@ -1078,7 +1220,7 @@ class AcceptanceTests(unittest.TestCase):
         scenario = acceptance.load_scenarios()["scenarios"][0]
         scenario["feed_lock"] = {"schema": 1, "feeds": [
             {"name": "packages", "url": "https://example.invalid/packages.git", "commit": "a" * 40}]}
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             run_root = Path(scratch) / "R01"
             run_root.mkdir()
             stage = acceptance.stage_scenario(scenario, run_root)
@@ -1099,7 +1241,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_staging_copies_locked_custom_file_fixture(self):
         scenario = next(item for item in acceptance.load_scenarios()["scenarios"] if item["id"] == "R06")
         self.assertEqual(acceptance.verify_fixture_lock(scenario), [])
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             stage = acceptance.stage_scenario(scenario, Path(scratch))
             marker = stage / "overlay_files/etc/routerfw-acceptance/radxa-marker"
             self.assertEqual(marker.read_bytes(), b"routerFW representative acceptance marker v1\n")
@@ -1109,7 +1251,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_launcher_mutations_do_not_change_frozen_acceptance_inputs(self):
         scenario = next(item for item in acceptance.load_scenarios()["scenarios"] if item["id"] == "R06")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             run_root = Path(scratch) / "run"
             stage = acceptance.stage_scenario(scenario, run_root)
             fixture = stage / "custom_files" / scenario["profile"] / "etc/routerfw-acceptance/radxa-marker"
@@ -1122,8 +1264,55 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(fixture.read_bytes(), original)
             self.assertFalse((fixture.parent / "launcher-generated").exists())
 
+    def _stage_drift_case(self, root, *, drift=None):
+        scenario = next(item for item in acceptance.load_scenarios()["scenarios"] if item["id"] == "R06")
+        rel = Path("profiles") / f"{scenario['profile']}.conf"
+        source = (ROOT / rel).read_text(encoding="utf-8-sig")
+        profile = root / rel
+        profile.parent.mkdir(parents=True)
+        profile.write_bytes(b"\xef\xbb\xbf" + source.replace("\n", "\r\n").encode())
+        item = scenario["fixtures"]["custom_files"][0]
+        fixture = root / item["path"]
+        fixture.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / item["path"], fixture)
+        original_copy = shutil.copyfile
+
+        def copy(src, dest, *args, **kwargs):
+            result = original_copy(src, dest, *args, **kwargs)
+            if drift == "copy" and Path(src) == fixture:
+                Path(dest).write_bytes(b"partial")
+            return result
+
+        with mock.patch.object(acceptance, "ROOT", root):
+            self.assertEqual(acceptance.profile_sha256(profile), scenario["profile_sha256"])
+            self.assertEqual(acceptance.verify_fixture_lock(scenario), [])
+            expected = acceptance.effective_profile_sha256(scenario)
+            if drift == "profile":
+                profile.write_bytes(profile.read_bytes() + b"\r\n# changed after preflight\r\n")
+            elif drift == "fixture":
+                fixture.write_bytes(fixture.read_bytes() + b"\n")
+            with mock.patch.object(shutil, "copyfile", side_effect=copy):
+                stage = acceptance.stage_scenario(scenario, root / "run")
+            self.assertEqual(acceptance.sha256(stage / rel), expected)
+            self.assertEqual(acceptance.sha256(stage / "overlay_files" / item["destination"]), item["sha256"])
+
+    def test_stage_rechecks_normalized_profile_and_retained_fixture(self):
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
+            self._stage_drift_case(Path(scratch))
+
+    def test_stage_rejects_profile_drift_after_preflight(self):
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
+            with self.assertRaisesRegex(ValueError, "base profile SHA256"):
+                self._stage_drift_case(Path(scratch), drift="profile")
+
+    def test_stage_rejects_fixture_drift_and_partial_copy(self):
+        for drift, reason in (("fixture", "fixture SHA256 mismatch"), ("copy", "staged input SHA256")):
+            with self.subTest(drift=drift), tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
+                with self.assertRaisesRegex(ValueError, reason):
+                    self._stage_drift_case(Path(scratch), drift=drift)
+
     def test_package_lock_stages_and_rechecks_exact_fixture_bytes(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             fixture = root / "tests/acceptance/fixtures/custom_packages/demo.apk"
             fixture.parent.mkdir(parents=True)
@@ -1148,7 +1337,7 @@ class AcceptanceTests(unittest.TestCase):
         def fake_download(_url, destination, _digest):
             destination.write_bytes(b"pinned external fixture")
 
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch, \
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch, \
                 mock.patch.object(acceptance, "download_pinned_file", side_effect=fake_download):
             stage = acceptance.stage_scenario(scenario, Path(scratch))
             acceptance.stage_locked_feed(scenario, stage)
@@ -1257,7 +1446,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_all_on_fixture_stages_hook_and_source_overlay_markers(self):
         scenario = next(item for item in acceptance.load_scenarios()["scenarios"] if item["id"] == "R05")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             (root / "profiles").mkdir()
             profile_fixture = ROOT / scenario["profile_fixture"]["path"]
@@ -1297,7 +1486,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_legacy_imagebuilder_uses_legacy_container_image(self):
         scenario = next(item for item in acceptance.load_scenarios()["scenarios"] if item["id"] == "R10")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             run_root = Path(scratch) / "R10"
             run_root.mkdir()
             stage = acceptance.stage_scenario(scenario, run_root)
@@ -1309,7 +1498,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_generated_compose_mounts_imagebuilder_downloader_read_only(self):
         scenarios = {item["id"]: item for item in acceptance.load_scenarios()["scenarios"]}
         for case in ("R03", "R04", "R06", "R10", "R05"):
-            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+            with self.subTest(case=case), tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
                 run_root = Path(scratch) / case
                 run_root.mkdir()
                 stage = acceptance.stage_scenario(scenarios[case], run_root)
@@ -1359,10 +1548,28 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(memory_check["status"], "fail")
 
     def test_preflight_rejects_source_ref_that_moved_after_pin(self):
-        with mock.patch.object(acceptance, "resolve_ref", return_value=("a" * 40, None)):
+        # Здесь меняется source ref, а не доступность демона на ПК. Исполняем
+        # штатные проверки Compose и памяти до границы внешних команд.
+        commands = {
+            ("docker", "compose", "version"): "Docker Compose version v2.40.0",
+            ("docker", "info", "--format", "{{.ServerVersion}}"): "29.0.0",
+            ("docker", "info", "--format", "{{.MemTotal}}"): str(16 * 1024**3),
+        }
+
+        def docker(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, stdout=commands[tuple(argv)] + "\n", stderr="")
+
+        with (mock.patch.dict(os.environ, ROUTERFW_RUNTIME="docker"),
+              mock.patch.object(acceptance, "resolve_ref", return_value=("a" * 40, None)),
+              mock.patch.object(acceptance.shutil, "which", return_value="docker"),
+              mock.patch.object(acceptance.subprocess, "run", side_effect=docker) as run):
             result = acceptance.preflight("R01", online=True)
         self.assertEqual(result["status"], "FAIL")
         self.assertTrue(any("does not match" in item for item in result["failures"]))
+        self.assertFalse(result["resolved_source"]["matches_pin"])
+        self.assertEqual([tuple(item.args[0]) for item in run.call_args_list], list(commands))
+        memory = next(check for check in result["checks"] if check["check"] == "Docker memory")
+        self.assertEqual((memory["status"], memory["free_bytes"]), ("pass", 16 * 1024**3))
 
     def test_scenario_loader_rejects_non_object_json(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
@@ -1456,12 +1663,12 @@ class AcceptanceTests(unittest.TestCase):
         scenario = {"postconditions": [{"type": "hooks_executed"},
                                        {"type": "kernel_abi_differs_from", "scenario": "R01"}]}
         audit = {"results": [{"check": "hooks", "status": "pass", "ok": True},
-                             {"check": "module vermagic", "status": "pass",
+                             {"check": "module vermagic", "status": "pass", "ok": True,
                               "detail": "vermagic={'6.1': 1} module_dirs=['6.1'] build_hash="
                                         + "a" * 32 + " hash_matches_kernel_package=True"}]}
         snapshot = {"hooks": {"present": True, "executed": True}}
         reference = {"R01": [{"status": "pass", "results": [
-            {"check": "module vermagic", "status": "pass",
+            {"check": "module vermagic", "status": "pass", "ok": True,
              "detail": "vermagic={'6.1': 1} module_dirs=['6.1'] build_hash="
                        + "a" * 32 + " hash_matches_kernel_package=True"}]}]}
         outcomes = acceptance.evaluate_postconditions(scenario, audit, {}, snapshot, Path("."), reference)
@@ -1551,7 +1758,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_verified_recheck_can_supply_r01_reference_and_checks_saved_image_bytes(self):
         scenarios = acceptance.load_scenarios()["scenarios"]
         profile = next(item["profile"] for item in scenarios if item["id"] == "R01")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             run = root / "artifacts/acceptance/reference-run"
             output = run / "outputs/R01/collection"
@@ -1575,7 +1782,11 @@ class AcceptanceTests(unittest.TestCase):
             run_json.write_text(json.dumps({
                 "schema": 1, "type": "acceptance-run", "run_id": run.name,
                 "frontend": "bat", "status": "PASS",
-                "scenarios": [{"scenario_id": "R01", "status": "PASS"}],
+                "scenarios": [{"scenario_id": "R01", "status": "PASS", "frontend": "bat",
+                               "build_command": acceptance.frontend_command(
+                                   "bat", next(item for item in scenarios if item["id"] == "R01")),
+                               "build_exit_code": 0, "images": [{"status": "PASS", "sha256": digest,
+                                   "audit_report": audit_path.relative_to(root).as_posix()}]}],
             }), encoding="utf-8")
             recheck = run / "r01-postcondition-recheck.json"
             recheck.write_text(json.dumps({
@@ -1621,6 +1832,20 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(references["R01"], verified["reports"])
 
+    def test_r02_rejects_wrong_reference_before_reserving_run_or_building(self):
+        for frontend, other in (("bat", "sh"), ("sh", "bat"), ("bat", "compose"), ("sh", None)):
+            reference = {"frontend": other, "reports": [], "path": "reference.json", "image_sha256": []}
+            with (self.subTest(frontend=frontend, other=other),
+                  mock.patch.object(acceptance, "load_reference_report", return_value=reference),
+                  mock.patch.object(acceptance, "acceptance_run_dir") as reserve,
+                  mock.patch.object(acceptance, "preflight") as preflight,
+                  mock.patch.object(acceptance, "run_build_scenario") as build):
+                with self.assertRaisesRegex(ValueError, "reference frontend does not match"):
+                    acceptance.run_acceptance("R02", "reject-ref", "reference.json", frontend=frontend)
+                reserve.assert_not_called()
+                preflight.assert_not_called()
+                build.assert_not_called()
+
     def test_matrix_r02_rejects_reference_from_other_frontend(self):
         scenario = {"postconditions": [{"type": "kernel_abi_differs_from", "scenario": "R01"}]}
         run_report = {
@@ -1642,7 +1867,7 @@ class AcceptanceTests(unittest.TestCase):
     def test_r02_variant_reaches_openwrt_kernel_config_without_mutating_profile(self):
         scenarios = acceptance.load_scenarios()["scenarios"]
         scenario = next(item for item in scenarios if item["id"] == "R02")
-        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch:
+        with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
             root = Path(scratch)
             source_profile = ROOT / "profiles" / f"{scenario['profile']}.conf"
             original = source_profile.read_bytes()
@@ -1665,11 +1890,16 @@ class AcceptanceTests(unittest.TestCase):
         old_detail = "vermagic={'6.12 SMP': 61} module_dirs=['6.12'] build_hash=" + "a" * 32 + " hash_matches_kernel_package=True"
         new_detail = "vermagic={'6.12 SMP': 61} module_dirs=['6.12'] build_hash=" + "b" * 32 + " hash_matches_kernel_package=True"
         reference = {"R01": [{"status": "pass", "results": [
-            {"check": "module vermagic", "status": "pass", "detail": old_detail}]}]}
+            {"check": "module vermagic", "status": "pass", "ok": True, "detail": old_detail}]}]}
         audit = {"results": [{"check": "module vermagic", "status": "pass", "ok": True,
                               "detail": new_detail}]}
         outcome = acceptance.evaluate_postconditions(scenario, audit, {}, {}, Path("."), reference)[0]
         self.assertEqual(outcome["status"], "PASS")
+        reference["R01"].append({"status": "pass", "results": [
+            {"check": "module vermagic", "status": "pass", "ok": True, "detail": new_detail}]})
+        self.assertEqual(acceptance.evaluate_postconditions(scenario, audit, {}, {}, Path("."), reference)[0]["status"],
+                         "UNVERIFIED")
+        reference["R01"].pop()
         audit["results"][0]["detail"] = old_detail
         outcome = acceptance.evaluate_postconditions(scenario, audit, {}, {}, Path("."), reference)[0]
         self.assertEqual(outcome["status"], "FAIL")

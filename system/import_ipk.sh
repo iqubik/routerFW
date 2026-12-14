@@ -58,7 +58,7 @@ resolve_container_runtime() {
 CONTAINER_RUNTIME_BIN=""
 CONTAINER_RUNTIME_NAME=""
 
-for cmd in curl jq tar ar date; do
+for cmd in tar date mktemp mkdir cp mv stat cmp; do
     if ! command -v "$cmd" &> /dev/null; then
         echo -e "${C_RED}$(hui Imp_Dependency "$cmd")${C_RST}"
         exit 1
@@ -74,9 +74,38 @@ else
     OUT_DIR="src_packages"
 fi
 
-TEMP_DIR="system/.ipk_temp"
+TEMP_DIR=""
+PUBLISHED=false
+
+# Временная папка принадлежит только одному пакету этого запуска. До полной
+# подготовки нового каталога пользовательский пакет остаётся на месте.
+cleanup_import() {
+    [ -n "$TEMP_DIR" ] || return 0
+    if [ "$PUBLISHED" != true ] && [ -d "$TEMP_DIR/previous" ]; then
+        # Не заменяем чужой каталог, появившийся во время публикации.
+        if ! mv -nT -- "$TEMP_DIR/previous" "$TARGET_PKG_DIR" || [ -e "$TEMP_DIR/previous" ]; then
+            printf '[ERR] %s\n' "$(hui Imp_Recovery "$TEMP_DIR/previous")" >&2
+            TEMP_DIR=""
+            return 1
+        fi
+    fi
+    rm -rf -- "$TEMP_DIR" || return 1
+    TEMP_DIR=""
+}
+
+import_error() {
+    printf '[ERR] %s\n' "$(hui Imp_WriteFailed "$1")" >&2
+    exit 1
+}
+
+trap 'cleanup_import || exit 1' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 OVERWRITE_ALL=false
 IMPORTED_COUNT=0
+# Ошибка входного IPK не мешает разобрать следующие архивы, но весь импорт
+# обязан завершиться с ошибкой. Сбой публикации останавливает цикл сразу.
+INPUT_ERRORS=0
 
 echo -e "\n${C_CYAN}==========================================================${C_RST}"
 echo -e "  $(hui Imp_Title "$SCRIPT_VERSION" "$TARGET_ARCH")"
@@ -94,7 +123,7 @@ fi
 
 echo -e " [$(hui Helper_Paths)]   ${C_GRY}$(hui Imp_Source) $IPK_DIR${C_RST}"
 echo -e "           ${C_GRY}$(hui Imp_Output) $OUT_DIR${C_RST}"
-echo -e "           ${C_GRY}$(hui Imp_Temp) $TEMP_DIR${C_RST}"
+echo -e "           ${C_GRY}$(hui Imp_Temp) tmp/${C_RST}"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # --- ПРОВЕРКИ ОКРУЖЕНИЯ ---
@@ -113,7 +142,11 @@ if [ ${#IPK_FILES[@]} -eq 0 ]; then
     exit 0
 fi
 
-mkdir -p "$OUT_DIR"
+mkdir -p -- "$OUT_DIR" tmp || import_error "$OUT_DIR"
+# mv между файловыми системами копирует файлы вместо переименования.
+out_dev=$(stat -c %d -- "$OUT_DIR") || import_error "$OUT_DIR"
+tmp_dev=$(stat -c %d -- tmp) || import_error tmp
+[ "$out_dev" = "$tmp_dev" ] || import_error "$OUT_DIR"
 
 for IPK_PATH in "${IPK_FILES[@]}"; do
     IPK_NAME=$(basename "$IPK_PATH")
@@ -123,9 +156,10 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
     [[ "$IPK_NAME" == *.apk ]] && IS_APK=true
 
     # 1. Подготовка темпа
-    rm -rf "$TEMP_DIR"
-    mkdir -p "$TEMP_DIR/unpack"
-    mkdir -p "$TEMP_DIR/control_data"
+    cleanup_import || exit 1
+    PUBLISHED=false
+    TEMP_DIR=$(mktemp -d 'tmp/routerfw-import.XXXXXXXX') || import_error tmp
+    mkdir -- "$TEMP_DIR/unpack" "$TEMP_DIR/control_data" "$TEMP_DIR/ready" || import_error "$TEMP_DIR"
 
     PKG_NAME=""
     PKG_VERSION=""
@@ -152,7 +186,7 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
         if [[ "$CONTAINER_RUNTIME_NAME" == podman* ]]; then
             MOUNT_ARG="$APK_ABS_DIR:/data:ro,z"
         fi
-        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" 2>/dev/null)
+        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" 2>/dev/null) || ADBDUMP_OUT=""
         
         if [ -n "$ADBDUMP_OUT" ]; then
             PKG_NAME=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  name: " | sed 's/.*name: //' | tr -d '\r')
@@ -183,9 +217,28 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
         fi
     else
         # 2b. Распаковка IPK
-        tar -xf "$IPK_PATH" -C "$TEMP_DIR/unpack" 2>/dev/null
+        if ! tar -xf "$IPK_PATH" -C "$TEMP_DIR/unpack" 2>/dev/null; then
+            printf '[ERR] %s\n' "$(hui Imp_BadData "$IPK_NAME")" >&2
+            ((++INPUT_ERRORS))
+            continue
+        fi
+        if [ ! -f "$TEMP_DIR/unpack/data.tar.gz" ]; then
+            printf '[ERR] %s: %s\n' "$IPK_NAME" "$(hui Imp_NoData)" >&2
+            ((++INPUT_ERRORS))
+            continue
+        fi
+        # Наличие data.tar.gz ещё не означает, что Makefile сможет его распаковать.
+        if ! tar -tzf "$TEMP_DIR/unpack/data.tar.gz" >/dev/null 2>&1; then
+            printf '[ERR] %s: %s\n' "$IPK_NAME" "$(hui Imp_BadData "$IPK_NAME")" >&2
+            ((++INPUT_ERRORS))
+            continue
+        fi
         if [ -f "$TEMP_DIR/unpack/control.tar.gz" ]; then
-            tar -xf "$TEMP_DIR/unpack/control.tar.gz" -C "$TEMP_DIR/control_data"
+            if ! tar -xf "$TEMP_DIR/unpack/control.tar.gz" -C "$TEMP_DIR/control_data"; then
+                printf '[ERR] %s\n' "$(hui Imp_NoControl "$IPK_NAME")" >&2
+                ((++INPUT_ERRORS))
+                continue
+            fi
             CONTROL_FILE="$TEMP_DIR/control_data/control"
             if [ -f "$CONTROL_FILE" ]; then
                 PKG_NAME=$(grep "^Package: " "$CONTROL_FILE" | sed 's/^Package: //' | tr -d '\r ')
@@ -223,12 +276,11 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
     [ -z "$PKG_VERSION" ] && PKG_VERSION="binary"
 
     # --- 4.7 НОРМАЛИЗАЦИЯ ВЕРСИИ И РЕЛИЗА ---
+    # Отделяем только числовую ревизию в конце: 1.0-beta2-r3 даёт версию 1.0-beta2 и релиз 3.
     PKG_RELEASE="1"
-    if [[ "$PKG_VERSION" == *-* ]]; then
-        TEMP_REL="${PKG_VERSION##*-}"
-        PKG_VERSION="${PKG_VERSION%-*}"
-        PKG_RELEASE=$(echo "$TEMP_REL" | tr -dc '0-9')
-        [ -z "$PKG_RELEASE" ] && PKG_RELEASE="1"
+    if [[ "$PKG_VERSION" =~ ^(.+)-r?([0-9]+)$ ]]; then
+        PKG_VERSION="${BASH_REMATCH[1]}"
+        PKG_RELEASE="${BASH_REMATCH[2]}"
     fi
 
     # --- 5. ВАЛИДАЦИЯ АРХИТЕКТУРЫ ---
@@ -290,7 +342,11 @@ EOP
 
     # --- 7. ЛОГИКА ПЕРЕЗАПИСИ ---
     TARGET_PKG_DIR="$OUT_DIR/$PKG_NAME"
-    if [ -d "$TARGET_PKG_DIR" ]; then
+    [[ "$PKG_NAME" =~ ^[a-zA-Z0-9_+][a-zA-Z0-9._+-]*$ ]] || import_error "$PKG_NAME"
+    replace_existing=false
+    if [ -L "$TARGET_PKG_DIR" ]; then
+        import_error "$TARGET_PKG_DIR"
+    elif [ -d "$TARGET_PKG_DIR" ]; then
         if [ "$OVERWRITE_ALL" = false ]; then
             printf '    %s %s\n' "$(hui Imp_Exists "$PKG_NAME")" "$(hui Imp_ExplainOverwrite)"
             printf '    %s: ' "$(hui Imp_OverwritePrompt)"
@@ -301,14 +357,15 @@ EOP
                 *) echo "    $(hui Imp_Skipping)"; continue ;;
             esac
         fi
-        rm -rf -- "$TARGET_PKG_DIR"
+        replace_existing=true
     fi
 
     # --- 8. ФИНАЛИЗАЦИЯ И УСТАНОВКА ---
-    mkdir -p "$TARGET_PKG_DIR"
+    STAGE="$TEMP_DIR/ready"
     INSTALL_BLOCK=""
     if [ "$IS_APK" = true ]; then
-        cp "$IPK_PATH" "$TARGET_PKG_DIR/data.apk"
+        DATA_FILE=data.apk
+        DATA_SOURCE="$IPK_PATH"
         read -r -d '' INSTALL_BLOCK << EOP
 define Package/\$(PKG_NAME)/install
 	\$(INSTALL_DIR) \$(1)/usr/lib/apk
@@ -316,13 +373,12 @@ define Package/\$(PKG_NAME)/install
 endef
 EOP
     else
-        [ -f "$TEMP_DIR/unpack/data.tar.gz" ] && cp "$TEMP_DIR/unpack/data.tar.gz" "$TARGET_PKG_DIR/data.tar.gz"
+        DATA_FILE=data.tar.gz
+        DATA_SOURCE="$TEMP_DIR/unpack/data.tar.gz"
         read -r -d '' INSTALL_BLOCK << EOP
 define Package/\$(PKG_NAME)/install
 	mkdir -p \$(1)
-	if [ -f \$(PKG_BUILD_DIR)/data.tar.gz ]; then \\
-		tar -xf \$(PKG_BUILD_DIR)/data.tar.gz -C \$(1); \\
-	fi
+	tar -xf \$(PKG_BUILD_DIR)/data.tar.gz -C \$(1)
 	# Принудительная правка прав
 	[ -d \$(1)/etc/init.d ] && chmod +x \$(1)/etc/init.d/* || true
 	[ -d \$(1)/usr/bin ] && chmod +x \$(1)/usr/bin/* || true
@@ -334,10 +390,14 @@ EOP
 
     # --- 9. ГЕНЕРАЦИЯ MAKEFILE ---
     TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
-    {
-    echo "# Generated by import_ipk.sh  v$SCRIPT_VERSION on $TIMESTAMP"
-    echo ""
-    cat <<EOF
+    cp -- "$DATA_SOURCE" "$STAGE/$DATA_FILE" || import_error "$PKG_NAME"
+    [ -s "$STAGE/$DATA_FILE" ] && cmp -s -- "$DATA_SOURCE" "$STAGE/$DATA_FILE" || import_error "$PKG_NAME"
+    # Не добавляем в Makefile пустое присваивание DEPENDS для пакета без зависимостей.
+    DEPENDS_LINE=""
+    [ -n "$PKG_DEPS" ] && DEPENDS_LINE="  DEPENDS:=$PKG_DEPS"
+    cat > "$STAGE/Makefile" <<EOF || import_error "$PKG_NAME"
+# Generated by import_ipk.sh  v$SCRIPT_VERSION on $TIMESTAMP
+
 include \$(TOPDIR)/rules.mk
 
 PKG_NAME:=$PKG_NAME
@@ -353,16 +413,12 @@ define Package/\$(PKG_NAME)
   SECTION:=utils
   CATEGORY:=Custom-Packages
   TITLE:=Binary wrapper for $PKG_NAME
-EOF
-    # Вставляем DEPENDS только если он не пустой (без лишних переносов строк)
-    [ -n "$PKG_DEPS" ] && echo "  DEPENDS:=$PKG_DEPS"
-    cat <<EOF
+$DEPENDS_LINE
 endef
 
 define Build/Prepare
 	mkdir -p \$(PKG_BUILD_DIR)
-	[ -f ./data.tar.gz ] && cp ./data.tar.gz \$(PKG_BUILD_DIR)/ || true
-	[ -f ./data.apk ] && cp ./data.apk \$(PKG_BUILD_DIR)/ || true
+	cp ./$DATA_FILE \$(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
@@ -377,22 +433,32 @@ $PRERM_BLOCK
 
 \$(eval \$(call BuildPackage,\$(PKG_NAME)))
 EOF
-    } > "$TARGET_PKG_DIR/Makefile"
+    [ -s "$STAGE/Makefile" ] || import_error "$PKG_NAME"
+
+    if [ "$replace_existing" = true ]; then
+        mv -T -- "$TARGET_PKG_DIR" "$TEMP_DIR/previous" || import_error "$PKG_NAME"
+    fi
+    # GNU mv -n может вернуть 0, даже если отказался переместить каталог.
+    mv -nT -- "$STAGE" "$TARGET_PKG_DIR" || import_error "$PKG_NAME"
+    [ ! -e "$STAGE" ] || import_error "$PKG_NAME"
+    PUBLISHED=true
+    cleanup_import || import_error "$PKG_NAME"
     
     ((IMPORTED_COUNT++))
     echo -e "    ${C_GRN}[OK] $(hui Imp_Success)${C_RST}\n"
 done
 
-# Очистка
-rm -rf "$TEMP_DIR"
+cleanup_import || exit 1
 echo -e "${C_CYAN}==========================================================${C_RST}"
 echo -e "  $(hui Imp_Done "$IMPORTED_COUNT")"
 [ -n "$PROFILE_ID" ] && echo -e "  $(hui Imp_Location "$OUT_DIR")"
 echo -e "${C_CYAN}==========================================================${C_RST}"
 
-# Interactive pause only; no extra prompt for redirected input.
+# Вызов из конвейера не должен ждать дополнительного Enter.
 if [ -t 0 ]; then
     printf '\n %s ' "$(hui Imp_Enter)"
-    read -r
+    read -r || :
 fi
-# checksum:MD5=fb7628e1deec8ec11f68a28b8ca5cf35
+(( INPUT_ERRORS == 0 )) || exit 1
+exit 0
+# checksum:MD5=ee26db4924fa3355190ecfb1686ce8b0

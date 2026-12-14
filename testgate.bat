@@ -10,6 +10,12 @@ if not defined ROUTERFW_PYTHON_EXE (
     set "CLI_BOOT_KEY=cli_boot_no_python"
     goto CLI_BOOT_FAILURE
 )
+rem Передаём исходную командную строку через окружение, не исполняя её.
+setlocal EnableDelayedExpansion
+set "CMDCMDLINE="
+set "ROUTERFW_TESTGATE_CMDLINE=!CMDCMDLINE!"
+setlocal DisableDelayedExpansion
+set "ROUTERFW_TESTGATE_BATCH=%~f0"
 "%ROUTERFW_PYTHON_EXE%" -B "%~dp0testgate.py" %*
 exit /b %ERRORLEVEL%
 

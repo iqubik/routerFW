@@ -38,6 +38,9 @@ export TMPDIR="$(routerfw_test_tmp "$SCRIPT_DIR")"
 SH="_Builder.sh"
 PASS=0
 FAIL=0
+# Не передаём настройки оформления дочерним тестам и их CLI-фикстурам.
+tester_compact="${ROUTERFW_TEST_COMPACT:-0}"
+unset ROUTERFW_TEST_COMPACT
 export ROUTERFW_NO_CLS=1
 export ROUTERFW_TEST_MODE=1
 
@@ -68,6 +71,17 @@ cleanup_tester() {
   rm -rf "$TASK_DIR"
 }
 trap cleanup_tester EXIT
+
+# Лаунчер мигрирует профили. Гоняем реальный код только на личной копии,
+# а проверки синтаксиса и отдельные тестовые программы оставляем в источнике.
+CLI_ROOT="$TASK_DIR/cli"
+mkdir -p "$CLI_ROOT"/{system/lang,profiles,custom_files/fixture/etc/uci-defaults,custom_packages/fixture,src_packages/fixture,custom_patches/fixture,firmware_output/imagebuilder/fixture,firmware_output/sourcebuilder/fixture}
+cp -- "$SCRIPT_DIR/$SH" "$CLI_ROOT/"
+cp -- "$SCRIPT_DIR/system/version.env" "$CLI_ROOT/system/"
+cp -- "$SCRIPT_DIR"/system/lang/{ru,en,fa,zh}.env "$CLI_ROOT/system/lang/"
+printf '%s\n' 'PROFILE_NAME="fixture"' 'TARGET_PROFILE="fixture"' 'SRC_ARCH="mips_24kc"' \
+    'IMAGEBUILDER_URL="https://example.invalid/fixture.tar.zst"' 'SRC_BRANCH="main"' > "$CLI_ROOT/profiles/fixture.conf"
+printf '%s\n' '#!/bin/sh' 'exit 0' > "$CLI_ROOT/custom_files/fixture/etc/uci-defaults/99-permissions.sh"
 
 # 1. Сохраняем аргументы скрипта в глобальный массив, сохраняя пробелы
 FULL_CI=0
@@ -185,7 +199,7 @@ run() {
   local expect="$1"
   local label="$2"
   shift 2
-  enqueue_task "$expect" "$label" "Test" bash "$SCRIPT_DIR/$SH" "$@"
+  enqueue_task "$expect" "$label" "Test" bash "$CLI_ROOT/$SH" "$@"
 }
 
 run_check() {
@@ -253,8 +267,13 @@ wait_all() {
 
     TEE_LINE="" tee_line
     TEE_LINE="--- $kind: $label ---" tee_line
-    [ -f "$out" ] && cat "$out"
-    [ -f "$out" ] && cat "$out" >> "$LOG"
+    # Успешный вывод пишем один раз, в полный журнал. Ошибки видны сразу.
+    if [ -f "$out" ]; then
+      if [ "$tester_compact" != 1 ] || [ "$expect" != "$got" ]; then
+        cat "$out"
+      fi
+      cat "$out" >> "$LOG"
+    fi
 
     TEE_LINE="" tee_line
     if [ "$expect" = "$got" ]; then
@@ -325,11 +344,11 @@ run 1 "ib menuconfig 1" ib menuconfig 1
 # --- Регистр ---
 run 0 "HELP" HELP
 run 1 "BUILD no id" BUILD
-run_env 0 "build forced 0" ROUTERFW_TEST_BUILD_STATUS=0 bash "$SCRIPT_DIR/$SH" build 1
-run_env 1 "build forced 1" ROUTERFW_TEST_BUILD_STATUS=1 bash "$SCRIPT_DIR/$SH" build 1
-run_env 42 "build forced 42" ROUTERFW_TEST_BUILD_STATUS=42 bash "$SCRIPT_DIR/$SH" build 1
-run_env 0 "build-all forced 0" ROUTERFW_TEST_BUILD_STATUS=0 bash "$SCRIPT_DIR/$SH" build-all
-run_env 1 "build-all forced 1" ROUTERFW_TEST_BUILD_STATUS=1 bash "$SCRIPT_DIR/$SH" build-all
+run_env 0 "build forced 0" ROUTERFW_TEST_BUILD_STATUS=0 bash "$CLI_ROOT/$SH" build 1
+run_env 1 "build forced 1" ROUTERFW_TEST_BUILD_STATUS=1 bash "$CLI_ROOT/$SH" build 1
+run_env 42 "build forced 42" ROUTERFW_TEST_BUILD_STATUS=42 bash "$CLI_ROOT/$SH" build 1
+run_env 0 "build-all forced 0" ROUTERFW_TEST_BUILD_STATUS=0 bash "$CLI_ROOT/$SH" build-all
+run_env 1 "build-all forced 1" ROUTERFW_TEST_BUILD_STATUS=1 bash "$CLI_ROOT/$SH" build-all
 
 # ========== НЕ ТЕСТИРУЕМ (раскомментировать для полного прогона) ==========
 # --- реальные сборки: долгие процессы, проверять вручную; N = существующий профиль ---
@@ -367,23 +386,35 @@ TEE_LINE="" tee_line
 TEE_LINE="=== Project Health Checks ===" tee_line
 TEE_LINE="" tee_line
 
-# Сравнение ключей
+# Длинные проверки запускаем вместе: ShellCheck не должен стоять
+# за барьером Python-набора при трёх и более слотах.
 run_check 0 "Source Builder Storage Recovery" "bash tests/test_src_builder_storage.sh && bash tests/test_src_builder_git_feeds.sh && bash tests/test_src_builder_lifecycle.sh"
-run_check 0 "Source Builder Post-Build Discovery" "bash tests/test_builder_postbuild.sh && bash tests/test_source_post_build_sh.sh"
-run_check 0 "Python Regression Suite" 'if command -v python3 >/dev/null 2>&1 && python3 -B -c "import sys; assert sys.version_info >= (3, 10)"; then python3 -B tests/run_unittest.py; elif [ -n "${CI:-}" ]; then echo "[FAIL] CI requires Python 3.10+ for source exporter regressions"; exit 1; else echo "[SKIP] Optional Python 3.10+ unavailable; source packaging tests not run"; fi'
-run_check 0 "Bash Syntax" 'set -e -o pipefail; for f in _Builder.sh _unpacker.sh tester.sh system/*.sh tests/*.sh; do bash -n "$f"; done; git ls-files -z -- "custom_files/**/*.sh" "scripts/**/*.sh" "scripts/*.sh" | xargs -0 -r -n1 bash -n'
 run_check 0 "ShellCheck" 'command -v shellcheck >/dev/null || { echo "Install shellcheck to run the same checks as CI"; exit 1; }; shellcheck --severity=error _Builder.sh tester.sh system/*.sh'
+# Без Python не выдаём успех за всю серию. Только автономный локальный
+# запуск может пропустить её; TestGate, --ci и CI требуют реального прогона.
+if should_run "Python Regression Suite"; then
+  if command -v python3 >/dev/null 2>&1 && python3 -B -c "import sys; sys.exit(sys.version_info < (3, 10))"; then
+    run_check 0 "Python Regression Suite" 'python3 -B tests/run_unittest.py'
+  elif [ -n "${CI:-}" ] || [ "$FULL_CI" -eq 1 ] || [ "${ROUTERFW_REQUIRE_PYTHON_TESTS:-0}" = 1 ]; then
+    TEE_LINE="[FAIL] Python Regression Suite requires Python 3.10+" tee_line
+    ((FAIL++)) || true
+  else
+    TEE_LINE="[SKIP] Python Regression Suite requires Python 3.10+" tee_line
+  fi
+fi
+run_check 0 "Source Builder Post-Build Discovery" "bash tests/test_builder_postbuild.sh && bash tests/test_source_post_build_sh.sh"
+run_check 0 "Bash Syntax" 'set -e -o pipefail; for f in _Builder.sh _unpacker.sh tester.sh system/*.sh tests/*.sh; do bash -n "$f"; done; git ls-files -z -- "custom_files/**/*.sh" "scripts/**/*.sh" "scripts/*.sh" | xargs -0 -r -n1 bash -n'
 run_check 0 "Localization Keys" "diff <(grep -E '^(L_|H_)' system/lang/ru.env | sed 's/=.*//' | sort) <(grep -E '^(L_|H_)' system/lang/en.env | sed 's/=.*//' | sort)"
 run_check 0 "Version Sync" "ver=\$(grep -E '^ROUTERFW_VERSION=' system/version.env | cut -d= -f2 | tr -d '\r'); grep -Fq \"VER_NUM=\\\"\$ver\\\"\" _Builder.sh && grep -Fq \"set \\\"VER_NUM=\$ver\\\"\" _Builder.bat && grep -Fq \"v\$ver+\" README.md && grep -Fq \"v\$ver+\" README.en.md && grep -Fq \"Version: \$ver.\" docs/ARCHITECTURE_en.md && grep -Fq \"Версия: \$ver.\" docs/ARCHITECTURE_ru.md"
 run_check 0 "Shell Syntax" "for f in _Builder.sh tester.sh system/*.sh; do bash -n \"\$f\" || exit 1; done"
 run_check 0 "No Global Docker Prune" "pat='(docker(\\.exe)?|podman) (network|volume|system) pr''une|run_container .* (network|volume|system) pr''une|\\$C_EXE .*system pr''une|%CONTAINER_EXE% system pr''une'; ! grep -R -E \"\$pat\" _Builder.sh _Builder.bat tester.sh tester.bat system/*.sh system/*.ps1 >/dev/null"
-run_check 0 "Runtime Env Override" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; printf '%s\n' '#!/bin/sh' 'case \"\$1 \$2\" in' '  \"info \"|\"info\") exit 0 ;;' '  \"compose version\") exit 0 ;;' '  \"--version \"|\"--version\") echo \"podman version 5.0.0\"; exit 0 ;;' '  *) exit 0 ;;' 'esac' >\"\$tmpdir/podman\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/podman\"; PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman bash \"$SCRIPT_DIR/$SH\" help >/dev/null 2>&1"
-run_check 0 "Runtime WSL Podman Bridge" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; for tool in bash head cut tr sed dirname pwd locale cat find sort awk basename clear mktemp; do real=\$(command -v \"\$tool\" 2>/dev/null || true); [ -n \"\$real\" ] && ln -s \"\$real\" \"\$tmpdir/\$tool\" 2>/dev/null || true; done; printf '%s\n' '#!/bin/sh' 'if [ \"\$1\" = \"-qi\" ] && [ \"\$2\" = \"microsoft\" ] && [ \"\$3\" = \"/proc/version\" ]; then exit 0; fi' 'exec /usr/bin/grep \"\$@\"' >\"\$tmpdir/grep\"; printf '%s\n' '#!/bin/sh' 'case \"\$1\" in' '  info) exit 0 ;;' '  --version) echo \"podman version 5.8.3\"; exit 0 ;;' '  compose) [ \"\$2\" = \"version\" ] && { echo \"Docker Compose version v5.2.0\"; exit 0; } ;;' 'esac' 'exit 1' >\"\$tmpdir/podman.exe\"; chmod +x \"\$tmpdir/grep\" \"\$tmpdir/podman.exe\"; out=\$(PATH=\"\$tmpdir\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman ROUTERFW_NO_CLS=1 \"\$tmpdir/bash\" \"$SCRIPT_DIR/$SH\" help 2>&1); rc=\$?; test \$rc -eq 0 && printf '%s\n' \"\$out\" | \"\$tmpdir/grep\" -F 'podman + podman.exe compose' >/dev/null"
-run_check 0 "Runtime Explicit Failure" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; cp \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; out=\$(PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= bash \"$SCRIPT_DIR/$SH\" --runtime=docker help 2>&1); rc=\$?; test \$rc -eq 1 && printf '%s\n' \"\$out\" | grep -E 'Docker (not found|не обнаружен)' >/dev/null"
-run_check 0 "Compose Wrapper Docker" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$SCRIPT_DIR/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'docker compose -f system/docker-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
-run_check 0 "Compose Wrapper Podman" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$SCRIPT_DIR/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
-run_check 0 "Compose Wrapper Docker Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$SCRIPT_DIR/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'docker-compose -f system/docker-compose.yaml -p audit up builder-openwrt' ]]"
-run_check 0 "Compose Wrapper Podman Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$SCRIPT_DIR/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]]"
+run_check 0 "Runtime Env Override" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; printf '%s\n' '#!/bin/sh' 'case \"\$1 \$2\" in' '  \"info \"|\"info\") exit 0 ;;' '  \"compose version\") exit 0 ;;' '  \"--version \"|\"--version\") echo \"podman version 5.0.0\"; exit 0 ;;' '  *) exit 0 ;;' 'esac' >\"\$tmpdir/podman\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/podman\"; PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1"
+run_check 0 "Runtime WSL Podman Bridge" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; for tool in bash head cut tr sed dirname pwd locale cat find sort awk basename clear mktemp; do real=\$(command -v \"\$tool\" 2>/dev/null || true); [ -n \"\$real\" ] && ln -s \"\$real\" \"\$tmpdir/\$tool\" 2>/dev/null || true; done; printf '%s\n' '#!/bin/sh' 'if [ \"\$1\" = \"-qi\" ] && [ \"\$2\" = \"microsoft\" ] && [ \"\$3\" = \"/proc/version\" ]; then exit 0; fi' 'exec /usr/bin/grep \"\$@\"' >\"\$tmpdir/grep\"; printf '%s\n' '#!/bin/sh' 'case \"\$1\" in' '  info) exit 0 ;;' '  --version) echo \"podman version 5.8.3\"; exit 0 ;;' '  compose) [ \"\$2\" = \"version\" ] && { echo \"Docker Compose version v5.2.0\"; exit 0; } ;;' 'esac' 'exit 1' >\"\$tmpdir/podman.exe\"; chmod +x \"\$tmpdir/grep\" \"\$tmpdir/podman.exe\"; out=\$(PATH=\"\$tmpdir\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman ROUTERFW_NO_CLS=1 \"\$tmpdir/bash\" \"$CLI_ROOT/$SH\" help 2>&1); rc=\$?; test \$rc -eq 0 && printf '%s\n' \"\$out\" | \"\$tmpdir/grep\" -F 'podman + podman.exe compose' >/dev/null"
+run_check 0 "Runtime Explicit Failure" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; cp \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; out=\$(PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= bash \"$CLI_ROOT/$SH\" --lang=EN --runtime=docker help 2>&1); rc=\$?; test \$rc -eq 1 && printf '%s\n' \"\$out\" | grep -E 'Docker (not found|не обнаружен)' >/dev/null"
+run_check 0 "Compose Wrapper Docker" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'docker compose -f system/docker-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
+run_check 0 "Compose Wrapper Podman" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
+run_check 0 "Compose Wrapper Docker Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'docker-compose -f system/docker-compose.yaml -p audit up builder-openwrt' ]]"
+run_check 0 "Compose Wrapper Podman Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]]"
 
 # Проверка BOM
 BOM_CHECK_CMD="

@@ -40,6 +40,164 @@ assert_file() { [[ -f "$1" ]] || fail "Expected file: $1"; }
 assert_missing() { [[ ! -e "$1" ]] || fail "Unexpected file: $1"; }
 assert_eq() { [[ "$1" == "$2" ]] || fail "$3: expected <$2> got <$1>"; }
 assert_failure() { local label="$1"; shift; if "$@" > "$TMP/err" 2>&1; then fail "Unexpected success: $label"; fi; }
+
+# Цикл живёт в настоящем Git worktree; подменён только make, не checkout,
+# синхронизация патчей или запись состояния.
+(
+    mkdir -p "$TMP/kernel/include" "$TMP/kernel-patches/include"
+    cd "$TMP/kernel"
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$TMP/global.gitconfig"
+    git init -q
+    git config user.name tester
+    git config user.email tester@invalid
+    printf 'upstream-v1\n' > "$KERNEL_MK"
+    git add "$KERNEL_MK"
+    git commit -qm upstream-v1
+    export ROUTERFW_PATCH_SOURCE="$TMP/kernel-patches"
+    storage_check() { [[ "$*" == "before kernel cleanup" ]]; }
+    make() {
+        [[ "$*" == "target/linux/clean" ]] || fail "Unexpected make call: $*"
+        printf 'clean\n' >> clean.calls
+        [[ "${FAIL_KERNEL_CLEAN:-0}" == 0 ]] || return 42
+        rm -f -- kernel-output
+    }
+    reset_kernel() { git reset --hard -q HEAD && source_apply_patches; }
+    marker=0123456789abcdef0123456789abcdef
+
+    reset_kernel
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_missing clean.calls
+    printf 'compiled upstream\n' > kernel-output
+
+    reset_kernel
+    source_kernel_prepare 1
+    cp "$KERNEL_MK" "$KERNEL_BACKUP"
+    printf '%s\n' "$marker" > "$KERNEL_MARKER"
+    printf 'hook-patched\n' > "$KERNEL_MK"
+    source_kernel_reconcile 1
+    assert_missing kernel-output
+    assert_eq "$(wc -l < clean.calls)" 1 'first ON cleans kernel only'
+    assert_file "$KERNEL_MARKER"
+
+    reset_kernel
+    source_kernel_prepare 1
+    printf 'hook-patched\n' > "$KERNEL_MK"
+    source_kernel_reconcile 1
+    assert_eq "$(wc -l < clean.calls)" 1 'same ON reuses'
+    printf 'compiled patched\n' > kernel-output
+
+    # Переход на другой checkout с сохранённой .bak от старой версии.
+    printf 'upstream-v2\n' > "$KERNEL_MK"
+    git add "$KERNEL_MK"
+    git commit -qm upstream-v2
+    reset_kernel
+    source_kernel_prepare 1
+    assert_eq "$(cat "$KERNEL_MK")" upstream-v2 'checkout replaced by stale backup'
+    assert_eq "$(cat "$KERNEL_BACKUP")" upstream-v2 'legacy hook receives the current backup'
+    grep -Fqx upstream-v1 .routerfw-vermagic.*/kernel-defaults.mk.bak || fail 'original backup lost'
+    printf 'hook-v2\n' > "$KERNEL_MK"
+    source_kernel_reconcile 1
+    assert_eq "$(wc -l < clean.calls)" 2 'new effective hook input'
+
+    reset_kernel
+    source_kernel_prepare 0
+    old_stamp=$(cat "$KERNEL_STATE")
+    FAIL_KERNEL_CLEAN=1 assert_failure 'failed kernel clean' source_kernel_reconcile 0
+    assert_file "$KERNEL_MARKER"
+    assert_file "$KERNEL_BACKUP"
+    assert_eq "$(cat "$KERNEL_STATE")" "$old_stamp" 'failed clean acknowledged'
+    source_kernel_reconcile 0
+    assert_missing "$KERNEL_MARKER"
+    assert_missing "$KERNEL_BACKUP"
+    assert_eq "$(cat "$KERNEL_MK")" upstream-v2 'OFF restores current checkout'
+    assert_eq "$(wc -l < clean.calls)" 4 'OFF retried cleanup'
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_eq "$(wc -l < clean.calls)" 4 'same OFF reuses'
+
+    # Прямой патч, без hooks.sh: добавить, снять и повторно добавить.
+    printf 'explicit echo %s\n' "$marker" > "$ROUTERFW_PATCH_SOURCE/$KERNEL_MK"
+    reset_kernel
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_eq "$(wc -l < clean.calls)" 5 'explicit patch ON'
+    rm -- "$ROUTERFW_PATCH_SOURCE/$KERNEL_MK"
+    reset_kernel
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_eq "$(cat "$KERNEL_MK")" upstream-v2 'explicit patch OFF'
+    assert_eq "$(wc -l < clean.calls)" 6 'explicit patch OFF cleans'
+    printf 'explicit echo %s\n' "$marker" > "$ROUTERFW_PATCH_SOURCE/$KERNEL_MK"
+    reset_kernel
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_eq "$(wc -l < clean.calls)" 7 'explicit patch ON again'
+
+    # Без достоверного источника не меняем и не чистим ничего.
+    rm -- "$ROUTERFW_PATCH_SOURCE/$KERNEL_MK"
+    reset_kernel
+    printf 'unknown edit\n' > "$KERNEL_MK"
+    assert_failure 'unmanaged edit' source_kernel_prepare 0
+    assert_eq "$(cat "$KERNEL_MK")" 'unknown edit' 'unmanaged edit touched'
+    reset_kernel
+    printf 'orphan backup\n' > "$KERNEL_BACKUP"
+    assert_failure 'unrecognized backup' source_kernel_prepare 0
+    grep -Fq 'src-workdir' "$TMP/err" || fail 'missing per-profile recovery'
+    assert_eq "$(cat "$KERNEL_BACKUP")" 'orphan backup' 'unrecognized backup touched'
+    rm -- "$KERNEL_BACKUP"
+    printf 'unexpected marker\n' > "$KERNEL_MARKER"
+    assert_failure 'malformed marker' source_kernel_prepare 0
+    assert_eq "$(cat "$KERNEL_MARKER")" 'unexpected marker' 'unrecognized marker touched'
+    rm -- "$KERNEL_MARKER"
+    # Миграция со старой версии: нет штампа, но есть валидный маркер
+    # и старый backup. Сборка OFF опирается на текущее дерево и сохраняет кэш.
+    rm -- "$KERNEL_STATE"
+    printf 'legacy-original\n' > "$KERNEL_BACKUP"
+    printf '%s\n' "$marker" > "$KERNEL_MARKER"
+    mkdir -p staging_dir/target-fixture/pkginfo cache
+    : > staging_dir/target-fixture/pkginfo/kernel.default.install
+    : > staging_dir/target-fixture/pkginfo/other.install
+    : > cache/preserve
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_eq "$(cat "$KERNEL_MK")" upstream-v2 'legacy OFF never restores previous checkout'
+    grep -Fqx legacy-original .routerfw-vermagic.*/kernel-defaults.mk.bak || fail 'legacy backup lost'
+    assert_missing "$KERNEL_MARKER"
+    assert_missing staging_dir/target-fixture/pkginfo/kernel.default.install
+    assert_file staging_dir/target-fixture/pkginfo/other.install
+    assert_file cache/preserve
+    assert_eq "$(wc -l < clean.calls)" 8 'legacy OFF cleans kernel'
+
+    rm -- "$KERNEL_STATE"
+    printf 'legacy override without marker\n' > "$KERNEL_MK"
+    source_kernel_pending
+    reset_kernel
+    source_kernel_prepare 0
+    FAIL_KERNEL_CLEAN=1 assert_failure 'migration clean interrupted' source_kernel_reconcile 0
+    assert_file "$KERNEL_PENDING"
+    assert_missing "$KERNEL_STATE"
+    source_kernel_pending
+    reset_kernel
+    source_kernel_prepare 0
+    source_kernel_reconcile 0
+    assert_eq "$(wc -l < clean.calls)" 10 'legacy pending survives failed cleanup'
+    assert_missing "$KERNEL_PENDING"
+    printf 'foreign trailing data\n' >> "$KERNEL_STATE"
+    assert_failure 'state with trailing data' source_kernel_prepare 0
+    rm -- "$KERNEL_STATE"
+
+    ln -s "$KERNEL_MK" "$KERNEL_MARKER"
+    assert_failure 'linked marker' source_kernel_prepare 0
+    [[ -L "$KERNEL_MARKER" ]] || fail 'linked marker touched'
+)
+grep -Fq 'source_kernel_prepare "$HOOKS_REQUESTED" || exit 1' "$ROOT/system/src_builder.sh" ||
+    fail 'missing production hook guard'
+grep -Fq 'source_kernel_reconcile "$HOOKS_EXECUTED" || exit 1' "$ROOT/system/src_builder.sh" ||
+    fail 'missing production kernel reconciliation'
+pass 'Vermagic ON/OFF preserves checkout, protects unknown inputs and retries kernel-only cleanup'
+
+
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$TMP/global.gitconfig"
 mkdir -p "$TMP/work" "$TMP/patches" "$TMP/overlay"
 export ROUTERFW_PATCH_SOURCE="$TMP/patches" ROUTERFW_FILES_SOURCE="$TMP/overlay"

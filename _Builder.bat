@@ -297,12 +297,12 @@ echo !L_INIT_SCAN!
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "$profiles = Get-ChildItem 'profiles/*.conf';" ^
     "foreach ($p in $profiles) {" ^
-    "    $content = Get-Content $p.FullName -Raw;" ^
-    "    if ($content -notmatch 'SRC_ARCH=') {" ^
+    "    $content = [IO.File]::ReadAllText($p.FullName);" ^
+    "    if ($content -cnotmatch '(?m)^[ \t]*(?:export[ \t]+)?SRC_ARCH=') {" ^
     "        $target = ''; $sub = '';" ^
-    "        if ($content -match 'SRC_TARGET=[''^\"]([^''\"\r\n]+)') { $target = $matches[1] }" ^
-    "        if ($content -match 'SRC_SUBTARGET=[''^\"]([^''\"\r\n]+)') { $sub = $matches[1] }" ^
-    "        if ($content -match 'IMAGEBUILDER_URL=.*/targets/([^/]+)/([^/]+)/') { $target = $matches[1]; $sub = $matches[2] }" ^
+    "        if ($content -cmatch '(?m)^[ \t]*(?:export[ \t]+)?SRC_TARGET=[\x22'']?([a-zA-Z0-9_.+-]+)') { $target = $matches[1] }" ^
+    "        if ($content -cmatch '(?m)^[ \t]*(?:export[ \t]+)?SRC_SUBTARGET=[\x22'']?([a-zA-Z0-9_.+-]+)') { $sub = $matches[1] }" ^
+    "        if ($content -cmatch '(?m)^[ \t]*(?:export[ \t]+)?IMAGEBUILDER_URL=.*/targets/([^/]+)/([^/]+)/') { if (-not $target) { $target = $matches[1] }; if (-not $sub) { $sub = $matches[2] } }" ^
     "        if ($target -eq '') { continue }" ^
     "        $arch = switch -Wildcard ($target) {" ^
     "            'ramips'   { 'mipsel_24kc' }" ^
@@ -417,13 +417,12 @@ if "%BUILD_MODE%"=="IMAGE" (
 
 :: 2. ОТРИСОВКА ЗАГОЛОВКА (в CLI не выводим)
 if not defined CLI_CMD (
-echo !C_GRY!┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐!C_RST!
-echo   !C_VAL!OpenWrt FW Windows Builder !VER_NUM!!C_RST! [!C_VAL!!SYS_LANG!!C_RST!]          !C_LBL!https://github.com/iqubik/routerFW!C_RST!
-echo   !L_CUR_MODE!: [!MODE_TITLE! !L_BY! !C_VAL!!CONTAINER_EXE!!C_RST!]
-echo !C_GRY!└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘!C_RST!
-echo.
-echo    !C_GRY! ID   !H_PROF!                                      !H_ARCH!          !H_RES!!C_RST!
-echo    !C_GRY!────────────────────────────────────────────────────────────────────────────────────────────────────────────────!C_RST!
+    set "frame_title=OpenWrt FW Windows Builder !VER_NUM!"
+    set "frame_tail=          !C_LBL!https://github.com/iqubik/routerFW!C_RST!"
+    set "frame_info="
+    call :PRINT_MENU_FRAME
+    echo    !C_LBL!!L_PROFILES!:!C_RST!
+    call :PRINT_PROFILE_COLUMNS
 )
 
 :: Очистка массива профилей
@@ -433,15 +432,10 @@ set "count=0"
 :: === PROFILE MIGRATION (Idempotent) ===
 :: Переименовывает PKGS -> IMAGE_PKGS и EXTRA_IMAGE_NAME -> IMAGE_EXTRA_NAME
 :: во всех профилях. Запускается при каждом сканировании, безопасно (без изменений если уже мигрировано).
-powershell -NoProfile -Command "Get-ChildItem 'profiles\*.conf' | ForEach-Object { $f=$_.FullName; $c=[IO.File]::ReadAllText($f); $changed=$false; if(($c -match '(?m)^PKGS=' -or $c -match '(?m)^#\s*PKGS=') -and $c -notmatch '(?m)^#?\s*IMAGE_PKGS='){ $c=$c -replace '(?m)^PKGS=','IMAGE_PKGS='; $c=$c -replace '(?m)^(#\s*)PKGS=','\${1}IMAGE_PKGS='; $c=$c -replace '\$PKGS\b','`$IMAGE_PKGS'; $changed=$true }; if(($c -match '(?m)^EXTRA_IMAGE_NAME=' -or $c -match '(?m)^#\s*EXTRA_IMAGE_NAME=') -and $c -notmatch '(?m)^#?\s*IMAGE_EXTRA_NAME='){ $c=$c -replace '(?m)^EXTRA_IMAGE_NAME=','IMAGE_EXTRA_NAME='; $c=$c -replace '(?m)^(#\s*)EXTRA_IMAGE_NAME=','\${1}IMAGE_EXTRA_NAME='; $changed=$true }; if($changed){ [IO.File]::WriteAllText($f,$c,[Text.UTF8Encoding]::new($false)) } }"
 
 :: 3. ЦИКЛ СКАНИРОВАНИЯ (С поддержкой словаря)
-if not defined CLI_CMD (
-echo    !C_LBL!!L_PROFILES!:!C_RST!
-echo.
-)
-rem Keep profile IDs in the same bytewise order as Bash with LC_ALL=C.
-for /f "usebackq delims=" %%f in (`powershell -NoProfile -Command "$files = [string[]]@([IO.Directory]::GetFiles('profiles', '*.conf') | ForEach-Object { [IO.Path]::GetFileName($_) }); [Array]::Sort($files, [StringComparer]::Ordinal); $files"`) do (
+rem Миграция старых ключей и чтение списка в одном PowerShell. Нумерация как в Bash с LC_ALL=C.
+for /f "usebackq tokens=1,2 delims=|" %%f in (`powershell -NoProfile -Command "Get-ChildItem 'profiles\*.conf' | ForEach-Object { $f=$_.FullName; $c=[IO.File]::ReadAllText($f); $changed=$false; if(($c -match '(?m)^PKGS=' -or $c -match '(?m)^#\s*PKGS=') -and $c -notmatch '(?m)^#?\s*IMAGE_PKGS='){ $c=$c -replace '(?m)^PKGS=','IMAGE_PKGS='; $c=$c -replace '(?m)^(#\s*)PKGS=','${1}IMAGE_PKGS='; $c=$c -replace '\$PKGS\b','$$IMAGE_PKGS'; $changed=$true }; if(($c -match '(?m)^EXTRA_IMAGE_NAME=' -or $c -match '(?m)^#\s*EXTRA_IMAGE_NAME=') -and $c -notmatch '(?m)^#?\s*IMAGE_EXTRA_NAME='){ $c=$c -replace '(?m)^EXTRA_IMAGE_NAME=','IMAGE_EXTRA_NAME='; $c=$c -replace '(?m)^(#\s*)EXTRA_IMAGE_NAME=','${1}IMAGE_EXTRA_NAME='; $changed=$true }; if($changed){ [IO.File]::WriteAllText($f,$c,[Text.UTF8Encoding]::new($false)) } }; $files = [string[]]@([IO.Directory]::GetFiles('profiles', '*.conf') | ForEach-Object { [IO.Path]::GetFileName($_) }); [Array]::Sort($files, [StringComparer]::Ordinal); foreach($name in $files){$arch=''; foreach($line in [IO.File]::ReadAllLines(('profiles\'+$name))){if($line -cmatch '^\s*(?:export\s+)?SRC_ARCH=\s*[\x22\x27]?([^\s\x22\x27#]*)'){$arch=$matches[1]}}; $name+[char]124+$arch}"`) do (
     set "p_id=%%~nf"
     set "SAFE_TOKEN=!p_id!"
     call :IS_SAFE_PROFILE_TOKEN
@@ -451,6 +445,7 @@ for /f "usebackq delims=" %%f in (`powershell -NoProfile -Command "$files = [str
     ) else (
         set /a count+=1
         set "profile[!count!]=%%~nxf"
+        set "profile[!count!].arch=%%g"
         if not exist "custom_files\!p_id!" mkdir "custom_files\!p_id!" >nul
         if not exist "custom_patches\!p_id!" mkdir "custom_patches\!p_id!" >nul
         if not exist "custom_packages\!p_id!" mkdir "custom_packages\!p_id!" >nul
@@ -470,10 +465,7 @@ set "b_all=!L_BTN_ALL!                  " & set "b_all=!b_all:~0,18!"
 set "b_clean=!L_BTN_CLEAN!              " & set "b_clean=!b_clean:~0,18!"
 set "b_wiz=!L_BTN_WIZ!                  " & set "b_wiz=!b_wiz:~0,22!"
 
-echo    !C_GRY!────────────────────────────────────────────────────────────────────────────────────────────────────────────!C_RST!
-echo    !L_LEGEND_IND!
-echo    !C_GRY!!L_LEGEND_TEXT!!C_RST!
-echo.
+call :PRINT_PROFILE_LEGEND
 echo    !C_LBL![!C_KEY!A!C_LBL!] !b_all! !C_LBL![!C_KEY!M!C_LBL!] !L_BTN_SWITCH! !C_VAL!!OPPOSITE_MODE!!C_RST!       !C_LBL![!C_KEY!E!C_LBL!] !L_BTN_EDIT!!C_RST!
 echo    !C_LBL![!C_KEY!C!C_LBL!] !b_clean! !C_LBL![!C_KEY!W!C_LBL!] !b_wiz! !C_LBL![!C_KEY!0!C_LBL!] !L_BTN_EXIT!!C_RST!
 
@@ -501,7 +493,7 @@ if /i "%choice%"=="0" (
         :: Используем локализованное прощание и зеленый цвет успеха
         echo !C_VAL!!L_EXIT_BYE!!C_RST!
         timeout /t 3 >nul 2>&1
-        exit /b
+        exit /b 0
     )
     goto MENU
 )
@@ -526,18 +518,25 @@ if /i "%choice%"=="P" (
     )
     goto MENU
 )
+rem Скрытое действие для рабочего дерева; в пакетах TestGate может отсутствовать.
+if /i "!choice!"=="T" (
+    if not exist "%~dp0testgate.bat" goto INVALID
+    if exist "%~dp0testgate.bat\" goto INVALID
+    call "%~dp0testgate.bat" --lang !SYS_LANG! <nul
+    set "testgate_continue="
+    set /p "testgate_continue=!C_LBL!!L_PRESS_ENTER! !C_RST!"
+    goto MENU
+)
 if /i "%choice%"=="S" (
     if "%BUILD_MODE%"=="SOURCE" goto INVALID
     goto APK_SCANNER_SELECTION
 )
-:: Проверка на числовой ввод
-set /a num_choice=%choice% 2>nul
-if "%num_choice%"=="0" if not "%choice%"=="0" goto INVALID
-if %num_choice% gtr %count% goto INVALID
-if %num_choice% lss 1 goto INVALID
+set "profile_input=!choice!"
+call :MATCH_PROFILE_INDEX
+if errorlevel 1 goto INVALID
 
 :: === ОДИНОЧНАЯ СБОРКА ===
-set "SELECTED_CONF=!profile[%choice%]!"
+set "SELECTED_CONF=!profile[%profile_index%]!"
 call :BUILD_ROUTINE "%SELECTED_CONF%"
 set "BUILD_STATUS=!errorlevel!"
 if defined ROUTERFW_TEST_BUILD_STATUS (
@@ -557,45 +556,22 @@ pause
 goto MENU
 
 :EDIT_PROFILE
-if not defined ROUTERFW_NO_CLS cls
-:: Используем зеленый цвет (%C_VAL%) для заголовка
-echo !C_KEY!!L_SEPARATOR!!C_RST!
-echo  %C_VAL%!L_EDIT_TITLE!%C_RST%
-echo !C_KEY!!L_SEPARATOR!!C_RST!
-echo.
-echo  !L_SEL_PROF!:
-echo.
-for /L %%i in (1,1,%count%) do (
-    echo    %C_LBL%[%C_KEY%%%i%C_LBL%]%C_RST% !profile[%%i]:.conf=!
-)
-echo.
-echo    %C_LBL%[%C_KEY%0%C_LBL%] !L_BACK!%C_RST%
-echo.
+call :SHOW_PROFILE_PICKER EDIT
 set "e_choice="
-set /p e_choice=%C_VAL%!L_CHOICE!: %C_RST%
+set /p "e_choice=   !C_LBL!!L_PROFILE_NUMBER!: !C_RST!"
 if not defined e_choice if defined CLI_CMD exit /b 1
 if "%e_choice%"=="0" (
     if defined ROUTERFW_CLI_EDIT_PICKER exit /b 0
     goto MENU
 )
-:: Числовой выбор — только десятичные цифры; не интерпретировать ввод как set /a expression.
-echo(!e_choice!| findstr /R /C:"^[0-9][0-9]*$" >nul
+set "profile_input=!e_choice!"
+call :MATCH_PROFILE_INDEX
 if errorlevel 1 (
     if defined ROUTERFW_CLI_EDIT_PICKER exit /b 1
     goto INVALID
 )
-set "n_e=0"
-set /a n_e=%e_choice% 2>nul
-if %n_e% gtr %count% (
-    if defined ROUTERFW_CLI_EDIT_PICKER exit /b 1
-    goto INVALID
-)
-if %n_e% lss 1 (
-    if defined ROUTERFW_CLI_EDIT_PICKER exit /b 1
-    goto INVALID
-)
-set "SEL_CONF=!profile[%n_e%]!"
-set "SEL_ID=!profile[%n_e%]:.conf=!"
+set "SEL_CONF=!profile[%profile_index%]!"
+set "SEL_ID=!profile[%profile_index%]:.conf=!"
 
 :EDIT_OPEN
 :: --- БЛОК ОТЛАДКИ / СОСТОЯНИЯ (DEBUG INFO) ---
@@ -705,6 +681,12 @@ if "%BUILD_MODE%"=="SOURCE" (
     pause
     goto MENU
 )
+if "!count!"=="0" (
+    echo [ERROR] !L_PROFILES!: !L_EMPTY! 1>&2
+    if defined CLI_CMD exit /b 1
+    pause
+    goto MENU
+)
 echo.
 echo === !L_MASS_START! [%BUILD_MODE%] ===
 if defined ROUTERFW_TEST_BUILD_STATUS (
@@ -763,33 +745,20 @@ goto MENU
 
 :: APK SCANNER SECTION
 :APK_SCANNER_SELECTION
-if not defined ROUTERFW_NO_CLS cls
-echo %C_CYAN%==========================================================%C_RST%
-echo  !L_APK_SELECT_PROFILE!
-echo %C_CYAN%==========================================================%C_RST%
-echo.
-for /L %%i in (1,1,%count%) do (
-    set "fname_tmp=!profile[%%i]:.conf=!"
-    echo    %C_LBL%[%C_KEY%%%i%C_LBL%]%C_RST% !fname_tmp!
-)
-echo.
-echo    %C_LBL%[%C_KEY%0%C_LBL%] !L_BACK!%C_RST%
-echo.
-set /p "s_choice=  !L_APK_PROFILE_ID!: "
-if "%s_choice%"=="0" goto MENU
-if "%s_choice%"=="" goto APK_SCANNER_SELECTION
-if %s_choice% gtr %count% goto APK_SCANNER_SELECTION
-if %s_choice% lss 1 goto APK_SCANNER_SELECTION
+call :SHOW_PROFILE_PICKER APK
+set "s_choice="
+set /p "s_choice=   !C_LBL!!L_APK_PROFILE_ID!: !C_RST!"
+if "!s_choice!"=="0" goto MENU
+set "profile_input=!s_choice!"
+call :MATCH_PROFILE_INDEX
+if errorlevel 1 goto APK_SCANNER_SELECTION
 
-set "SEL_CONF=!profile[%s_choice%]!"
+set "SEL_CONF=!profile[%profile_index%]!"
 set "SEL_ID=!SEL_CONF:.conf=!"
 
 :: Извлекаем SRC_ARCH из профиля
 set "TMP_ARCH=unknown"
-for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\!SEL_CONF!" ^| findstr "SRC_ARCH"`) do (
-    set "TMP_ARCH=%%a"
-    set "TMP_ARCH=!TMP_ARCH:"=!"
-)
+call :READ_PROFILE_ARCH "!SEL_CONF!" TMP_ARCH
 
 echo.
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; & 'system/apk_scanner.ps1' -ProfileID '!SEL_ID!' -TargetArch '!TMP_ARCH!' -Lang '!SYS_LANG!'"
@@ -803,38 +772,21 @@ goto MENU
 
 :: IMPORT IPK SECTION
 :IMPORT_IPK
-if not defined ROUTERFW_NO_CLS cls
-echo %C_LBL%==========================================================%C_RST%
-echo  !L_IMPORT_IPK_TITLE!
-echo %C_LBL%==========================================================%C_RST%
-echo.
-echo  !L_SEL_IMPORT!:
-echo.
-for /L %%i in (1,1,%count%) do (
-    set "fname_tmp=!profile[%%i]:.conf=!"
-    echo    %C_LBL%[%C_KEY%%%i%C_LBL%]%C_RST% !fname_tmp!
-)
-echo.
-echo    %C_LBL%[%C_KEY%0%C_LBL%]%C_RST% !L_BACK!
-echo.
+call :SHOW_PROFILE_PICKER IMPORT
 set "i_choice="
-set /p i_choice=%C_LBL%!L_CHOICE!: %C_RST%
+set /p "i_choice=   !C_LBL!!L_PROFILE_NUMBER!: !C_RST!"
 
-if "%i_choice%"=="0" goto MENU
-set /a n_i=%i_choice% 2>nul
-if %n_i% gtr %count% goto INVALID
-if %n_i% lss 1 goto INVALID
+if "!i_choice!"=="0" goto MENU
+set "profile_input=!i_choice!"
+call :MATCH_PROFILE_INDEX
+if errorlevel 1 goto INVALID
 
-set "SEL_CONF=!profile[%n_i%]!"
-set "SEL_ID=!profile[%n_i%]:.conf=!"
+set "SEL_CONF=!profile[%profile_index%]!"
+set "SEL_ID=!profile[%profile_index%]:.conf=!"
 
 :: Извлекаем SRC_ARCH для строгой валидации
 set "P_ARCH="
-for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\!SEL_CONF!" ^| findstr "SRC_ARCH"`) do (
-    set "VAL=%%a"
-    set "VAL=!VAL:"=!"
-    for /f "tokens=* delims= " %%b in ("!VAL!") do set "P_ARCH=%%b"
-)
+call :READ_PROFILE_ARCH "!SEL_CONF!" P_ARCH
 
 echo.
 if exist "system/import_ipk.ps1" (
@@ -851,46 +803,37 @@ goto MENU
 :: =========================================================
 :CLEAN_MENU
 if not defined ROUTERFW_NO_CLS cls
-if not defined ROUTERFW_NO_CLS color 0E
-set "MENU_SEP============================================================"
-echo %C_KEY%!MENU_SEP!%C_RST%
-echo  !L_CLEAN_TITLE! [%BUILD_MODE%]
-echo %C_KEY%!MENU_SEP!%C_RST%
-echo.
-echo  !L_CLEAN_TYPE!:
+set "frame_title=!L_CLEAN_TITLE!"
+set "frame_tail="
+set "frame_info="
+call :PRINT_MENU_FRAME
+echo    !C_LBL!!L_CLEAN_TYPE!:!C_RST!
 echo.
 
 if "%BUILD_MODE%"=="SOURCE" goto VIEW_SRC_MENU
 
 :VIEW_IMG_MENU
-echo    [1] !L_CLEAN_IMG_SDK!
-echo.
-echo    [2] !L_CLEAN_IMG_IPK!
-echo.
-echo    [3] !L_CLEAN_FULL!
+echo    !C_LBL![!C_KEY!1!C_LBL!] !L_CLEAN_IMG_SDK!!C_RST!
+echo    !C_LBL![!C_KEY!2!C_LBL!] !L_CLEAN_IMG_IPK!!C_RST!
+echo    !C_LBL![!C_KEY!3!C_LBL!] !L_CLEAN_FULL!!C_RST!
 goto VIEW_COMMON
 
 :VIEW_SRC_MENU
-echo    [1] !L_CLEAN_SRC_SOFT!
-echo.
-echo    [2] !L_CLEAN_SRC_HARD!
-echo.
-echo    [3] !L_CLEAN_SRC_DL!
-echo.
-echo    [4] !L_CLEAN_SRC_CC!
-echo.
-echo    [5] !L_CLEAN_SRC_TMP!
-echo.
-echo    [6] !L_CLEAN_FULL!
+echo    !C_LBL![!C_KEY!1!C_LBL!] !L_CLEAN_SRC_SOFT!!C_RST!
+echo    !C_LBL![!C_KEY!2!C_LBL!] !L_CLEAN_SRC_HARD!!C_RST!
+echo    !C_LBL![!C_KEY!3!C_LBL!] !L_CLEAN_SRC_DL!!C_RST!
+echo    !C_LBL![!C_KEY!4!C_LBL!] !L_CLEAN_SRC_CC!!C_RST!
+echo    !C_LBL![!C_KEY!5!C_LBL!] !L_CLEAN_SRC_TMP!!C_RST!
+echo    !C_LBL![!C_KEY!6!C_LBL!] !L_CLEAN_FULL!!C_RST!
 
 :VIEW_COMMON
 echo.
-echo    [9] !L_DOCKER_PRUNE!
-echo.
-echo    [0] !L_BACK!
+rem Пункт 9 оставляем информационным: глобальная очистка по-прежнему запрещена.
+echo    !C_GRY![9] !L_GLOBAL_PRUNE_SAFE!!C_RST!
+echo    !C_LBL![!C_KEY!0!C_LBL!] !L_BACK!!C_RST!
 echo.
 set "clean_choice="
-set /p clean_choice="!L_CHOICE!: "
+set /p "clean_choice=   !C_LBL!!L_CHOICE!:!C_VAL! ⚡ !C_RST!"
 
 if "!clean_choice!"=="" goto CLEAN_MENU
 if "!clean_choice!"=="0" goto MENU
@@ -928,26 +871,9 @@ goto SELECT_PROFILE_FOR_CLEAN
 :: =========================================================
 :SELECT_PROFILE_FOR_CLEAN
 set "CLEAN_TARGET_ALL="
-if not defined ROUTERFW_NO_CLS cls
-set "MENU_SEP============================================================"
-echo %C_KEY%!MENU_SEP!%C_RST%
-echo  !L_CLEAN_HEADER!: !CLEAN_DESC!
-echo %C_KEY%!MENU_SEP!%C_RST%
-echo.
-echo  !L_CLEAN_PROF_SEL!:
-echo.
-
-:: Выводим список профилей (используем массив из главного меню)
-for /L %%i in (1,1,%count%) do (
-    echo    [%%i] !profile[%%i]:.conf=!
-)
-echo.
-echo    [A] !L_CLEAN_ALL_PROF!
-echo    [0] !L_BACK!
-echo.
-
+call :SHOW_PROFILE_PICKER CLEAN
 set "p_choice="
-set /p p_choice="!L_CHOICE! [1-%count% / A]: "
+set /p "p_choice=   !C_LBL!!L_PROFILE_NUMBER!: !C_RST!"
 if not defined p_choice goto CLEAN_MENU
 if /i "!p_choice!"=="0" goto CLEAN_MENU
 if /i "!p_choice!"=="A" (
@@ -1102,10 +1028,12 @@ if "%TARGET_PROFILE_ID%"=="ALL" goto CLEAN_SINGLE_PROFILE_ONLY
 echo !L_CLEAN_START_CONTAINER!
 set "SELECTED_CONF=%TARGET_PROFILE_NAME%"
 set "HOST_FILES_DIR=./custom_files/%TARGET_PROFILE_ID%"
+set "HOST_PKGS_DIR=./src_packages/%TARGET_PROFILE_ID%"
+set "HOST_PATCHES_DIR=./custom_patches/%TARGET_PROFILE_ID%"
 set "HOST_OUTPUT_DIR=./firmware_output/sourcebuilder/%TARGET_PROFILE_ID%"
 set "PROJ_NAME=srcbuild_%TARGET_PROFILE_ID%"
 set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml"
-call :RUN_COMPOSE -p %PROJ_NAME% run --rm builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && if [ -f Makefile ]; then make clean; fi"
+call :RUN_COMPOSE -p %PROJ_NAME% run --rm -e "ROUTERFW_CLEAN_MISSING=!L_CLEAN_MAKEFILE_MISSING!" builder-src-openwrt /bin/bash -c "cd /home/build/openwrt && if [ -f Makefile ]; then make clean; else echo \"$ROUTERFW_CLEAN_MISSING\" >&2; exit 1; fi"
 if errorlevel 1 goto CLEAN_RUNTIME_ERROR
 goto CLEAN_RUNTIME_DONE
 
@@ -1129,6 +1057,8 @@ if "%TARGET_PROFILE_ID%"=="ALL" goto CLEAN_SINGLE_PROFILE_ONLY
 echo !L_CLEAN_START_CONTAINER!
 set "SELECTED_CONF=%TARGET_PROFILE_NAME%"
 set "HOST_FILES_DIR=./custom_files/%TARGET_PROFILE_ID%"
+set "HOST_PKGS_DIR=./src_packages/%TARGET_PROFILE_ID%"
+set "HOST_PATCHES_DIR=./custom_patches/%TARGET_PROFILE_ID%"
 set "HOST_OUTPUT_DIR=./firmware_output/sourcebuilder/%TARGET_PROFILE_ID%"
 set "PROJ_NAME=srcbuild_%TARGET_PROFILE_ID%"
 set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml"
@@ -1181,16 +1111,20 @@ echo %C_KEY%!MENU_SEP!%C_RST%
 echo  !L_WIZ_START!
 echo %C_KEY%!MENU_SEP!%C_RST%
 echo.
+set "HELPER_STATUS=1"
 if exist "system/create_profile.ps1" (
     powershell -ExecutionPolicy Bypass -File "system/create_profile.ps1"
-    echo.
-    echo !L_FINISHED!
-    pause
+    set "HELPER_STATUS=!errorlevel!"
+    if "!HELPER_STATUS!"=="0" (
+        echo !L_FINISHED!
+    ) else (
+        echo !L_EXIT_CODE_LABEL! !HELPER_STATUS!
+    )
 ) else (
     echo !L_ERR_WIZ!
-    pause
 )
-if defined CLI_CMD exit /b 0
+if defined CLI_CMD exit /b !HELPER_STATUS!
+pause
 goto MENU
 
 :INVALID
@@ -1320,9 +1254,10 @@ set "CHK_PATH=!CHK_FILE:\=\\!"
 :: 2. Ищет старый хэш (RegEx) и сохраняет его в CHK_OLD_VAL.
 :: 3. Чистит контент от строки с хэшем и сохраняет в CHK_STAGED.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$path='!CHK_PATH!'; $staged='!CHK_STAGED:\=\\!'; $oldValFile='!CHK_OLD_VAL:\=\\!'; $isPs1=[bool]($path -match '\.ps1$'); $enc=[System.Text.UTF8Encoding]::new($isPs1); $content=[IO.File]::ReadAllText($path,$enc).TrimEnd([char]13,[char]10); $eol=if($isPs1 -or $content -match \"`r`n\"){\"`r`n\"}else{\"`n\"}; $lines=@($content -split \"`r?`n\"); $oldHash=''; while($lines.Count -gt 0){$last=($lines[-1] -replace \"`r$\",''); if([string]::IsNullOrWhiteSpace($last)){$lines=$lines[0..($lines.Count-2)]}elseif($last -match 'checksum:MD5=([0-9a-fA-F]{32})'){$oldHash=$matches[1]; $lines=$lines[0..($lines.Count-2)]; if($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace(($lines[-1] -replace \"`r$\",''))){$lines=$lines[0..($lines.Count-2)]}}else{break}}; if($oldHash){[IO.File]::WriteAllText($oldValFile, $oldHash.ToLower().Trim())}; $cleaned=($lines -join $eol)+$eol; [IO.File]::WriteAllText($staged,$cleaned,$enc)" >nul 2>&1
+  "$path='!CHK_PATH!'; $staged='!CHK_STAGED:\=\\!'; $oldValFile='!CHK_OLD_VAL:\=\\!'; $isPs1=[bool]($path -match '\.ps1$'); $enc=[System.Text.UTF8Encoding]::new($isPs1); $content=[IO.File]::ReadAllText($path,$enc).TrimEnd([char]13,[char]10); $eol=if($isPs1 -or $content -match \"`r`n\"){\"`r`n\"}else{\"`n\"}; $lines=@($content -split \"`r?`n\"); $oldHash=''; while($lines.Count -gt 0){$last=($lines[-1] -replace \"`r$\",''); if([string]::IsNullOrWhiteSpace($last)){if($lines.Count -gt 1){$lines=@($lines[0..($lines.Count-2)])}else{$lines=@()}}elseif($last -match '\A\s*(?:::|#)?\s*checksum:MD5=([0-9a-fA-F]{32})\s*\z'){$oldHash=$matches[1]; if($lines.Count -gt 1){$lines=@($lines[0..($lines.Count-2)])}else{$lines=@()}; if($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace(($lines[-1] -replace \"`r$\",''))){if($lines.Count -gt 1){$lines=@($lines[0..($lines.Count-2)])}else{$lines=@()}}}else{break}}; if($oldHash){[IO.File]::WriteAllText($oldValFile, $oldHash.ToLower().Trim())}; $cleaned=($lines -join $eol)+$eol; [IO.File]::WriteAllText($staged,$cleaned,$enc)" >nul 2>&1
 
-if not exist "!CHK_STAGED!" exit /b 1
+if errorlevel 1 goto CHECKSUM_STAGE_FAILED
+if not exist "!CHK_STAGED!" goto CHECKSUM_STAGE_FAILED
 
 :: 1. Читаем СТАРЫЙ хэш (если PowerShell его нашел)
 set "OLD_HASH="
@@ -1331,18 +1266,12 @@ if exist "!CHK_OLD_VAL!" (
     del /q "!CHK_OLD_VAL!" 2>nul
 )
 
-:: 2. Считаем НОВЫЙ хэш (через certutil)
+:: Локальный .NET MD5 не зависит от языка certutil или набора модулей PS.
 set "CHK_HASH="
-for /f "skip=1 tokens=*" %%H in ('certutil -hashfile "!CHK_STAGED!" MD5 2^>nul') do (
-    if not defined CHK_HASH set "CHK_HASH=%%H"
-)
-:: Чистим пробелы (Certutil иногда выдает "ab cd 12..." или пробелы в конце)
-set "CHK_HASH=!CHK_HASH: =!"
-:: Приводим к нижнему регистру для сравнения (трюк через subs)
-for %%L in ("a=a" "b=b" "c=c" "d=d" "e=e" "f=f" "A=a" "B=b" "C=c" "D=d" "E=e" "F=f") do set "CHK_HASH=!CHK_HASH:%%~L!"
-
-:: Защита от сбоя certutil
-if not defined CHK_HASH set "CHK_HASH=d41d8cd98f00b204e9800998ecf8427e"
+for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $md5=[Security.Cryptography.MD5]::Create(); $src=[IO.File]::OpenRead($env:CHK_STAGED); try { [BitConverter]::ToString($md5.ComputeHash($src)).Replace('-','').ToLowerInvariant() } finally { $src.Dispose(); $md5.Dispose() }"`) do set "CHK_HASH=%%H"
+if "!CHK_HASH:~31,1!"=="" goto CHECKSUM_STAGE_FAILED
+if not "!CHK_HASH:~32!"=="" goto CHECKSUM_STAGE_FAILED
+for /f "delims=0123456789abcdef" %%H in ("!CHK_HASH!") do goto CHECKSUM_STAGE_FAILED
 
 :: 3. СРАВНЕНИЕ
 set "STATUS_MSG="
@@ -1366,7 +1295,12 @@ if /i "!CHK_EXT!"==".cmd" set "CHK_PREFIX=::"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$staged='!CHK_STAGED:\=\\!'; $enc=[System.Text.UTF8Encoding]::new($false); $hash='!CHK_HASH!'; $prefix='!CHK_PREFIX!'; $line=$prefix+\" checksum:MD5=\"+$hash; [IO.File]::AppendAllText($staged,$line,$enc)" >nul 2>&1
 
-copy /y "!CHK_STAGED!" "!CHK_FILE!" >nul 2>&1
+if errorlevel 1 goto CHECKSUM_STAGE_FAILED
+copy /y "!CHK_STAGED!" "!CHK_FILE!" >nul
+if errorlevel 1 (
+    del /q "!CHK_STAGED!" 2>nul
+    exit /b 1
+)
 del /q "!CHK_STAGED!" 2>nul
 
 echo   %C_GRY%-%C_RST% !L_CHKSUM_FILE! %C_VAL%!CHK_FILE!%C_RST% %C_GRY%MD5=%C_KEY%!CHK_HASH!%C_RST%!STATUS_MSG!
@@ -1378,12 +1312,21 @@ if not exist "!CHK_FILE!" exit /b 1
 set "CHK_STAGED=%TEMP%\builder_chksum_clear_%RANDOM%.tmp"
 set "CHK_PATH=!CHK_FILE:\=\\!"
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$path='!CHK_PATH!'; $staged='!CHK_STAGED:\=\\!'; $isPs1=[bool]($path -match '\.ps1$'); $enc=[System.Text.UTF8Encoding]::new($isPs1); $content=[IO.File]::ReadAllText($path,$enc).TrimEnd([char]13,[char]10); $eol=if($isPs1 -or $content -match \"`r`n\"){\"`r`n\"}else{\"`n\"}; $lines=@($content -split \"`r?`n\"); while($lines.Count -gt 0){$last=($lines[-1] -replace \"`r$\",''); if([string]::IsNullOrWhiteSpace($last)){$lines=$lines[0..($lines.Count-2)]}elseif($last -match '^\s*#?\s*checksum:MD5=[0-9a-fA-F]{32}\s*$'){$lines=$lines[0..($lines.Count-2)]; if($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace(($lines[-1] -replace \"`r$\",''))){$lines=$lines[0..($lines.Count-2)]}}else{break}}; $cleaned=($lines -join $eol)+$eol; [IO.File]::WriteAllText($staged,$cleaned,$enc)" >nul 2>&1
-if not exist "!CHK_STAGED!" exit /b 1
-copy /y "!CHK_STAGED!" "!CHK_FILE!" >nul 2>&1
+  "$path='!CHK_PATH!'; $staged='!CHK_STAGED:\=\\!'; $isPs1=[bool]($path -match '\.ps1$'); $enc=[System.Text.UTF8Encoding]::new($isPs1); $content=[IO.File]::ReadAllText($path,$enc).TrimEnd([char]13,[char]10); $eol=if($isPs1 -or $content -match \"`r`n\"){\"`r`n\"}else{\"`n\"}; $lines=@($content -split \"`r?`n\"); while($lines.Count -gt 0){$last=($lines[-1] -replace \"`r$\",''); if([string]::IsNullOrWhiteSpace($last)){if($lines.Count -gt 1){$lines=@($lines[0..($lines.Count-2)])}else{$lines=@()}}elseif($last -match '\A\s*(?:::|#)?\s*checksum:MD5=[0-9a-fA-F]{32}\s*\z'){if($lines.Count -gt 1){$lines=@($lines[0..($lines.Count-2)])}else{$lines=@()}; if($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace(($lines[-1] -replace \"`r$\",''))){if($lines.Count -gt 1){$lines=@($lines[0..($lines.Count-2)])}else{$lines=@()}}}else{break}}; $cleaned=($lines -join $eol)+$eol; [IO.File]::WriteAllText($staged,$cleaned,$enc)" >nul 2>&1
+if errorlevel 1 goto CHECKSUM_STAGE_FAILED
+if not exist "!CHK_STAGED!" goto CHECKSUM_STAGE_FAILED
+copy /y "!CHK_STAGED!" "!CHK_FILE!" >nul
+if errorlevel 1 (
+    del /q "!CHK_STAGED!" 2>nul
+    exit /b 1
+)
 del /q "!CHK_STAGED!" 2>nul
 echo   %C_GRY%-%C_RST% !L_CHKSUM_FILE! %C_VAL%!CHK_FILE!%C_RST% %C_GRY%MD5=%C_ERR%!L_CHKSUM_CLEARED!%C_RST%
 exit /b 0
+
+:CHECKSUM_STAGE_FAILED
+if exist "!CHK_STAGED!" del /q "!CHK_STAGED!" 2>nul
+exit /b 1
 
 :CLI_CHECKSUM_ALL
 if not exist "_unpacker.bat" (
@@ -1399,10 +1342,9 @@ for /f "tokens=*" %%F in ('findstr "BEGIN_B64_" _unpacker.bat 2^>nul') do (
     for /f "tokens=* delims= " %%a in ("!line!") do set "line=%%a"
     if exist "!line!" (
         call :ADD_CHECKSUM_TO_FILE "!line!"
-        if not errorlevel 1 (
-            set /a CHK_N+=1
-            if "!WAS_CHANGED!"=="1" set /a CHK_C+=1
-        )
+        if errorlevel 1 exit /b 1
+        set /a CHK_N+=1
+        if "!WAS_CHANGED!"=="1" set /a CHK_C+=1
     )
 )
 echo !C_OK!!L_CHKSUM_DONE! !CHK_N! !C_LBL!!L_CHKSUM_CHANGED! !CHK_C!!C_RST!
@@ -1420,9 +1362,7 @@ if not exist "!CHK_TARGET!" (
     exit /b 1
 )
 call :ADD_CHECKSUM_TO_FILE "!CHK_TARGET!"
-set "CHK_HASH="
-for /f "tokens=*" %%a in ('findstr "checksum:MD5=" "!CHK_TARGET!" 2^>nul') do set "CHK_HASH=%%a"
-set "CHK_HASH=!CHK_HASH:*checksum:MD5=!"
+if errorlevel 1 exit /b 1
 echo !C_OK!!L_CHKSUM_PROFILE_OK!!C_RST! !C_VAL!!CHK_TARGET!!C_RST! !C_GRY!MD5=!CHK_HASH!!C_RST!
 exit /b 0
 
@@ -1441,6 +1381,7 @@ if not exist "!CHK_TARGET!" (
     exit /b 1
 )
 call :CLEAR_CHECKSUM_FROM_FILE "!CHK_TARGET!"
+if errorlevel 1 exit /b 1
 echo !C_OK!!L_CHKSUM_CLEARED!!C_RST! !C_VAL!!CHK_TARGET!!C_RST!
 exit /b 0
 
@@ -1453,6 +1394,7 @@ set "CHK_N=0"
 echo %C_LBL%[CHECKSUM CLEAR]%C_RST% !L_CHKSUM_CLEAR_START!
 :: Очищаем сам распаковщик
 call :CLEAR_CHECKSUM_FROM_FILE "_unpacker.bat"
+if errorlevel 1 exit /b 1
 set /a CHK_N+=1
 
 :: Очищаем все файлы, зарегистрированные в проекте
@@ -1462,7 +1404,8 @@ for /f "tokens=*" %%F in ('findstr "BEGIN_B64_" _unpacker.bat 2^>nul') do (
     for /f "tokens=* delims= " %%a in ("!line!") do set "line=%%a"
     if exist "!line!" (
         call :CLEAR_CHECKSUM_FROM_FILE "!line!"
-        if not errorlevel 1 set /a CHK_N+=1
+        if errorlevel 1 exit /b 1
+        set /a CHK_N+=1
     )
 )
 echo !C_OK!!L_CHKSUM_CLEAR_DONE! !CHK_N!!C_RST!
@@ -1772,6 +1715,15 @@ if errorlevel 1 (
 set "SAFE_TOKEN="
 exit /b 0
 
+:MATCH_PROFILE_INDEX
+rem Сравнение с номерами, а не арифметика set /a: 010 означает 10.
+set "profile_index="
+if not defined profile_input exit /b 1
+if not "!profile_input:~6!"=="" exit /b 1
+for /L %%z in (1,1,5) do if "!profile_input:~0,1!"=="0" if not "!profile_input:~1!"=="" set "profile_input=!profile_input:~1!"
+for /L %%i in (1,1,%count%) do if "%%i"=="!profile_input!" set "profile_index=%%i"
+if not defined profile_index exit /b 1
+exit /b 0
 :CLI_RESOLVE_PROFILE
 set "SELECTED_CONF="
 if "!CLI_ARG1!"=="" (
@@ -1784,12 +1736,9 @@ if "!cli_trim!"=="" (
     echo !L_CLI_ERR_PROFILE_REQUIRED!
     exit /b 1
 )
-rem Compare text to known decimal indices, never evaluate a user argument.
-if "!cli_trim:~6!"=="" (
-    set "cli_n=!cli_trim!"
-    for /L %%z in (1,1,5) do if "!cli_n:~0,1!"=="0" if not "!cli_n:~1!"=="" set "cli_n=!cli_n:~1!"
-    for /L %%i in (1,1,%count%) do if "%%i"=="!cli_n!" set "SELECTED_CONF=!profile[%%i]!"
-)
+set "profile_input=!cli_trim!"
+call :MATCH_PROFILE_INDEX
+if not errorlevel 1 set "SELECTED_CONF=!profile[%profile_index%]!"
 if defined SELECTED_CONF (
     call :VALIDATE_SELECTED_CONF
     if errorlevel 1 exit /b 1
@@ -1871,17 +1820,15 @@ if not defined SELECTED_CONF exit /b 1
 set "SEL_CONF=!SELECTED_CONF!"
 set "SEL_ID=!SELECTED_CONF:.conf=!"
 set "P_ARCH="
-for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\!SEL_CONF!" ^| findstr "SRC_ARCH"`) do (
-    set "VAL=%%a"
-    set "VAL=!VAL:"=!"
-    for /f "tokens=* delims= " %%b in ("!VAL!") do set "P_ARCH=%%b"
-)
-if exist "system/import_ipk.ps1" (
-    powershell -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; & 'system/import_ipk.ps1' -ProfileID '!SEL_ID!' -TargetArch '!P_ARCH!'"
-) else (
+call :READ_PROFILE_ARCH "!SEL_CONF!" P_ARCH
+if not exist "system/import_ipk.ps1" (
     echo !C_KEY!!L_ERR_PS1_IPK!
+    exit /b 1
 )
-exit /b 0
+set "ROUTERFW_CONTAINER_RUNTIME=!CONTAINER_EXE!"
+powershell -ExecutionPolicy Bypass -File "system/import_ipk.ps1" -ProfileID "!SEL_ID!" -TargetArch "!P_ARCH!"
+exit /b !errorlevel!
+
 
 :CLI_CLEAN
 set "CLEAN_TARGET_ALL="
@@ -1934,35 +1881,16 @@ goto CONFIRM_CLEAN
 :: =========================================================
 :MENUCONFIG_SELECTION
 if not "%BUILD_MODE%"=="SOURCE" goto MENU
-if not defined ROUTERFW_NO_CLS cls
-set "MENU_SEP============================================================"
-echo %C_KEY%!MENU_SEP!%C_RST%
-echo  %C_KEY%!L_K_TITLE!%C_RST%
-echo %C_KEY%!MENU_SEP!%C_RST%
-echo.
-echo  !L_K_DESC!: %C_LBL%firmware_output\sourcebuilder\%C_VAL%[PROFILE_ID]%C_RST%
-echo.
-echo  !L_K_SEL!:
-echo.
-
-for /L %%i in (1,1,%count%) do (
-    echo    [%%i] !profile[%%i]:.conf=!
-)
-echo.
-echo    [0] !L_BACK!
-echo.
-
+call :SHOW_PROFILE_PICKER MENUCONFIG
 set "k_choice="
-set /p k_choice="!L_CHOICE!: "
+set /p "k_choice=   !C_LBL!!L_PROFILE_NUMBER!: !C_RST!"
 
-if "%k_choice%"=="" goto MENUCONFIG_SELECTION
-if "%k_choice%"=="0" goto MENU
+if "!k_choice!"=="0" goto MENU
+set "profile_input=!k_choice!"
+call :MATCH_PROFILE_INDEX
+if errorlevel 1 goto MENUCONFIG_SELECTION
 
-set /a num_k_choice=%k_choice% 2>nul
-if %num_k_choice% gtr %count% goto MENUCONFIG_SELECTION
-if %num_k_choice% lss 1 goto MENUCONFIG_SELECTION
-
-call :EXEC_MENUCONFIG "!profile[%k_choice%]!"
+call :EXEC_MENUCONFIG "!profile[%profile_index%]!"
 goto MENU
 
 :EXEC_MENUCONFIG
@@ -1976,11 +1904,7 @@ echo.
 echo !L_K_SETUP! %PROFILE_ID%...
 
 :: 1. Определение версии
-for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\%CONF_FILE%" ^| findstr /R /C:"^ *%TARGET_VAR% *="`) do (
-    set "VAL=%%a"
-    set "VAL=!VAL:"=!"
-    for /f "tokens=* delims= " %%b in ("!VAL!") do set "TARGET_VAL=%%b"
-)
+call :READ_PROFILE_VALUE "%CONF_FILE%" "%TARGET_VAR%" TARGET_VAL
 echo "!TARGET_VAL!" | findstr /C:"/19." >nul && set IS_LEGACY=1
 echo "!TARGET_VAL!" | findstr /C:"/18." >nul && set IS_LEGACY=1
 echo "!TARGET_VAL!" | findstr /C:"/17." >nul && set IS_LEGACY=1
@@ -1991,6 +1915,7 @@ set "REL_OUT_PATH=./firmware_output/sourcebuilder/%PROFILE_ID%"
 set "PROJ_NAME=srcbuild_%PROFILE_ID%"
 set "HOST_FILES_DIR=./custom_files/%PROFILE_ID%"
 set "HOST_PKGS_DIR=./src_packages/%PROFILE_ID%"
+set "HOST_PATCHES_DIR=./custom_patches/%PROFILE_ID%"
 set "HOST_OUTPUT_DIR=%REL_OUT_PATH%"
 set "WIN_OUT_PATH=%REL_OUT_PATH:./=%"
 set "WIN_OUT_PATH=%WIN_OUT_PATH:/=\%"
@@ -2028,6 +1953,19 @@ echo #^!/bin/bash > "%RUNNER_SCRIPT%"
 echo set -e >> "%RUNNER_SCRIPT%"
 echo export HOME=/home/build >> "%RUNNER_SCRIPT%"
 echo cd /home/build/openwrt >> "%RUNNER_SCRIPT%"
+echo # BEGIN MENUCONFIG WORKDIR >> "%RUNNER_SCRIPT%"
+echo source /routerfw-lang/helper.sh >> "%RUNNER_SCRIPT%"
+echo hui_init "$SYS_LANG" build >> "%RUNNER_SCRIPT%"
+echo exec 9^<. >> "%RUNNER_SCRIPT%"
+echo flock -n 9 ^|^| { echo "[SOURCE ERROR] $(hui Sb_InUse)" ^>^&2; exit 1; } >> "%RUNNER_SCRIPT%"
+echo [ -f Makefile ] ^|^| { >> "%RUNNER_SCRIPT%"
+echo     other=$(find . -mindepth 1 -maxdepth 1 -not -name dl -print -quit) ^|^| exit 1 >> "%RUNNER_SCRIPT%"
+echo     if [ -n "$other" ]; then >> "%RUNNER_SCRIPT%"
+echo         echo "[SOURCE SAFETY] $(hui Sb_OriginHint)" ^>^&2 >> "%RUNNER_SCRIPT%"
+echo         exit 1 >> "%RUNNER_SCRIPT%"
+echo     fi >> "%RUNNER_SCRIPT%"
+echo } >> "%RUNNER_SCRIPT%"
+echo # END MENUCONFIG WORKDIR >> "%RUNNER_SCRIPT%"
 echo # Save the existing worktree configuration. Menuconfig never commits it directly. >> "%RUNNER_SCRIPT%"
 echo ORIGINAL_CONFIG_TMP=$(mktemp /tmp/routerfw-menuconfig-config.XXXXXX) >> "%RUNNER_SCRIPT%"
 echo HAD_ORIGINAL_CONFIG=0 >> "%RUNNER_SCRIPT%"
@@ -2054,7 +1992,6 @@ echo if [ -f "Makefile" ]; then >> "%RUNNER_SCRIPT%"
 echo     echo '[GIT] Makefile' >> "%RUNNER_SCRIPT%"
 echo else >> "%RUNNER_SCRIPT%"
 echo     printf '[GIT] %%s\n' '!L_MC_INIT_GIT!' >> "%RUNNER_SCRIPT%"
-echo     rm -rf .git >> "%RUNNER_SCRIPT%"
 echo     echo "[GIT] SRC_REPO=$SRC_REPO" >> "%RUNNER_SCRIPT%"
 echo     echo "[GIT] SRC_BRANCH=$SRC_BRANCH" >> "%RUNNER_SCRIPT%"
 echo     git config --global --add safe.directory /home/build/openwrt >> "%RUNNER_SCRIPT%"
@@ -2095,7 +2032,7 @@ echo     echo "CONFIG_TARGET_$SRC_TARGET=y" ^> .config >> "%RUNNER_SCRIPT%"
 echo     echo "CONFIG_TARGET_${SRC_TARGET}_${SRC_SUBTARGET}=y" ^>^> .config >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo     # FIX: Check if DEVICE is already set in SRC_EXTRA_CONFIG to avoid conflict >> "%RUNNER_SCRIPT%"
-echo     if echo "$SRC_EXTRA_CONFIG" ^| grep -q "CONFIG_TARGET_.*_DEVICE_"; then >> "%RUNNER_SCRIPT%"
+echo     if printf '%%b\n' "$SRC_EXTRA_CONFIG" ^| sed 's/\r$//' ^| grep -Eq '^^CONFIG_TARGET_[^^=[:space:]]+_DEVICE_[^^=[:space:]]+=y$'; then >> "%RUNNER_SCRIPT%"
 echo         printf '[CONFIG] %%s\n' '!L_MC_EXPLICIT_DEVICE!' >> "%RUNNER_SCRIPT%"
 echo     else >> "%RUNNER_SCRIPT%"
 echo         # Use TARGET_PROFILE as-is: OpenWrt Kconfig device IDs use hyphens >> "%RUNNER_SCRIPT%"
@@ -2115,14 +2052,32 @@ echo     if [ -n "$ROOTFS_SIZE" ]; then echo "CONFIG_TARGET_ROOTFS_PARTSIZE=$ROO
 echo     if [ -n "$KERNEL_SIZE" ]; then echo "CONFIG_TARGET_KERNEL_PARTSIZE=$KERNEL_SIZE" ^>^> .config; fi >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo     if [ -n "$SRC_EXTRA_CONFIG" ]; then >> "%RUNNER_SCRIPT%"
-echo         printf "%%s\n" "$SRC_EXTRA_CONFIG" ^| sed 's/\r$//' ^>^> .config >> "%RUNNER_SCRIPT%"
+echo         printf "%%b\n" "$SRC_EXTRA_CONFIG" ^| sed 's/\r$//' ^>^> .config >> "%RUNNER_SCRIPT%"
 echo     fi >> "%RUNNER_SCRIPT%"
 echo fi >> "%RUNNER_SCRIPT%"
 echo # Cache policy matches the Source Builder and Linux Menuconfig. >> "%RUNNER_SCRIPT%"
 echo sed -i -e '/^^CONFIG_DEVEL=/d' -e '/^^# CONFIG_DEVEL is not set$/d' -e '/^^CONFIG_CCACHE=/d' -e '/^^# CONFIG_CCACHE is not set$/d' -e '/^^CONFIG_CCACHE_DIR=/d' -e '/^^# CONFIG_CCACHE_DIR is not set$/d' .config >> "%RUNNER_SCRIPT%"
-echo printf '%%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' 'CONFIG_CCACHE_DIR="/ccache"' ^>^> .config >> "%RUNNER_SCRIPT%"
+echo # BEGIN MENUCONFIG CCACHE >> "%RUNNER_SCRIPT%"
+echo # На старых ветках путь к CCache задают оба make-файла, а не Kconfig. >> "%RUNNER_SCRIPT%"
+echo # Исключение допустимо лишь при двух известных привязках и отсутствии символа. >> "%RUNNER_SCRIPT%"
+echo MC_CCACHE_LEGACY=0 >> "%RUNNER_SCRIPT%"
+echo if [ -f config/Config-devel.in ] ^&^& >> "%RUNNER_SCRIPT%"
+echo     awk '$1 == "config" ^&^& $2 == "CCACHE_DIR" { exit 1 }' config/Config-devel.in ^&^& >> "%RUNNER_SCRIPT%"
+echo     grep -Fq ': export CCACHE_DIR:=$(STAGING_DIR)/ccache)' include/package.mk ^&^& >> "%RUNNER_SCRIPT%"
+echo     grep -Fq ': export CCACHE_DIR:=$(STAGING_DIR_HOST)/ccache)' include/host-build.mk; then >> "%RUNNER_SCRIPT%"
+echo     MC_CCACHE_LEGACY=1 >> "%RUNNER_SCRIPT%"
+echo fi >> "%RUNNER_SCRIPT%"
+echo printf '%%s\n' 'CONFIG_DEVEL=y' 'CONFIG_CCACHE=y' ^>^> .config >> "%RUNNER_SCRIPT%"
+echo if [ "$MC_CCACHE_LEGACY" = 0 ]; then printf '%%s\n' 'CONFIG_CCACHE_DIR="/ccache"' ^>^> .config; fi >> "%RUNNER_SCRIPT%"
 echo make defconfig >> "%RUNNER_SCRIPT%"
-echo if grep -qx 'CONFIG_DEVEL=y' .config ^&^& grep -qx 'CONFIG_CCACHE=y' .config ^&^& grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; then :; else printf '[CONFIG ERROR] %%s\n' '!L_MC_CCACHE_FAILED!' ^>^&2; exit 1; fi >> "%RUNNER_SCRIPT%"
+echo if grep -qx 'CONFIG_DEVEL=y' .config ^&^& grep -qx 'CONFIG_CCACHE=y' .config ^&^& >> "%RUNNER_SCRIPT%"
+echo     { [ "$MC_CCACHE_LEGACY" = 1 ] ^|^| grep -qx 'CONFIG_CCACHE_DIR="/ccache"' .config; }; then >> "%RUNNER_SCRIPT%"
+echo     : >> "%RUNNER_SCRIPT%"
+echo else >> "%RUNNER_SCRIPT%"
+echo     printf '[CONFIG ERROR] %%s\n' '!L_MC_CCACHE_FAILED!' ^>^&2 >> "%RUNNER_SCRIPT%"
+echo     exit 1 >> "%RUNNER_SCRIPT%"
+echo fi >> "%RUNNER_SCRIPT%"
+echo # END MENUCONFIG CCACHE >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 echo # --- 4. Menuconfig --- >> "%RUNNER_SCRIPT%"
 echo printf '[START] %%s\n' '!L_MC_LAUNCH!' >> "%RUNNER_SCRIPT%"
@@ -2187,26 +2142,20 @@ if exist "%WIN_OUT_PATH%\manual_config" (
     set "m_apply=N"
     set /p "m_apply=!L_K_MOVE_ASK! "
 
+    set "archive_name=discarded_config_!ts!.bak"
     if /i "!m_apply!"=="Y" (
         echo !L_K_SYNC!
-        powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $p='profiles\%CONF_FILE%'; $m='%WIN_OUT_PATH%\manual_config'; $n=Get-Content -LiteralPath $m -Encoding UTF8 | Where-Object {$_.Trim() -ne ''} | ForEach-Object { $_.Trim() -replace [char]39, ([char]39+[char]92+[char]39+[char]39) }; if ($n) { $old=Get-Content -LiteralPath $p -Encoding UTF8 -Raw; $v='SRC_EXTRA_CONFIG=' + [char]39 + ($n -join [char]10) + [char]39; $q=[char]39 + '|' + [char]34; $reg='(?ms)SRC_EXTRA_CONFIG\s*=\s*(' + $q + ').*?\1'; if ($old -match $reg) { $f=$old -replace $reg, $v } elseif ($old -match 'SRC_EXTRA_CONFIG=') { $f=$old -replace '(?ms)SRC_EXTRA_CONFIG=.*', $v } else { $f=$old.Trim() + [char]13 + [char]10 + [char]13 + [char]10 + $v + [char]13 + [char]10 }; [IO.File]::WriteAllText($p, $f, [System.Text.UTF8Encoding]::new($false)) }"
-        if errorlevel 1 (
-            echo !L_R_ERR! 1>&2
-            if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
-            if not defined CLI_CMD pause
-            exit /b 1
-        )
-        echo !L_K_MOVE_OK!
-        :: Сохраняем архив примененных настроек
-        set "applied_filename=applied_config_!ts!.bak"
-        move /y "%WIN_OUT_PATH%\manual_config" "%WIN_OUT_PATH%\!applied_filename!" >nul
-        echo !L_K_ARCHIVED! !WIN_OUT_PATH!\!applied_filename!
-    ) else (
-        :: Сохраняем архив отмененных настроек
-        set "discarded_filename=discarded_config_!ts!.bak"
-        move /y "%WIN_OUT_PATH%\manual_config" "%WIN_OUT_PATH%\!discarded_filename!" >nul
-        echo !L_K_ARCHIVED! !WIN_OUT_PATH!\!discarded_filename!
+        set "archive_name=applied_config_!ts!.bak"
     )
+    powershell -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $tag='::PSMENU:'; $body=[IO.File]::ReadAllLines('_Builder.bat') | Where-Object { $_.StartsWith($tag) } | ForEach-Object { $_.Substring($tag.Length) }; if (-not $body) { exit 1 }; & ([ScriptBlock]::Create(($body -join [Environment]::NewLine)))"
+    if errorlevel 1 (
+        echo !L_R_ERR! SRC_EXTRA_CONFIG: profiles\!CONF_FILE! / !WIN_OUT_PATH!\manual_config 1>&2
+        if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
+        if not defined CLI_CMD pause
+        exit /b 1
+    )
+    if /i "!m_apply!"=="Y" echo !L_K_MOVE_OK!
+    echo !L_K_ARCHIVED! !WIN_OUT_PATH!\!archive_name!
     echo %C_KEY%!L_SEPARATOR!%C_RST%
 )
 if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
@@ -2215,6 +2164,39 @@ echo !L_FINISHED!
 if not defined CLI_CMD pause
 exit /b 0
 
+::PSMENU:$ErrorActionPreference = 'Stop'
+::PSMENU:$path = [IO.Path]::GetFullPath((Join-Path 'profiles' $env:CONF_FILE))
+::PSMENU:$manual = [IO.Path]::GetFullPath((Join-Path $env:WIN_OUT_PATH 'manual_config'))
+::PSMENU:$backup = Join-Path $env:WIN_OUT_PATH $env:archive_name
+::PSMENU:if (Test-Path -LiteralPath $backup) { throw $backup }
+::PSMENU:if ($env:m_apply -eq 'Y') {
+::PSMENU:    # Только одно активное присваивание. Не исполняем профиль и не интерпретируем символы замены regex.
+::PSMENU:    $utf8 = [Text.UTF8Encoding]::new($false,$true)
+::PSMENU:    foreach ($file in @($path,$manual)) {
+::PSMENU:        if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint) { throw $file }
+::PSMENU:    }
+::PSMENU:    $old = [IO.File]::ReadAllText($path,$utf8)
+::PSMENU:    $value = [IO.File]::ReadAllText($manual,$utf8).Replace([string][char]13,'').TrimEnd([char]10)
+::PSMENU:    if (-not $old -or -not $value.Trim() -or $value.Contains([char]0) -or $old.Contains([char]0)) { throw $manual }
+::PSMENU:    $q = [string][char]39
+::PSMENU:    $block = 'SRC_EXTRA_CONFIG=' + $q + $value.Replace($q,($q + '\' + $q + $q)) + $q
+::PSMENU:    $keys = [regex]::Matches($old,'(?m)^[^#\r\n]*\bSRC_EXTRA_CONFIG[ \t]*=')
+::PSMENU:    if ($keys.Count) {
+::PSMENU:        $match = [regex]::Match($old,'(?m)^([ \t]*(?:export[ \t]+)?)SRC_EXTRA_CONFIG=(?:\x27(?:[^\x27]|\x27\\\x27\x27)*\x27|\x22(?:[^\x22\\]|\\[\s\S])*\x22|[a-zA-Z0-9_.:+-]*)(?=[ \t]*(?:#[^\r\n]*)?\r?$)')
+::PSMENU:        if ($keys.Count -ne 1 -or -not $match.Success) { throw 'SRC_EXTRA_CONFIG' }
+::PSMENU:        $new = $old.Substring(0,$match.Index) + $match.Groups[1].Value + $block + $old.Substring($match.Index + $match.Length)
+::PSMENU:    } else {
+::PSMENU:        $new = $old + [char]10 + $block + [char]10
+::PSMENU:    }
+::PSMENU:    $tmp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+::PSMENU:    try {
+::PSMENU:        [IO.File]::WriteAllText($tmp,$new,$utf8)
+::PSMENU:        [IO.File]::Replace($tmp,$path,[System.Management.Automation.Language.NullString]::Value)
+::PSMENU:    } finally {
+::PSMENU:        if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) }
+::PSMENU:    }
+::PSMENU:}
+::PSMENU:[IO.File]::Move($manual,$backup)
 :: =========================================================
 ::  CORE BUILDER LOGIC
 :: =========================================================
@@ -2230,11 +2212,7 @@ echo !L_P_PROC! !H_PROF!: %CONF_FILE%
 echo !L_P_MODE!  %BUILD_MODE%
 
 :: 1. ИЗВЛЕЧЕНИЕ ПЕРЕМЕННОЙ
-for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\%CONF_FILE%" ^| findstr /R /C:"^ *%TARGET_VAR% *="`) do (
-    set "VAL=%%a"
-    set "VAL=!VAL:"=!"
-    for /f "tokens=* delims= " %%b in ("!VAL!") do set "TARGET_VAL=%%b"
-)
+call :READ_PROFILE_VALUE "%CONF_FILE%" "%TARGET_VAR%" TARGET_VAL
 if "%TARGET_VAL%"=="" (
     echo !L_P_SKIP! %TARGET_VAR% !L_ERR_VAR_NF!
     echo !L_ERR_SKIP!
@@ -2272,8 +2250,14 @@ if "%BUILD_MODE%"=="IMAGE" (
 )
 call :SET_COMPOSE_FILE_ARGS "!COMPOSE_BASE!"
 
-:: Создаем папку
-if not exist "%REL_OUT_PATH%" mkdir "%REL_OUT_PATH%"
+rem Обязательные каталоги проверяем только для выбранного режима.
+call :REQUIRE_BUILD_DIR "%REL_OUT_PATH%" || exit /b 1
+call :REQUIRE_BUILD_DIR "%HOST_PKGS_DIR%" || exit /b 1
+if "%BUILD_MODE%"=="SOURCE" (
+    call :REQUIRE_BUILD_DIR "%HOST_PATCHES_DIR%" || exit /b 1
+)
+call :REQUIRE_BUILD_DIR "custom_files\%PROFILE_ID%\etc\uci-defaults" || exit /b 1
+call :CREATE_PERMS_SCRIPT "%PROFILE_ID%" || exit /b 1
 echo !L_P_LAUNCH! %PROFILE_ID%
 echo !L_INFO!   !L_P_TARGET!: !TARGET_VAL!
 echo !L_INFO!   !L_P_SERVICE!: %SERVICE_NAME%
@@ -2291,10 +2275,7 @@ if "%BUILD_MODE%"=="IMAGE" (
         if defined APK_FOUND (
             rem Извлекаем SRC_ARCH из профиля для сканера
             set "TMP_ARCH=unknown"
-            for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\%CONF_FILE%" ^| findstr "SRC_ARCH"`) do (
-                set "TMP_ARCH=%%a"
-                set "TMP_ARCH=!TMP_ARCH:"=!"
-            )
+            call :READ_PROFILE_ARCH "%CONF_FILE%" TMP_ARCH
             echo.
             echo [*] !L_APK_FOUND!
             if defined ROUTERFW_BATCH_BAT (
@@ -2492,7 +2473,7 @@ if defined IB_ARCHIVE (
     set "ib_update=N"
     set /p "ib_update=!L_IB_UPDATE_PROMPT! "
     if /i "!ib_update!"=="y" (
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $pf='profiles/%~1'; $lines=Get-Content -LiteralPath $pf -Encoding UTF8; $newLine='IMAGEBUILDER_URL='+[char]34+$env:IB_ARCHIVE+[char]34; $activeIndex=$null; for($i=0;$i -lt $lines.Count;$i++){ if($lines[$i].Trim() -like 'IMAGEBUILDER_URL=*'){ $activeIndex=$i } }; if($activeIndex -ne $null){ $lines[$activeIndex]='#'+$lines[$activeIndex]; $lines=@($lines[0..$activeIndex])+@($newLine)+@($lines | Select-Object -Skip ($activeIndex+1)) } else { $lines+=$newLine }; [System.IO.File]::WriteAllLines($pf,$lines,[System.Text.UTF8Encoding]::new($false))"
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $pf='profiles/%~1'; $lines=[IO.File]::ReadAllLines($pf,[Text.Encoding]::UTF8); if ($lines -cmatch '^\s*(?:export\s+)?IMAGEBUILDER_SHA256\s*='){ Write-Host $env:L_IB_UPDATE_PINNED; exit 2 }; $newLine='IMAGEBUILDER_URL='+[char]34+$env:IB_ARCHIVE+[char]34; $activeIndex=$null; for($i=0;$i -lt $lines.Count;$i++){ if($lines[$i].Trim() -like 'IMAGEBUILDER_URL=*'){ $activeIndex=$i } }; if($activeIndex -ne $null){ $lines[$activeIndex]='#'+$lines[$activeIndex]; $lines=@($lines[0..$activeIndex])+@($newLine)+@($lines | Select-Object -Skip ($activeIndex+1)) } else { $lines+=$newLine }; [System.IO.File]::WriteAllLines($pf,$lines,[System.Text.UTF8Encoding]::new($false))"
         if not errorlevel 1 echo !L_IB_UPDATE_OK!
     )
 )
@@ -2502,6 +2483,95 @@ exit /b 0
 :: =========================================================
 ::  HELPERS
 :: =========================================================
+:PRINT_PROFILE_COLUMNS
+setlocal
+rem Одинаковые ширины с PRINT_PROFILE_ROW. В заголовках ZH каждый иероглиф занимает две ячейки.
+set "col_name=!H_PROF!                                                  "
+set "col_arch=!H_ARCH!                            "
+set "col_name=!col_name:~0,50!"
+set "col_arch=!col_arch:~0,28!"
+if /i "!SYS_LANG!"=="ZH" (
+    set "col_name=!col_name:~0,48!"
+    set "col_arch=!col_arch:~0,26!"
+)
+echo.
+echo    !C_GRY! ID  !col_name! !col_arch! !H_RES!!C_RST!
+echo    !C_GRY!────────────────────────────────────────────────────────────────────────────────────────────────────────────!C_RST!
+endlocal
+exit /b 0
+
+:PRINT_PROFILE_LEGEND
+echo    !C_GRY!────────────────────────────────────────────────────────────────────────────────────────────────────────────!C_RST!
+echo    !L_LEGEND_IND!
+echo    !C_GRY!!L_LEGEND_TEXT!!C_RST!
+echo.
+exit /b 0
+
+:PRINT_MENU_FRAME
+rem Общая рамка и строка режима у главного экрана и всех подменю.
+setlocal EnableDelayedExpansion
+set "frame_engine="
+if defined CONTAINER_EXE set "frame_engine= !L_BY! !C_VAL!!CONTAINER_EXE!!C_RST!"
+echo !C_GRY!┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐!C_RST!
+echo   !C_VAL!!frame_title!!C_RST! [!C_VAL!!SYS_LANG!!C_RST!]!frame_tail!
+echo   !L_CUR_MODE!: [!MODE_TITLE!!frame_engine!]
+if defined frame_info echo   !frame_info!
+echo !C_GRY!└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘!C_RST!
+endlocal
+exit /b 0
+
+:SHOW_PROFILE_PICKER
+rem Только представление: не пересобираем список, не запускаем скрипты профиля и не меняем выбор.
+rem У CLI edit без номера та же таблица, но среда контейнеров может быть ещё не выбрана.
+setlocal EnableDelayedExpansion
+if not defined ROUTERFW_NO_CLS cls
+set "picker_hint="
+set "picker_info="
+set "picker_all="
+if "%~1"=="EDIT" (
+    set "picker_title=!L_EDIT_TITLE!"
+    set "picker_hint=!L_SEL_PROF!"
+)
+if "%~1"=="APK" set "picker_title=!L_APK_SELECT_PROFILE!"
+if "%~1"=="IMPORT" (
+    set "picker_title=!L_IMPORT_IPK_TITLE!"
+    set "picker_hint=!L_SEL_IMPORT!"
+)
+if "%~1"=="MENUCONFIG" (
+    set "picker_title=!L_K_TITLE!"
+    set "picker_hint=!L_K_SEL!"
+    set "picker_info=!L_K_DESC!: !C_LBL!firmware_output\sourcebuilder\!C_VAL![PROFILE_ID]!C_RST!"
+)
+if "%~1"=="CLEAN" (
+    set "picker_title=!L_CLEAN_HEADER!"
+    set "picker_hint=!L_CLEAN_PROF_SEL!"
+    set "picker_info=!CLEAN_DESC!"
+    rem Для make clean и очистки tmp разрешён только один профиль. Обработчик также проверяет ввод.
+    if not "!CLEAN_TYPE!"=="SRC_SOFT" if not "!CLEAN_TYPE!"=="SRC_TMP" set "picker_all=1"
+)
+set "frame_title=!picker_title!"
+set "frame_tail="
+set "frame_info=!picker_info!"
+call :PRINT_MENU_FRAME
+if defined picker_hint echo    !C_LBL!!picker_hint!:!C_RST!
+call :PRINT_PROFILE_COLUMNS
+rem В подменю сохраняем снимок главного экрана без повторных dir /s для каждого профиля.
+rem Команда edit без ID пропускает основной экран и читает метаданные при входе.
+for /L %%i in (1,1,!count!) do (
+    if defined CLI_CMD (
+        for %%P in ("!profile[%%i]!") do call :PRINT_PROFILE_ROW "%%~nxP" "%%~nP" %%i
+    ) else (
+        echo(!profile[%%i].row!
+    )
+)
+if !count! EQU 0 echo    !L_EMPTY!
+call :PRINT_PROFILE_LEGEND
+if defined picker_all echo    !C_LBL![!C_KEY!A!C_LBL!] !L_CLEAN_ALL_PROF!!C_RST!
+echo    !C_LBL![!C_KEY!0!C_LBL!] !L_BACK!!C_RST!
+echo.
+endlocal
+exit /b 0
+
 :PRINT_PROFILE_ROW
 setlocal EnableDelayedExpansion
 set "row_conf=%~1"
@@ -2516,12 +2586,8 @@ if "!ROW_ODD!"=="0" if not defined NO_COLOR if defined ESC (
     set "C_RST=!ESC![39m"
 )
 set "fname_display=%~2"
-set "this_arch=--------"
-for /f "usebackq tokens=2 delims==" %%a in (`type "profiles\%~1" ^| findstr "SRC_ARCH"`) do (
-    set "VAL=%%a"
-    set "VAL=!VAL:"=!"
-    for /f "tokens=* delims= " %%b in ("!VAL!") do set "this_arch=%%b"
-)
+set "this_arch=!profile[%~3].arch!"
+if not defined this_arch set "this_arch=--------"
 set "st_f=!C_GRY!·!C_RST!" & dir /a-d /b /s "custom_files\!p_id!" 2>nul | findstr "^" >nul && set "st_f=!C_GRY!F!C_RST!"
 set "st_p=!C_GRY!·!C_RST!" & dir /a-d /b /s "custom_packages\!p_id!" 2>nul | findstr "^" >nul && set "st_p=!C_KEY!P!C_RST!"
 set "st_s=!C_GRY!·!C_RST!" & dir /a-d /b /s "src_packages\!p_id!" 2>nul | findstr "^" >nul && set "st_s=!C_VAL!S!C_RST!"
@@ -2534,21 +2600,57 @@ set "st_os=!C_GRY!··!C_RST!"
 dir /s /a-d /b "firmware_output\sourcebuilder\!p_id!\*" 2>nul | findstr "^" >nul && set "st_os=!C_VAL!OS!C_RST!"
 set "id_pad=!row_idx!"
 if !row_idx! LSS 10 set "id_pad= !row_idx!"
-set "tmp_name=!fname_display!                                             "
-set "n_name=!tmp_name:~0,45!"
-set "tmp_arch=!this_arch!                    "
-set "n_arch=!tmp_arch:~0,20!"
-echo(!ROW_BG!   !C_GRY![!C_KEY!!id_pad!!C_GRY!]!C_RST! !n_name! !C_LBL!!n_arch!!C_RST! !C_GRY![!st_f!!st_p!!st_s!!st_m!!st_h!!st_pt! !C_RST!^|!C_GRY! !st_oi! !st_os!]!ROW_END!
-endlocal
+set "tmp_name=!fname_display!                                                  "
+set "n_name=!tmp_name:~0,50!"
+rem Полное имя важнее выравнивания: профили с общим длинным префиксом должны различаться.
+if not "!fname_display:~50!"=="" set "n_name=!fname_display!"
+set "tmp_arch=!this_arch!                            "
+set "n_arch=!tmp_arch:~0,28!"
+if not "!this_arch:~28!"=="" set "n_arch=!this_arch!"
+set "row_text=!ROW_BG!   !C_GRY![!C_KEY!!id_pad!!C_GRY!]!C_RST! !n_name! !C_LBL!!n_arch!!C_RST! !C_GRY![!st_f!!st_p!!st_s!!st_m!!st_h!!st_pt! !C_RST!|!C_GRY! !st_oi! !st_os!]!ROW_END!"
+echo(!row_text!
+if defined CLI_CMD (
+    endlocal
+    exit /b 0
+)
+rem Переносим строку как данные FOR, без CALL. В :MENU очистка profile[ удаляет и .row.
+for /f "delims=" %%R in ("!row_text!") do (
+    endlocal
+    set "profile[%~3].row=%%R"
+)
+exit /b 0
+
+
+:READ_PROFILE_VALUE
+set "RF_VALUE_FILE=%~1"
+set "RF_VALUE_KEY=%~2"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v=''; $rx='^\s*(?:export\s+)?'+[regex]::Escape($env:RF_VALUE_KEY)+'\s*=\s*(.*)$'; foreach($line in [IO.File]::ReadAllLines(('profiles\'+$env:RF_VALUE_FILE))){if($line -cmatch $rx){$v=$matches[1]; if($v -cmatch '^[\x22\x27]([^\x22\x27]+)[\x22\x27]'){ $v=$matches[1] }}}; if($v){$v}"`) do set "%~3=%%V"
+set "RF_VALUE_FILE="
+set "RF_VALUE_KEY="
+exit /b 0
+
+:READ_PROFILE_ARCH
+rem Как в state и SH: последнее активное присваивание, без комментариев и чужих ключей.
+set "RF_ARCH_FILE=%~1"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$arch=''; foreach($line in [IO.File]::ReadAllLines(('profiles\'+$env:RF_ARCH_FILE))){ if($line -cmatch '^\s*(?:export\s+)?SRC_ARCH=\s*[\x22\x27]?([^\s\x22\x27#]*)'){ $arch=$matches[1] } }; if($arch){$arch}"`) do set "%~2=%%V"
+set "RF_ARCH_FILE="
 exit /b 0
 
 :CHECK_DIR
 if not exist "%~1" mkdir "%~1"
 exit /b
 
+:REQUIRE_BUILD_DIR
+if exist "%~1\" exit /b 0
+mkdir "%~1" >nul 2>&1
+if exist "%~1\" exit /b 0
+echo [ERROR] !L_CAPTURE_CREATE_DIR! "%~1" 1>&2
+exit /b 1
+
 :CREATE_PERMS_SCRIPT
 :: Безопасная версия создания скрипта прав (с проверкой существования)
-if exist "custom_files\%~1\etc\uci-defaults\99-permissions.sh" exit /b
+if exist "custom_files\%~1\etc\uci-defaults\99-permissions.sh\" exit /b 1
+if exist "custom_files\%~1\etc\uci-defaults\99-permissions.sh" exit /b 0
 if not exist "custom_files\%~1\etc\uci-defaults" mkdir "custom_files\%~1\etc\uci-defaults" >nul 2>&1
 set "B64=IyEvYmluL3NoCiMgRml4IFNTSCBwZXJtaXNzaW9ucwpbIC1kIC9ldGMvZHJvcGJlYXIgXSAmJiBjaG1vZCA3MDAgL2V0Yy9kcm9wYmVhcgpbIC1mIC9ldGMvZHJvcGJlYXIvYXV0aG9yaXplZF9rZXlzIF0gJiYgY2htb2QgNjAwIC9ldGMvZHJvcGJlYXIvYXV0aG9yaXplZF9rZXlzCiMgRml4IFNoYWRvdwpbIC1mIC9ldGMvc2hhZG93IF0gJiYgY2htb2QgNjAwIC9ldGMvc2hhZG93CiMgRml4IHJvb3QgU1NIIGtleXMKWyAtZCAvcm9vdC8uc3NoIF0gJiYgY2htb2QgNzAwIC9yb290Ly5zc2gKWyAtZiAvcm9vdC8uc3NoL2lkX3JzYSBdICYmIGNobW9kIDYwMCAvcm9vdC8uc3NoL2lkX3JzYQpleGl0IDAK"
 powershell -Command "[IO.File]::WriteAllBytes('custom_files\%~1\etc\uci-defaults\99-permissions.sh', [Convert]::FromBase64String('%B64%'))" >nul 2>&1
@@ -2583,9 +2685,9 @@ exit /b
 ::PSPROFILESTATE:    if ($id -notmatch '^[A-Za-z0-9._-]+$' -or $id.Contains('..')) { continue }
 ::PSPROFILESTATE:    $arch = '--------'
 ::PSPROFILESTATE:    foreach ($line in [IO.File]::ReadLines($file)) {
-::PSPROFILESTATE:        if ($line.Contains('SRC_ARCH=')) {
-::PSPROFILESTATE:            $quote = [regex]::Match($line, 'SRC_ARCH="([^"]*)"')
-::PSPROFILESTATE:            if ($quote.Success) { $arch = $quote.Groups[1].Value.Trim() }
+::PSPROFILESTATE:        # Последнее активное присваивание, включая export; примеры в комментариях пропускаем.
+::PSPROFILESTATE:        if ($line -cmatch '^\s*(?:export\s+)?SRC_ARCH=\s*["'']?([^\s"''#]*)') {
+::PSPROFILESTATE:            $arch = if ($matches[1]) { $matches[1] } else { '--------' }
 ::PSPROFILESTATE:        }
 ::PSPROFILESTATE:    }
 ::PSPROFILESTATE:    $archMs = $clock.Elapsed.TotalMilliseconds
@@ -2614,4 +2716,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=583eec93b1b70d5eef74b5c0e9391a05
+:: checksum:MD5=ea7074ae9df7fd4a3d4e145c63f84a7c

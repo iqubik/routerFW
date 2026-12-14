@@ -68,6 +68,42 @@ exit "$ROUTERFW_TEST_DUMP_STATUS"
         self.assertEqual(archive.read_bytes(), payload)
         return result
 
+    def test_scanner_waits_once_in_menu_and_standalone(self):
+        import pty
+
+        for filename in ("_Builder.sh", "system/version.env", "system/apk_scanner.sh",
+                         "system/lang/en.env", "system/lang/helper.en.env", "system/lang/helper.sh"):
+            target = self.root / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / filename, target)
+        (self.root / "profiles").mkdir()
+        (self.root / "profiles/sample.conf").write_bytes(b'SRC_ARCH="aarch64_generic"\n')
+        (self.packages / "demo-1.0-beta-r1.apk").write_bytes(b"fixture")
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                   ROUTERFW_TEST_MODE="1", ROUTERFW_RUNTIME="docker", ROUTERFW_NO_CLS="1",
+                   ROUTERFW_CONTAINER_RUNTIME=str(self.runtime), APK_SCANNER_LANG="EN",
+                   ROUTERFW_SCAN_CALLS=str(self.root / "calls"), ROUTERFW_TEST_DUMP_STATUS="0",
+                   ROUTERFW_TEST_PKG_ARCH="aarch64_generic", TERM="dumb")
+        env.pop("ROUTERFW_APK_MENU_WAITS", None)
+        for args, keys, expected in (
+            (["./_Builder.sh", "--lang=EN"], b"S\n1\n\n0\ny\nx\n", "Press Enter to continue"),
+            (["system/apk_scanner.sh", "sample", "aarch64_generic"], b"\n", "Press Enter to close"),
+        ):
+            with self.subTest(script=args[0]):
+                master, slave = pty.openpty()
+                try:
+                    os.write(master, keys)
+                    result = subprocess.run(["bash", *args], cwd=self.root, env=env, stdin=slave,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            encoding="utf-8", timeout=12)
+                finally:
+                    os.close(slave)
+                    os.close(master)
+                self.assertEqual(result.returncode, 0, result.stdout[-800:])
+                self.assertIn("DONE: 1 scanned", result.stdout)
+                self.assertEqual(result.stdout.count("Press Enter"), 1)
+                self.assertIn(expected, result.stdout)
+
     def test_valid_package_runs_read_only_without_waiting(self):
         result = self.verify("demo-1.0-beta-r1.apk")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -145,6 +145,8 @@ Auditing requires a running Docker daemon, which the command checks before build
 
 On Windows, run `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat`, or `scripts\acceptance.bat` without arguments to open its menu. Add `--help` for CLI usage. Open the TestGate and source packager menus with `testgate.bat --menu` and `package_source_zip.bat --menu`.
 
+In a Git checkout, press `T` in the main menu to start TestGate if it is present in the project root. On Windows and WSL it runs both test suites without building firmware. Full logs are saved under `artifacts/testgate/`; use `testgate.bat --verbose` to see the details in the terminal. The unpacked release bundle does not include TestGate.
+
 Or pass a build collection, image and profile through the CLI:
 
 ```powershell
@@ -161,4 +163,4 @@ The audit compares effective overlay files with rootfs, installed packages with 
 **Summary:** You have completed a Source Builder workflow using `make defconfig` and a source compilation. It lets the OpenWrt build system resolve configuration dependencies, but it cannot guarantee compatibility of every third-party package or modification. This is a more complete workflow than simply editing `SRC_EXTRA_CONFIG`.
 
 In the next advanced lesson, we will show you how to embed your own files into SourceBuild and how to work with build files and VerMagic.
-# checksum:MD5=feab03af604ee108faafc6ae39710671
+# checksum:MD5=67289e99719f16c2bb77e61dba260780

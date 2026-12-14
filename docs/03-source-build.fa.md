@@ -143,6 +143,8 @@ set ROUTERFW_SRC_PROFILE=1
 
 در ویندوز، `scripts\build_and_audit.bat`، ‏`scripts\validate_build.bat`، ‏`scripts\audit_firmware.bat` یا `scripts\acceptance.bat` را بی‌آرگومان اجرا کنید تا منو باز شود. `--help` راهنمای CLI را نشان می‌دهد. منوهای TestGate و بسته‌بندی منبع به ترتیب با `testgate.bat --menu` و `package_source_zip.bat --menu` باز می‌شوند.
 
+در نسخهٔ Git، اگر TestGate در ریشهٔ پروژه موجود است، با کلید `T` در منوی اصلی آن را اجرا کنید. در ویندوز و WSL هر دو مجموعهٔ آزمون بدون ساخت فریم‌ور اجرا می‌شوند. گزارش کامل در `artifacts/testgate/` ذخیره می‌شود؛ برای دیدن جزئیات در ترمینال از `testgate.bat --verbose` استفاده کنید. بستهٔ انتشار استخراج‌شده TestGate را ندارد.
+
 یا مجموعهٔ ساخت، تصویر و پروفایل را از CLI وارد کنید:
 
 ```powershell
@@ -161,4 +163,4 @@ set ROUTERFW_SRC_PROFILE=1
 در [درس پیشرفتهٔ بعدی](04-adv-source-build.fa.md) شیوهٔ تعبیهٔ فایل‌های خودتان در ساخت از منبع و کار با فایل‌های ساخت و VerMagic را می‌بینیم.
 
 [فهرست درس‌ها](index.fa.md)
-# checksum:MD5=57c4a2e3f6c8eac861eae763db78d896
+# checksum:MD5=57bb1bf3b8aaf8a3578fc7c46bc78302

@@ -41,7 +41,7 @@ Since **v4.33**, the builder has provided a synchronization cycle between the in
 
 ### 📦 3. Binary-to-Source IPK/APK Import
 
-**The Problem:** You have a proprietary program (e.g., modem drivers) as an `.ipk` (for OpenWrt 23.x and older) or `.apk` (for OpenWrt 24.10+) package, but you don't have its source code. 
+**The problem:** You have a binary package but no source code. Choose the format for the package manager used by your build: `.ipk` for opkg or `.apk` for apk.
 **The Solution:** The "Binary-to-Source" mechanism allows you to "wrap" an `.ipk`/`.apk` into a package that `Source Builder` treats as source code.
 
 > **APK Support (starting from v4.50):** Starting from version 4.50, the builder fully supports importing and managing APK packages for Source Builder. This significantly expands firmware customization options for modern OpenWrt versions.
@@ -50,16 +50,16 @@ Since **v4.33**, the builder has provided a synchronization cycle between the in
 1.  **Placement**: Put `.ipk` or `.apk` files in `custom_packages/%ID%/`.
 2.  **Launch**: Select **[I] (Import IPK/APK)** from the main menu.
 3.  **Processing**: The import script (`system/import_ipk.ps1` for Windows or `system/import_ipk.sh` for Linux) performs the following:
-    *   **Unpacking**: Extracts metadata (`control`) and data (`data.tar.gz`).
-    *   **Architecture Check**: Compares the package architecture with your profile's `SRC_TARGET` (e.g., `aarch64_cortex-a53`).
-    *   **Dependency Correction**: Replaces outdated dependencies with current OpenWrt 23.xx/24.xx/25.xx equivalents.
-    *   **Both formats supported**: Correctly handles both `.ipk` (opkg) and `.apk` (apk) packages.
+    *   **Package data:** For IPK, the importer reads `control` and copies `data.tar.gz`. For APK it reads metadata via `apk adbdump` and copies the original package as `data.apk`.
+    *   **Architecture:** Checks the package against the profile’s `SRC_ARCH`. The `all` and `noarch` labels do not guarantee compatible dependencies.
+    *   **Dependencies:** The importer remaps some obsolete IPK dependencies. Check the generated `Makefile` before building.
+    *   **Replacement:** The importer first prepares the data and `Makefile` in a separate directory under `tmp/` on the same filesystem. If replacement fails, it tries to restore the previous directory. If restoration fails, it reports the backup path. Keep that backup until recovery is complete.
     *   **Makefile Generation**: Creates a specialized `Makefile` in `src_packages/%ID%/%package_name%/`.
 
 #### B. What happens "under the hood":
 *   **Structure Preservation**: The `data.tar.gz` is **not unpacked on Windows**. It is copied as-is and unpacked only inside the Linux container. This **preserves symbolic links and file permissions** that Windows would otherwise destroy.
 *   **Binary Protection**: Commands like `STRIP:=:` and `PATCHELF:=:` prevent the build system from "optimizing" (and breaking) the pre-compiled binaries.
-*   **Safe Execution**: Installation scripts (`postinst`) are wrapped in `if [ -z "$$IPKG_INSTROOT" ]` checks to ensure they only run on the router, not during the build process.
+*   **Package scripts:** The importer does not add an `IPKG_INSTROOT` check to `postinst`. Review IPK scripts before building: they may run during image creation.
 
 ---
 
@@ -76,19 +76,11 @@ The `custom_files/%ID%/hooks.sh` script (indicator **H**) runs inside the contai
 *   **Patching**: Apply custom code modifications using `patch -p1`.
 *   **The Vermagic Hack:** the hook attempts to identify the OpenWrt branch, retrieve the corresponding official manifest, and apply the matching vermagic hash. This can improve compatibility with matching `kmod-*` packages, but cannot guarantee compatibility when kernel, configuration, or ABI differ.
 
-#### 🛡️ Supported Vermagic Rollback (introduced in v4.09)
+#### 🛡️ Vermagic check
 
-Source Builder checks known markers for changes to `include/kernel-defaults.mk` and the corresponding backup. This is a narrow rollback for the supported Vermagic workflow, not a universal cleanup of arbitrary modifications.
+Enable or remove the Vermagic override by adding or removing `hooks.sh` or the explicit `include/kernel-defaults.mk` patch in the profile. Source Builder uses the current checkout and the supplied patch, never a stale `.bak`. If the effective file changes, it cleans kernel build outputs, keeps CCache, and archives recognized bookkeeping files when the hook is removed.
 
-*   **The Problem:** Vermagic changes can remain in the persistent worktree after a profile stops using the hook.
-
-*   **Supported rollback:** if `hooks.sh` is absent and the expected Vermagic markers are detected, the builder restores the backup of `include/kernel-defaults.mk`, removes the known markers, and cleans the related kernel/CCache paths:
-    1.  Restores the backup of `include/kernel-defaults.mk`.
-    2.  Removes known Vermagic markers.
-    3.  Cleans related kernel build directories.
-    4.  Resets CCache for that work directory.
-
-*   **Limitation:** this is not `git clean` and does not remove arbitrary untracked files created by third-party hooks or patch overlays.
+An unrecognized marker, a symlink, or an unexplained modification stops the build. Save any valuable data, reset only this profile’s `src-workdir` in the Cleanup Wizard and rebuild. Arbitrary side effects of third-party hooks are not automatically reverted.
 
 ---
 
@@ -152,7 +144,7 @@ If a build fails or acts strangely, use the **[C] CLEAN** menu in `SOURCE BUILDE
 
 ### 📦 7. Local Image Builder After Source (v4.40+)
 
-After a successful **Source Builder** run, the host builder compares output directory names before and after the run. Only when **exactly one new directory** appears, its `build.config` contains `CONFIG_IB=y`, and an `*imagebuilder*.tar.zst` archive exists there, does it offer to update `IMAGEBUILDER_URL`. Otherwise no prompt or profile change occurs; an absent optional archive is normal. Accepting (**Y**) enables subsequent **Image Builder** runs without recompiling the kernel. A newly published directory does not prove every archived file was freshly generated by incremental `make`.
+After a successful **Source Builder** run, the host builder compares output directory names before and after the run. Only when **exactly one new directory** appears, its `build.config` contains `CONFIG_IB=y`, and an `*imagebuilder*.tar.zst` archive exists there, does it offer to update `IMAGEBUILDER_URL`. Otherwise no prompt or profile change occurs; an absent optional archive is normal. If the profile defines `IMAGEBUILDER_SHA256`, even **Y** leaves the URL and checksum unchanged. To use the local archive, set `IMAGEBUILDER_URL` to its path and `IMAGEBUILDER_SHA256` to its SHA-256 digest manually. Otherwise, **Y** saves the path for subsequent **Image Builder** runs without recompiling the kernel. A newly published directory does not prove every archived file was freshly generated by incremental `make`.
 
 **Steps:** build firmware from source → at the end you get «Use the local ImageBuilder for this profile? [y/N]» → **Y** → switch to **M** (Image Builder) → select the profile and build. Further package and config changes are done via fast IB until you need to change the kernel or defconfig again.
 
@@ -195,4 +187,4 @@ If you just want to clean cache of package, you can use:
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=e7b1de3ed6cf4e971cf2e4bad93e7c9f
+# checksum:MD5=9a33d40cdc3d17c6db8385e9b2c5de46
