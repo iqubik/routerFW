@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{IMAGE mode?}
     A_MODE --> |no| A_BLOCKED[Source build-all disabled\nreturn to menu]
-    A_MODE --> |yes| A_RUN[Log dir: firmware_output/.build_logs/<ts>\nBash: parallel, ROUTERFW_JOBS limit\nWindows: CLI sequential, menu A queues up to six]
+    A_MODE --> |yes| A_RUN[Log dir: firmware_output/.build_logs/<ts>\nBash: parallel, ROUTERFW_JOBS limit\nWindows: CLI sequential, menu A asks for a limit (default six)]
     A_RUN --> A_WAIT[Spinner, wait all\nper-profile result + time]
     A_WAIT --> MENU
 
@@ -131,7 +131,7 @@ To choose mode in one command, use the `ib`/`src` prefix. Mode toggle (key **M**
 | Command | Short | Arguments | Action |
 |--------|--------|-----------|--------|
 | `build` | `b` | \<id\> — number or profile name | Build one profile |
-| `build-all` | `a`, `all` | — | Image Builder only; Bash parallel, Windows CLI sequential, menu A queues up to six; rejected in Source Builder |
+| `build-all` | `a`, `all` | — | Image Builder only; Bash parallel, Windows CLI sequential, menu A asks for a limit (default six); rejected in Source Builder |
 | `edit` | `e` | [id] | Profile editor (no id = interactive choice from list) |
 | `menuconfig` | `k` | \<id\> | Menuconfig (SOURCE only) |
 | `import` | `i` | \<id\> | Import IPK/APK (SOURCE only, APK support since v4.50) |
@@ -246,7 +246,7 @@ flowchart TD
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nvolumes: workdir, dl-cache, ccache\npatches, overlay_files"]
     SB --> SB_STEPS["chown; upstream and exact Git commit verification\nfeeds: config SHA256 + 24h TTL\npatches → files/ overlay → hooks.sh/rollback
-SHA256 file + new-directory ownership\nprune only empty managed dirs; .config\nwizard and repository profiles use SRC_PREBUILT=off; pinned tools are verified and prepared before download\nauto safely falls back only in a clean workdir; required fails on any error\nmake download; install selected components; build:\n-j1 V=s (if SRC_CORES=debug)\n-jN (parallel, w/ debug retry on fail)"]
+SHA256 file + new-directory ownership\nprune only empty managed dirs; .config\nrepository profiles: SRC_PREBUILT=auto; wizards: off; pinned tools are verified and prepared before download\nauto safely falls back only in a clean workdir; required fails on any error\nmake download; install selected components; build:\n-j1 V=s (if SRC_CORES=debug)\n-jN (parallel, w/ debug retry on fail)"]
     SB_STEPS --> SB_OUT["Copy to\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"Build\nsuccess?"}
@@ -340,4 +340,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=d0d54090b8d62060b311bcd03cd4cd7e
+# checksum:MD5=1027eb982c63d2c50279186e9d10584f

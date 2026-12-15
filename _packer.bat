@@ -44,6 +44,7 @@ echo.
 set "IDX=0"
 
 :: --- Основные файлы ---
+call :ADD_FILE ".dockerignore"
 call :ADD_FILE "system/openssl.cnf"
 call :ADD_FILE "system/docker-compose.yaml"
 call :ADD_FILE "system/docker-compose-src.yaml"
@@ -453,4 +454,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=c7832ccd3c64a754474f33a639eedf27
+:: checksum:MD5=112578a6cf33d784c4fb169503710b47

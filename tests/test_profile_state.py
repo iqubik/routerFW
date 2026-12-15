@@ -128,6 +128,13 @@ exit /b
         # Для source-only профиля неоткуда брать архитектуру, кроме SRC_TARGET.
         source = self.root / "profiles/source.conf"
         source.write_bytes('# Пример: SRC_ARCH="unused_arch"\nSRC_TARGET="ath79"\nSRC_SUBTARGET="generic"\n'.encode())
+        # Холодный source остаётся для проверки миграции; остальным
+        # профилям не нужен повторный запуск PowerShell для заготовки прав.
+        seeded = b"#!/bin/sh\n# fixture-sentinel\nexit 0\n"
+        for name in "abcde":
+            permissions = self.root / "custom_files" / name / "etc/uci-defaults/99-permissions.sh"
+            permissions.parent.mkdir(parents=True, exist_ok=True)
+            permissions.write_bytes(seeded)
         shutil.copy2(REPO / "_Builder.bat", self.root / "_Builder.bat")
         for name in ("en.env", "ru.env"):
             shutil.copy2(REPO / "system/lang" / name, self.root / "system/lang" / name)
@@ -146,6 +153,8 @@ exit /b
         self.assertIn('# Пример: SRC_ARCH="unused_arch"', text)
         self.assertIn('\nSRC_ARCH="mips_24kc"\n', text)
         self.assertRegex(output, r'\bsource\s+mips_24kc\b')
+        self.assertTrue((self.root / "custom_files/source/etc/uci-defaults/99-permissions.sh").is_file())
+        self.assertEqual((self.root / "custom_files/a/etc/uci-defaults/99-permissions.sh").read_bytes(), seeded)
         self.assertIn("[STATE-PROFILE] a arch=", p.stderr)
         self.assertIn("[STATE-PROFILE] scan-total=", p.stderr)
 

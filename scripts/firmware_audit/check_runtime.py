@@ -80,6 +80,51 @@ def _accessible(path, entries, required_bits):
     return True, f"/{final} is accessible (mode {mode:04o})"
 
 
+def _library_path(library, paths, entries):
+    candidates = [f"{directory.rstrip('/')}/{library}" for directory in paths]
+    candidates += [f"/lib/{library}", f"/usr/lib/{library}"]
+    return next((item for item in candidates if _resolve(item, entries) is not None), None)
+
+
+def _dependency_contexts(records, entries):
+    # Наследование путей доказуемо только по цепочке DT_NEEDED данного ELF.
+    # Не считаем приватный каталог глобальным и не объединяем пути разных процессов.
+    by_path = {r["path"]: r for r in records if isinstance(r, dict)
+               and isinstance(r.get("path"), str)}
+    queue = [(path, (), bool(re.fullmatch(r"/lib/ld-musl-[^/]+\.so\.1", interp)))
+             for path, r in by_path.items()
+             if isinstance(interp := r.get("interpreter"), str) and interp.startswith("/")
+             and _accessible(interp, entries, 0o001)[0]]
+    seen = set()
+    contexts = {}
+    while queue:
+        path, inherited, musl = queue.pop()
+        state = (path, inherited, musl)
+        if state in seen:
+            continue
+        if len(seen) >= max(4096, 32 * len(by_path)):
+            # На патологическом графе остаёмся на консервативной локальной проверке.
+            return {}
+        seen.add(state)
+        r = by_path[path]
+        own = r.get("search_paths", [])
+        needed = r.get("needed", [])
+        if not isinstance(own, list) or not isinstance(needed, list) or not all(
+                isinstance(x, str) and x.startswith("/") and "\x00" not in x for x in own):
+            continue
+        effective = tuple(dict.fromkeys((*own, *inherited)))
+        contexts.setdefault(path, set()).add(effective)
+        for lib in needed:
+            if not isinstance(lib, str) or not re.fullmatch(r"[^/\x00]+", lib):
+                continue
+            located = _library_path(lib, effective, entries)
+            if located is not None and _accessible(located, entries, 0o004)[0]:
+                target = _resolve(located, entries)[0]
+                if target in by_path:
+                    queue.append((target, effective if musl else (), musl))
+    return contexts
+
+
 def audit_inventory(inventory, elf_records):
     """Evaluate saved rootfs inventory plus readelf-derived ELF dependencies."""
     if isinstance(inventory, (str, Path)):
@@ -92,7 +137,20 @@ def audit_inventory(inventory, elf_records):
     if not isinstance(elf_records, list) or not elf_records:
         raise ValueError("ELF dependency evidence is missing")
 
+    contexts = _dependency_contexts(elf_records, entries)
+    # Для DSO без вызывающего ELF статический граф не видит dlopen.
+    # Сам файл и его зависимость должны лежать в одном доказуемом приватном
+    # каталоге доступного musl-процесса; это НЕ доказательство загрузки.
+    private_paths = {
+        directory for record in elf_records if isinstance(record, dict)
+        and isinstance(interp := record.get("interpreter"), str)
+        and re.fullmatch(r"/lib/ld-musl-[^/]+\.so\.1", interp)
+        and isinstance(record.get("path"), str) and contexts.get(record["path"])
+        and isinstance(paths := record.get("search_paths", []), list)
+        for directory in paths if isinstance(directory, str) and directory.startswith("/")
+    }
     failures = []
+    unverified = []
     checked = 0
     for record in elf_records:
         if not isinstance(record, dict):
@@ -124,34 +182,43 @@ def audit_inventory(inventory, elf_records):
             if not isinstance(search_paths, list) or not all(isinstance(item, str) for item in search_paths):
                 failures.append(f"{elf_path}: malformed ELF search paths")
                 continue
-            candidates = [f"{directory.strip('/')}/{library}" for directory in search_paths]
-            candidates.extend((f"lib/{library}", f"usr/lib/{library}"))
-            resolved = next((candidate for candidate in candidates
-                             if _resolve("/" + candidate, entries) is not None), None)
             checked += 1
-            if resolved is None:
-                failures.append(f"{elf_path}: DT_NEEDED {library} is absent from /lib and /usr/lib")
-                continue
-            ok, detail = _accessible("/" + resolved, entries, 0o004)
-            if not ok:
-                failures.append(f"{elf_path}: DT_NEEDED {library}: {detail}")
-
+            applicable = contexts.get(elf_path, {tuple(search_paths)})
+            for effective in sorted(applicable):
+                resolved = _library_path(library, effective, entries)
+                if resolved is None:
+                    parent = "/" + PurePosixPath(elf_path).parent.as_posix()
+                    candidate = f"{parent}/{library}"
+                    if (not interpreter and elf_path not in contexts and parent in private_paths
+                            and parent not in ("/lib", "/usr/lib")
+                            and _accessible("/" + elf_path.lstrip("/"), entries, 0o004)[0]
+                            and _accessible(candidate, entries, 0o004)[0]):
+                        unverified.append(f"{elf_path}: {library} exists in {parent}; "
+                                          "no DT_NEEDED caller proves this DSO's loader context")
+                        break
+                    failures.append(f"{elf_path}: DT_NEEDED {library} is absent from /lib and /usr/lib"
+                                    " and applicable ELF search paths")
+                    break
+                ok, detail = _accessible(resolved, entries, 0o004)
+                if not ok:
+                    failures.append(f"{elf_path}: DT_NEEDED {library}: {detail}")
+                    break
     dynamic_executables = [record for record in elf_records
                            if isinstance(record, dict) and record.get("interpreter")]
-    not_applicable = not dynamic_executables and not failures
+    not_applicable = not dynamic_executables and not failures and not unverified
     return {
         "check": "runtime ELF dependencies",
-        "ok": not failures,
-        "status": "fail" if failures else "not_applicable" if not_applicable else "pass",
+        "ok": not failures and not unverified,
+        "status": "fail" if failures else "unverified" if unverified else "not_applicable" if not_applicable else "pass",
         "detail": ("no dynamically linked ELF executable; loader permission check is not applicable"
                    if not_applicable else
                    f"{len(elf_records)} ELF files; {checked} interpreter/library checks passed"
-                   if not failures else "; ".join(failures[:20])),
+                   if not failures and not unverified else "; ".join((failures or unverified)[:20])),
         "evidence": {"rootfs_tree_sha256": expected_hash,
                      "elf_count": len(elf_records), "dependency_checks": checked,
                      "dynamic_executable_count": len(dynamic_executables),
                      "loader_check": "not_applicable" if not dynamic_executables else "applicable",
-                     "elfs": elf_records, "failures": failures},
+                     "elfs": elf_records, "failures": failures, "unverified": unverified},
     }
 
 

@@ -38,7 +38,7 @@
         "no routerFW custom inputs",
         "rootfs extraction and package database are verified"
       ],
-      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "profile_sha256": "0eade02c937d1f5a8d73f323baaf0f92325f879089809ac17193d01e4b11b5c3",
       "historical_profile_evidence": {
         "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4"
       },
@@ -122,7 +122,7 @@
         "no stale kmod accepted",
         "snapshot records variant provenance and resulting kernel ABI"
       ],
-      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "profile_sha256": "0eade02c937d1f5a8d73f323baaf0f92325f879089809ac17193d01e4b11b5c3",
       "historical_profile_evidence": {
         "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "248d1ed3d2908187cdc815dd27dd72725b90ec77b4e4825a942042bac45c91d6"
       },
@@ -261,7 +261,7 @@
         "unique package appears in rootfs installed database and manifest",
         "package marker digest exists in extracted rootfs"
       ],
-      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "profile_sha256": "0eade02c937d1f5a8d73f323baaf0f92325f879089809ac17193d01e4b11b5c3",
       "historical_profile_evidence": {
         "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "16b7bb07beb2eaafe2db227eb0f6aedd326cc5a092d7d733c4fc022c8ebdeff3"
       },
@@ -356,7 +356,7 @@
         "package URL, version, feed architecture and SHA256 recorded",
         "package installed in rootfs"
       ],
-      "profile_sha256": "fce2a0c0458116671dfe1459d8b8205ec1dc3198968b3489deb89ab63fed6eed",
+      "profile_sha256": "0eade02c937d1f5a8d73f323baaf0f92325f879089809ac17193d01e4b11b5c3",
       "historical_profile_evidence": {
         "af219346fb2c7319446effc5f3f8156d268dc8e3b8a7548d6a041fb8af0924b4": "72f03b665dfe563f67569bf3dc03a8da0f6e490a9ccdafb232ec6ac47c99c13d"
       },
@@ -538,7 +538,7 @@
         "marker exists in extracted rootfs",
         "image format, export and SHA256 are verified"
       ],
-      "profile_sha256": "7be3a8f58d978b3b80d44d35769a2bc88bf4fa666e57aeac14ae9c244e197496",
+      "profile_sha256": "7f2d763f8c97ecf733f1c99013b50b4cc273064d47850c6f9438928e20f41a0b",
       "historical_profile_evidence": {
         "c4444f7317201a72199c6ad6578db971da8caae8bd1e6ecbda880355de570c94": "c3738df299c42d3bcd2b82f0f68fee0b6b1afabacc99dd1aa2ec14373d734924"
       },
@@ -595,7 +595,7 @@
         "bounded overlay marker is present in rootfs",
         "package manager, kernel and factory wrapper are verified"
       ],
-      "profile_sha256": "db592648962b862eec53fcccbcfdfcca6f2bf926f1d2890880ad4ed346797243",
+      "profile_sha256": "d4fe35ebe6a10bfd03d60878f04599ac38a0a800331a1d157a41487d7cc912dd",
       "historical_profile_evidence": {
         "546cdc3ccea210e6527b411f198dae6be121bffdef0b5284b9afffba59774c3b": "3aaab90405ce7ca92add350885852362e52cddd03a8138f74ec54e3f5fa32f39"
       },
@@ -665,7 +665,7 @@
         "sysupgrade rootfs and packages verified",
         "no unsupported image gets PASS"
       ],
-      "profile_sha256": "a6c9ed2e1a03692b7cdd7d331a0c4e639c7d0b8599aa979837b01764e54ddefd",
+      "profile_sha256": "ef38d652d93c68ff6efd65bc3063a6bfadeb1757aedaa2b73229e8a068e060c0",
       "historical_profile_evidence": {
         "c407b16189bd3a015a49896a056dd03d8d01a6fcafb8f83ed9eef6eca6851265": "fcca493b1cbd9143e3f8ca9e3c45246447b506c546fff8b2b0d16628ef1771b0"
       },
@@ -721,7 +721,7 @@
       "assertions": [
         "export, package database, kernel and rootfs tree match snapshot"
       ],
-      "profile_sha256": "d95b0ae4e02fd1caa409f397e2614fd266b657bd33bc0a2395ddf4fbaf2e818a",
+      "profile_sha256": "7182a9c4aac26508e7641765358791836a41417070654bdae84c6bf7ffda75a1",
       "historical_profile_evidence": {
         "d6366762d9bc8cd9d7b6e9a605d96d4f22221003672dbc5a9bd5d53107028232": "122cac7a26f866ccaac479c2cb02a678a8b5e28d4745016dfeb2b201e24eaec4"
       },
@@ -773,7 +773,7 @@
         "exact model and IPK rootfs verified",
         "unsupported upstream archive reports BLOCKED"
       ],
-      "profile_sha256": "b3da521cb5efc804a18132eb540369c6ebf77a08ba4eff03d89636eb70ed827e",
+      "profile_sha256": "3497ea4eddda98e42eeaef8ab7f6f7f6e771e6ec017cf15a3e5f6accc7741fb9",
       "historical_profile_evidence": {
         "2653a0610e9a1c474f12c96839f59b83878442bdb42863be1d81d182ca2ab703": "d77964a613ad4f6a75c2aaf770cfc77f38e4d84841384670794841550556f4a7"
       },
@@ -825,7 +825,7 @@
         "model, kernel and package ABI agree",
         "stock vermagic policy has no forced hash"
       ],
-      "profile_sha256": "6eb7bbb3fa8a5e1f5cc55034995f39589584c437d4d8638c2600f2bcc30c5c35",
+      "profile_sha256": "bf4988ddfe840ad274c8007b0e39175346b3a62e9b1876c089bc7ce5e5d56981",
       "historical_profile_evidence": {
         "504fb764209cc62208f5dad125e144fa09d200ec74157cb68222c3b45a8ab044": "0f12e2e7a367a2144e57a632c559c8a8b1c620cda680c211678e9a4f786248f2"
       },

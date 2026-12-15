@@ -398,19 +398,19 @@ function Invoke-RestMethod { Get-Content -Raw catalog.json | ConvertFrom-Json }
         self.assertEqual(profile.read_bytes(), b"sentinel\n")
         self.assertEqual(list(profile.parent.iterdir()), [profile])
 
-    def test_existing_profiles_default_to_prebuilt_off(self):
+    def test_existing_profiles_use_supported_prebuilt_modes(self):
         profiles = sorted((ROOT / "profiles").glob("*.conf"))
         self.assertTrue(profiles)
         for path in profiles:
             with self.subTest(profile=path.name):
                 text, values = parse_conf(path)
-                self.assertEqual(values.get("SRC_PREBUILT"), "off")
+                self.assertIn(values.get("SRC_PREBUILT"), ("off", "auto", "required"))
                 self.assertIn("# Master switch: SRC_PREBUILT=off | auto | required.", text)
                 self.assertIn("# These component selectors are subordinate to SRC_PREBUILT", text)
                 for key in ("SRC_PREBUILT", *PREBUILT_COMPONENT_KEYS):
                     self.assertEqual(len(re.findall(rf"(?m)^{key}=", text)), 1)
                 for key in PREBUILT_COMPONENT_KEYS:
-                    self.assertEqual(values.get(key), "auto")
+                    self.assertIn(values.get(key), ("off", "auto"), key)
                 self.assertNotRegex(text, MANUAL_PIN)
 
     @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),

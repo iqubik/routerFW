@@ -107,3 +107,130 @@ printf 'selected=%s\\n' "$DOCKER_CONFIG"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("error=docker-config", result.stderr)
         self.assertNotIn(str(self.original), result.stdout + result.stderr)
+
+
+class RuntimeStartupDiagnostics(unittest.TestCase):
+    def assert_diagnostic_matrix(self, invoke):
+        for runtime, docker_ok, podman_ok, installed, expected, rc in (
+            ("auto", False, False, True, ["neither", "docker cause", "podman cause"], 1),
+            ("auto", False, False, False, ["neither", "docker cause", "podman absent"], 1),
+            ("docker", False, False, True, ["docker cause"], 1),
+            ("podman", False, False, True, ["podman cause"], 1),
+            ("auto", True, False, True, ["selected=docker"], 0),
+            ("auto", False, True, True, ["selected=podman"], 0),
+            ("auto", True, True, True, ["selected=docker"], 0),
+        ):
+            with self.subTest(runtime=runtime, docker_ok=docker_ok, podman_ok=podman_ok, installed=installed):
+                result = invoke(runtime, docker_ok, podman_ok, installed)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                markers = ["neither", "docker cause", "podman cause", "podman absent", "selected=docker", "selected=podman"]
+                self.assertEqual([x for x in markers if x in result.stdout], expected, result.stdout)
+
+    @unittest.skipIf(os.name == "nt" or not BASH, "requires native Bash")
+    def test_shell_runtime_diagnostics(self):
+        launcher = (ROOT / "_Builder.sh").read_text(encoding="utf-8")
+        helpers = launcher[launcher.index("print_runtime_errors() {"):launcher.index("fix_output_ownership() {")]
+        mock = r'''
+RUNTIME_EXPLICIT=1
+L_ERR_RUNTIME_AUTO=neither
+try_runtime_candidate() {
+    RUNTIME_ERROR_MESSAGE_1=
+    RUNTIME_ERROR_MESSAGE_2=
+    RUNTIME_ERROR_MESSAGE_3=
+    if [[ "$1" == docker && "$DOCKER_OK" == 0 ]]; then
+        RUNTIME_ERROR_MESSAGE_1="docker cause"
+        return 1
+    fi
+    if [[ "$1" == podman && "$PODMAN_OK" == 0 ]]; then
+        if [[ "$PODMAN_INSTALLED" == 1 ]]; then RUNTIME_ERROR_MESSAGE_1="podman cause"
+        else RUNTIME_ERROR_MESSAGE_1="podman absent"; fi
+        return 1
+    fi
+    CONTAINER_RUNTIME=$1
+}
+'''
+        self.assert_diagnostic_matrix(lambda runtime, docker, podman, installed: subprocess.run(
+            [BASH, "-c", helpers + mock + '\nresolve_runtime && printf "selected=%s\\n" "$CONTAINER_RUNTIME"'],
+            env=self.fixture_env(runtime, docker, podman, installed), text=True, capture_output=True, timeout=5,
+        ))
+
+    @unittest.skipIf(os.name == "nt" or not BASH, "requires native Bash")
+    def test_windows_podman_wrapper_requires_real_provider(self):
+        launcher = (ROOT / "_Builder.sh").read_text(encoding="utf-8")
+        provider = launcher[launcher.index("configure_windows_podman_provider() {"):
+                            launcher.index("runtime_probe() {")]
+        script = r"""
+CONTAINER_RUNTIME=podman
+DOCKER_WINDOWS_BRIDGE=1
+COMPOSE_CMD=("$1")
+[[ "$1" != podman.exe ]] || COMPOSE_CMD+=(compose)
+runtime_probe_command() {
+    [[ "$1" == "${COMPOSE_CMD[0]}" && "${@: -1}" == --version ]] || return 5
+    printf '%s\r\n' "$VERSION"
+    return "$RC"
+}
+configure_windows_podman_provider
+printf '%s %s\n' "$WINDOWS_PODMAN_QUEUE_PROVIDER" "$PODMAN_WINDOWS_DOCKERFILE_FIX"
+"""
+        cases = [
+            ("podman.exe", "podman-compose version 1.6.0\npodman version 6.2.0", "0", "1 1"),
+            ("podman.exe", "podman-compose version 1.5.0", "0", "1 0"),
+            ("podman.exe", "Docker Compose version v5.8.1", "0", "0 0"),
+            ("podman.exe", "podman-compose version 1.6.0", "17", "0 0"),
+            ("podman.exe", "podman-compose version 1.6.0\npodman-compose version 1.5.0", "0", "0 0"),
+            ("podman-compose.exe", "podman-compose version 1.6.0", "0", "1 1"),
+            ("podman-compose.exe", "podman-compose version 1.6.0", "17", "0 0"),
+        ]
+        for client, version, rc, expected in cases:
+            with self.subTest(client=client, version=version, rc=rc):
+                result = subprocess.run([BASH, "-c", provider + script, "fixture", client],
+                                        env=dict(os.environ, VERSION=version, RC=rc),
+                                        text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    @unittest.skipUnless(os.name == "nt", "requires native cmd.exe")
+    def test_batch_runtime_diagnostics(self):
+        launcher = (ROOT / "_Builder.bat").read_text(encoding="utf-8-sig")
+        helpers = launcher[launcher.index("\n:DETECT_RUNTIME\n"):launcher.index("\n:TRY_RUNTIME_DOCKER\n")]
+        helpers = helpers.replace("where podman >nul 2>&1", 'call :MOCK_WHERE_PODMAN')
+        fixture = r'''@echo off
+setlocal EnableDelayedExpansion
+set "RUNTIME_EXPLICIT=1"
+set "L_ERR_RUNTIME_AUTO=neither"
+set "L_ERR_PODMAN=podman absent"
+call :DETECT_RUNTIME
+if errorlevel 1 exit /b 1
+echo selected=!CONTAINER_EXE!
+exit /b 0
+''' + helpers + r'''
+:MOCK_WHERE_PODMAN
+if "%PODMAN_INSTALLED%"=="1" exit /b 0
+exit /b 1
+
+:TRY_RUNTIME_DOCKER
+set "RUNTIME_ERROR_MESSAGE_1=docker cause"
+set "CONTAINER_EXE=docker"
+if "%DOCKER_OK%"=="1" exit /b 0
+exit /b 1
+
+:TRY_RUNTIME_PODMAN
+set "RUNTIME_ERROR_MESSAGE_1=podman cause"
+set "CONTAINER_EXE=podman"
+if "%PODMAN_OK%"=="1" exit /b 0
+exit /b 1
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "runtime-fixture.bat"
+            script.write_bytes(fixture.replace("\n", "\r\n").encode("utf-8"))
+            self.assert_diagnostic_matrix(lambda runtime, docker, podman, installed: subprocess.run(
+                ["cmd.exe", "/d", "/c", "call", "runtime-fixture.bat"], cwd=folder,
+                env=self.fixture_env(runtime, docker, podman, installed), text=True, capture_output=True, timeout=5,
+            ))
+
+    @staticmethod
+    def fixture_env(runtime, docker, podman, installed):
+        env = dict(os.environ, ROUTERFW_RUNTIME=runtime, DOCKER_OK=str(int(docker)),
+                   PODMAN_OK=str(int(podman)), PODMAN_INSTALLED=str(int(installed)))
+        env.pop("ROUTERFW_TEST_MODE", None)
+        return env

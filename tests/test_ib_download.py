@@ -62,6 +62,39 @@ class ArchiveCache(unittest.TestCase):
         quiet.__enter__()
         self.addCleanup(quiet.__exit__, None, None, None)
 
+    def test_recovery_replaces_only_the_profile_copy_without_network(self):
+        self.shared.mkdir(parents=True)
+        shared = self.shared / (HASH + ".archive")
+        original = self.project / ("remote-" + HASH + "-" + NAME)
+        shared.write_bytes(BODY)
+        original.write_bytes(b"corrupt")
+        before = shared.stat()
+        with patch.object(dl, "transfer", side_effect=AssertionError("network not allowed")):
+            dl.restore_project_archive(OFFICIAL, self.project, self.shared, original, "")
+        self.assertEqual(original.read_bytes(), BODY)
+        self.assertEqual(shared.read_bytes(), BODY)
+        self.assertEqual((shared.stat().st_ino, shared.stat().st_mtime_ns),
+                         (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(list(self.project.iterdir()), [original])
+
+    def test_recovery_rejects_bad_shared_bytes_and_untrusted_identity(self):
+        self.shared.mkdir(parents=True)
+        shared = self.shared / (HASH + ".archive")
+        original = self.project / ("remote-" + HASH + "-" + NAME)
+        original.write_bytes(b"initial")
+        shared.write_bytes(b"wrong shared data")
+        for url, root, destination, pin, reason in (
+            (OFFICIAL, self.shared, original, "", "shared_copy_sha256_mismatch"),
+            (OFFICIAL, None, original, "", "shared_recovery_unavailable"),
+            (OFFICIAL, self.shared, self.other / original.name, HASH, "invalid_recovery_destination"),
+            ("https://example.invalid/" + NAME, self.shared, original, "", "unverified_recovery_identity"),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(dl.DownloadError, reason):
+                    dl.restore_project_archive(url, self.project, root, destination, pin)
+        self.assertEqual(original.read_bytes(), b"initial")
+        self.assertEqual(list(self.project.iterdir()), [original])
+
     def test_slow_primary_tries_official_fallback_with_fresh_partial(self):
         calls = []
 

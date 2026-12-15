@@ -103,7 +103,7 @@
 | فرمان | کوتاه | آرگومان‌ها | کار |
 |---|---|---|---|
 | `build` | `b` | شمارۀ پروفایل یا نام آن | ساخت یک پروفایل |
-| `build-all` | `a`، `all` | — | ساخت همهٔ پروفایل‌های Image Builder؛ موازی در Bash و ترتیبی در خط فرمان ویندوز؛ گزینهٔ **A** در منوی ویندوز تا شش ساخت هم‌زمان اجرا می‌کند و با پایان هر فرایند، نوبت بعدی آغاز می‌شود. ساخت دسته‌ای بدون پنجره و پرسش است؛ گزارش هر پروفایل در `firmware_output/.build_logs` ذخیره می‌شود. `ROUTERFW_JOBS=1..6` سقف را کاهش می‌دهد |
+| `build-all` | `a`، `all` | — | ساخت همهٔ پروفایل‌های Image Builder؛ موازی در Bash و ترتیبی در خط فرمان ویندوز؛ گزینهٔ **A** در هر دو منو تعداد ساخت هم‌زمان را می‌پرسد (پیش‌فرض ۶ یا `ROUTERFW_JOBS`)؛ عدد بزرگ‌تر از تعداد پروفایل‌ها یعنی ساخت همهٔ آن‌ها. فرایندهای ساخت پنجره یا پرسش جداگانه ندارند؛ گزارش هر پروفایل در `firmware_output/.build_logs` ذخیره می‌شود. اگر آماده‌سازی یکی از تصاویر سازنده شکست بخورد، ساخت پروفایل‌های تصویر دیگر ادامه می‌یابد |
 | `edit` | `e` | [id] | ویرایش پروفایل |
 | `menuconfig` | `k` | \<id\> | Menuconfig، فقط برای Source |
 | `import` | `i` | \<id\> | واردکردن IPK، فقط برای Source |
@@ -327,7 +327,7 @@ SRC_CORES="safe"
 
 ### اجزای ازپیش‌ساختهٔ Source Builder
 
-۲۲ پروفایل عادی مخزن و هر دو راهنمای ساخت پروفایل از `SRC_PREBUILT=off` استفاده می‌کنند. برای آزمایش صریح اجزای آماده `ROUTERFW_SRC_PREBUILT=auto` را تعیین کنید. [درس ۴](docs/04-adv-source-build.fa.md#-prebuilt-source-builder-components-src_prebuilt) را ببینید.
+۲۲ پروفایل مخزن از `SRC_PREBUILT=auto` استفاده می‌کنند؛ هر دو راهنمای ساخت پروفایل همچنان `SRC_PREBUILT=off` را تنظیم می‌کنند. برای غیرفعال کردن جست‌وجوی اجزای آماده در یک ساخت، `ROUTERFW_SRC_PREBUILT=off` را تنظیم کنید. [درس ۴](docs/04-adv-source-build.fa.md#-prebuilt-source-builder-components-src_prebuilt) را ببینید.
 
 ### ⚡ شروع سریع Source Builder (شروع سرد)
 
@@ -449,4 +449,4 @@ SRC_CORES="safe"
 ---
 
 [ممیزی پروژه](docs/audit.fa.md#routerfw-project-audit)
-# checksum:MD5=aee9819c0be81391e78638edf942e54b
+# checksum:MD5=b0d67b35f58a20defc56f21a400c954f

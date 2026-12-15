@@ -1,4 +1,5 @@
 # file: system/docker-compose-src.yaml v2.7
+# Keep interpolation compatible with system/docker-compose.yaml.
 services:
   builder-src-openwrt:
     build:
@@ -11,30 +12,30 @@ services:
     environment:
       - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
-      - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
+      - ROUTERFW_BUILD_RUN_ID
       - CCACHE_DIR=/ccache
       - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
-      - ROUTERFW_SRC_PREBUILT=${ROUTERFW_SRC_PREBUILT:-}
+      - ROUTERFW_SRC_PREBUILT
       - ROUTERFW_SB_SHARED_DL=${ROUTERFW_SB_SHARED_DL:-0}
-      - ROUTERFW_SRC_PREBUILT_HOST_TOOLS=${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}
-      - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
-      - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
+      - ROUTERFW_SRC_PREBUILT_HOST_TOOLS
+      - ROUTERFW_SRC_PREBUILT_TOOLCHAIN
+      - ROUTERFW_SRC_PREBUILT_LLVM
     volumes:
       - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
       - src-ccache:/ccache
-      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-}
-      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_PATCHES_DIR}:/patches${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-:rw}
+      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_PATCHES_DIR}:/patches${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
       - ./sb_download_cache.py:/sb_download_cache.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
-      - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
     command: /bin/bash /src_builder.sh
 
   builder-src-oldwrt:
@@ -48,34 +49,34 @@ services:
     environment:
       - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
-      - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
+      - ROUTERFW_BUILD_RUN_ID
       - CCACHE_DIR=/ccache
       - ROUTERFW_SRC_PROFILE=${ROUTERFW_SRC_PROFILE:-0}
-      - ROUTERFW_SRC_PREBUILT=${ROUTERFW_SRC_PREBUILT:-}
+      - ROUTERFW_SRC_PREBUILT
       - ROUTERFW_SB_SHARED_DL=${ROUTERFW_SB_SHARED_DL:-0}
-      - ROUTERFW_SRC_PREBUILT_HOST_TOOLS=${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-}
-      - ROUTERFW_SRC_PREBUILT_TOOLCHAIN=${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-}
-      - ROUTERFW_SRC_PREBUILT_LLVM=${ROUTERFW_SRC_PREBUILT_LLVM:-}
+      - ROUTERFW_SRC_PREBUILT_HOST_TOOLS
+      - ROUTERFW_SRC_PREBUILT_TOOLCHAIN
+      - ROUTERFW_SRC_PREBUILT_LLVM
     volumes:
       - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - src-workdir:/home/build/openwrt
       - src-dl-cache:/home/build/openwrt/dl
       - src-ccache:/ccache
-      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-}
-      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_PATCHES_DIR}:/patches${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-:rw}
+      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_PATCHES_DIR}:/patches${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_OUTPUT_DIR}:/output${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
       - ./sb_download_cache.py:/sb_download_cache.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
-      - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
     command: /bin/bash /src_builder.sh
 
 volumes:
   src-dl-cache:
   src-workdir:
   src-ccache:
-# checksum:MD5=56f72138508d70991e6112961e843e8d
+# checksum:MD5=9639091954a862e5c2f9ab53e7750c46

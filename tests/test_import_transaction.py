@@ -80,13 +80,14 @@ class ImportTransaction(unittest.TestCase):
                 if fail != "success":
                     self.assertNotEqual(code, original, "failure probe missed its insertion point")
                 local.write_bytes(code)
-                report = self.root / "operation.txt"
+                report = self.root / f"operation-{fail}.txt"
                 env = dict(os.environ, SYS_LANG="EN", ROUTERFW_PACKAGE_STATS=str(report))
                 result = subprocess.run(
                     command, cwd=self.root, env=bash_environment(env) if shell == "sh" else env,
                     input=b"Y\n", capture_output=True, timeout=16,
                 )
                 logs = result.stdout + result.stderr
+                self.assertTrue(report.is_file(), logs)
                 self.assertEqual(report.read_text().split(), ["1", "1" if fail == "success" else "0", "0", "0"], logs)
                 stale = list((self.root / "tmp").glob("routerfw-import.*"))
                 if fail == "success":

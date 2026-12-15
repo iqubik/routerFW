@@ -224,11 +224,51 @@ def slowest_tests(timings: list[tuple[int, str, str]]) -> list[str]:
     ]
 
 
-def emit(name: str, line: str, *, ansi: bool) -> None:
+class CompactResults:
+    """Pair only consecutive result/timing records within the same tester."""
+
+    def __init__(self):
+        self.pending: dict[str, tuple[str, str]] = {}
+
+    def flush(self, suite: str) -> list[tuple[str, int | None]]:
+        if suite in self.pending:
+            line, _ = self.pending.pop(suite)
+            return [(line, None)]
+        return []
+
+    def feed(self, suite: str, line: str) -> list[tuple[str, int | None]]:
+        line = line.rstrip()
+        if not line:
+            return []
+        if match := TIMING_RE.fullmatch(line):
+            pending = self.pending.get(suite)
+            if pending is not None and pending[1] == match[2]:
+                del self.pending[suite]
+                return [(pending[0], int(match[1]))]
+            # Не приписываем замер соседней проверке; редкая отдельная запись остаётся видимой.
+            return self.flush(suite) + [(line, None)]
+        rows = self.flush(suite)
+        if line.lstrip().startswith(SUMMARY_TAG):
+            return rows
+        if match := re.fullmatch(r"\[(OK|FAIL)\] (.+)", line):
+            label = (re.sub(r" \(expected exit \d+, got \d+\)$", "", match[2])
+                     if match[1] == "FAIL" else match[2])
+            self.pending[suite] = (line, label)
+            return rows
+        visible = compact_line(line)
+        return rows if visible is None else rows + [(visible, None)]
+
+
+def color_duration(value: str, ansi: bool) -> str:
+    return f"{COLORS['bat']}{value}{COLORS['reset']}" if ansi else value
+
+
+def emit(name: str, line: str, *, ansi: bool, milliseconds: int | None = None) -> None:
     clean = ANSI_RE.sub("", line.rstrip("\r\n"))
     prefix = f"[{name.upper()}]"
+    suffix = "  " + color_duration(f"{milliseconds / 1000:.3f} s", ansi) if milliseconds is not None else ""
     if not ansi:
-        print(f"{prefix} {clean}", flush=True)
+        print(f"{prefix} {clean}{suffix}", flush=True)
         return
     reset = COLORS["reset"]
     # Платформа и статус окрашиваются отдельно, название теста остаётся серым.
@@ -236,9 +276,11 @@ def emit(name: str, line: str, *, ansi: bool) -> None:
     if match := STATUS_RE.match(clean):
         token = match[1]
         print(f"{prefix} {COLORS[STATUS_COLORS[token]]}{token}{reset}"
-              f"{COLORS['gray']}{clean[match.end():]}{reset}", flush=True)
+              f"{COLORS['gray']}{clean[match.end():]}{reset}{suffix}", flush=True)
+    elif match := re.match(r"^(\[(?:UNIT )?(?:TIME|TOP)\] )(\d+ ms)(?= \| )", clean):
+        print(f"{prefix} {match[1]}{color_duration(match[2], ansi)}{clean[match.end():]}", flush=True)
     else:
-        print(f"{prefix} {clean}", flush=True)
+        print(f"{prefix} {clean}{suffix}", flush=True)
 
 
 def save_summary(
@@ -400,6 +442,7 @@ def _run(argv: list[str] | None) -> int:
             thread.start()
 
         active = set(processes)
+        compact_results = CompactResults()
         last_visible = time.monotonic()
         exits: dict[str, float] = {}
         while active:
@@ -410,6 +453,8 @@ def _run(argv: list[str] | None) -> int:
                     # Потомок Windows может удерживать pipe после завершения
                     # тестера. Не ждём бесконечно EOF от чужого дескриптора.
                     active.discard(suite)
+                    for visible, duration in compact_results.flush(suite):
+                        emit(suite, visible, ansi=ansi, milliseconds=duration)
                     stream_errors.add(suite)
                     emit(suite, "[FAIL] " + text("gate_stream_timeout"), ansi=ansi)
             if not active:
@@ -424,6 +469,9 @@ def _run(argv: list[str] | None) -> int:
                 continue
             if name not in active:
                 continue
+            if line is None or isinstance(line, Exception):
+                for visible, duration in compact_results.flush(name):
+                    emit(name, visible, ansi=ansi, milliseconds=duration)
             if line is None:
                 active.discard(name)
                 continue
@@ -437,11 +485,11 @@ def _run(argv: list[str] | None) -> int:
             # Полный вывод сохраняет сам тестер; резервная копия потока буферизуется.
             log_handles[name].write(line)
             summaries[name].add(clean)
-            if not clean.lstrip().startswith(SUMMARY_TAG):
-                visible = clean if args.verbose else compact_line(clean.rstrip())
-                if visible is not None:
-                    emit(name, visible, ansi=ansi)
-                    last_visible = time.monotonic()
+            rows = ([(clean, None)] if not clean.lstrip().startswith(SUMMARY_TAG) else []) \
+                if args.verbose else compact_results.feed(name, clean)
+            for visible, duration in rows:
+                emit(name, visible, ansi=ansi, milliseconds=duration)
+                last_visible = time.monotonic()
 
         for waiter in waiters:
             waiter.join()
@@ -494,7 +542,9 @@ def _run(argv: list[str] | None) -> int:
         return_code = 0 if all_ok else 1
 
     if slowest:
-        print(text("gate_slowest"), *slowest, sep="\n", flush=True)
+        inline = [color_duration(row.partition(" | ")[0], ansi) + " | " + row.partition(" | ")[2]
+                  for row in slowest]
+        print(text("gate_slowest"), *inline, sep="\n", flush=True)
     final_lines = []
     for name in ("bat", "wsl"):
         code, summary = results.get(name, (1, None))

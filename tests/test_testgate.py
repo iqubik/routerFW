@@ -193,6 +193,36 @@ class TestgateTests(unittest.TestCase):
                       "Traceback (most recent call last):", "  unexpected failure output"):
             self.assertEqual(testgate.compact_line(shown), shown)
 
+    def test_compact_timing_pairs_exact_label_inside_each_suite(self):
+        results = testgate.CompactResults()
+        self.assertEqual(results.feed("bat", "[OK] help"), [])
+        self.assertEqual(results.feed("wsl", "[FAIL] help (expected exit 0, got 1)"), [])
+        self.assertEqual(results.feed("wsl", "[TIME] 19 ms | help"),
+                         [("[FAIL] help (expected exit 0, got 1)", 19)])
+        self.assertEqual(results.feed("bat", "[TIME] 23 ms | help "),
+                         [("[OK] help", 23)])
+        self.assertEqual(results.feed("bat", "[OK] second"), [])
+        self.assertEqual(results.feed("bat", "[TIME] 23 ms | third"),
+                         [("[OK] second", None), ("[TIME] 23 ms | third", None)])
+        self.assertEqual(results.feed("wsl", "[OK] no clock"), [])
+        self.assertEqual(results.flush("wsl"), [("[OK] no clock", None)])
+        self.assertEqual(results.flush("bat"), [])
+        self.assertEqual(results.feed("bat", "[OK] before summary"), [])
+        self.assertEqual(results.feed("bat", "[ROUTERFW_TEST_SUMMARY v1] pass=1 fail=0"),
+                         [("[OK] before summary", None)])
+
+    def test_only_duration_and_status_are_colored_and_plain_mode_keeps_duration(self):
+        for ansi, expected in (
+                (False, "[BAT] [OK] help  1.234 s\n"),
+                (True, "\x1b[36m[BAT]\x1b[0m \x1b[32m[OK]\x1b[0m"
+                       "\x1b[90m help\x1b[0m  \x1b[36m1.234 s\x1b[0m\n")):
+            with patch.object(testgate.sys, "stdout", io.StringIO()) as output:
+                testgate.emit("bat", "[OK] help", ansi=ansi, milliseconds=1234)
+                self.assertEqual(output.getvalue(), expected)
+        with patch.object(testgate.sys, "stdout", io.StringIO()) as output:
+            testgate.emit("wsl", "[UNIT TIME] 15 ms | t", ansi=True)
+            self.assertTrue(output.getvalue().endswith("[UNIT TIME] \x1b[36m15 ms\x1b[0m | t\n"))
+
     def test_stream_keeps_full_log_and_returns_child_exit_even_if_quiet(self):
         root = MODULE_PATH.parent
         with tempfile.TemporaryDirectory() as work:

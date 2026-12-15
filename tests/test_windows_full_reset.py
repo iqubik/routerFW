@@ -170,6 +170,11 @@ class ResetBatch(FullResetFixture):
         return run_prompt(command, cwd=self.root, env=env, exchanges=exchanges, timeout=25)
 
     def test_cli_partial_cleanup_returns_on_back_or_eof(self):
+        # Проверяем выход из очистки, а не первичную миграцию профиля.
+        (self.root / "profiles/fixture.conf").write_bytes(b'SRC_ARCH="test"\n')
+        defaults = self.root / "custom_files/fixture/etc/uci-defaults"
+        defaults.mkdir(parents=True)
+        (defaults / "99-permissions.sh").write_bytes(b"#!/bin/sh\nexit 0\n")
         for relative in ("_Builder.bat", "system/lang/en.env", "system/version.env"):
             dst = self.root / relative
             dst.parent.mkdir(parents=True, exist_ok=True)

@@ -39,15 +39,56 @@ HELPERS = "\n".join(function(name) for name in (
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX pseudo-terminal required")
 class MenuconfigTty(unittest.TestCase):
+    def test_compose_files_do_not_use_empty_interpolation_defaults(self):
+        for name in ("docker-compose.yaml", "docker-compose-src.yaml"):
+            with self.subTest(name=name):
+                source = (ROOT / "system" / name).read_text(encoding="utf-8-sig")
+                # podman-compose 1.0.x leaves these expressions unexpanded.
+                self.assertNotRegex(source, r"\$\{\w+:?-\}")
+                self.assertEqual(source.count("      - ROUTERFW_BUILD_RUN_ID\n"), 2)
+                self.assertIn("${ROUTERFW_BIND_RO_SUFFIX:-:ro}", source)
+                self.assertIn("${ROUTERFW_BIND_RW_SUFFIX:-:rw}", source)
+
+    def test_only_unsupported_podman_project_down_drops_remove_orphans(self):
+        prefix = (
+            HELPERS + '\n'
+            + 'COMPOSE_CMD=(printf "%s\\n")\n'
+            + 'run_compose system/docker-compose.yaml -p build_fixture '
+        )
+        cases = (
+            ("podman", "0", "down --remove-orphans", ["-p", "build_fixture", "down"]),
+            ("podman", "1", "down --remove-orphans", ["-p", "build_fixture", "down", "--remove-orphans"]),
+            ("docker", "0", "down --remove-orphans", ["-p", "build_fixture", "down", "--remove-orphans"]),
+            ("podman", "0", "up --remove-orphans --exit-code-from svc svc",
+             ["-p", "build_fixture", "up", "--remove-orphans", "--exit-code-from", "svc", "svc"]),
+        )
+        for runtime, supported, command, suffix in cases:
+            with self.subTest(runtime=runtime, supported=supported, command=command):
+                result = subprocess.run(
+                    ["bash", "-c", prefix + command], capture_output=True, text=True, timeout=5,
+                    env={**os.environ, "CONTAINER_RUNTIME": runtime, "COMPOSE_DOWN_REMOVE_ORPHANS": supported,
+                         "ROUTERFW_TEST_COMPOSE_LOG": "", "DOCKER_WINDOWS_BRIDGE": "0"},
+                    check=True,
+                )
+                args = ["-f", "system/docker-compose.yaml"]
+                if runtime == "podman":
+                    args += ["-f", "system/podman-compose.yaml"]
+                self.assertEqual(result.stdout.splitlines(), args + suffix)
+
     def test_menu_clear_is_terminal_only_and_preserves_scrollback(self):
         import pty
 
         code = function("clear_menu_screen") + '\nclear_menu_screen\nprintf "NEXT"\n'
         base = dict(os.environ, TERM="xterm-256color")
-        for key in ("CLI_CMD", "ROUTERFW_NO_CLS"):
+        for key in ("CLI_CMD", "ROUTERFW_NO_CLS", "WT_SESSION", "WSL_INTEROP"):
             base.pop(key, None)
-        erase = b"\x1b[H\x1b[2J"
-        for overrides in ({}, {"ROUTERFW_NO_CLS": "1"}, {"CLI_CMD": "EDIT"}, {"TERM": "dumb"}):
+        erase = b"\x1b[2J\x1b[H"
+        cases = (
+            ({}, True), ({"ROUTERFW_NO_CLS": "1"}, False), ({"CLI_CMD": "EDIT"}, False),
+            ({"TERM": "dumb"}, False), ({"TERM": "dumb", "WT_SESSION": "fixture"}, True),
+            ({"TERM": "", "WSL_INTEROP": "/run/WSL/fixture"}, True),
+        )
+        for overrides, should_clear in cases:
             with self.subTest(overrides=overrides):
                 master, slave = pty.openpty()
                 try:
@@ -65,7 +106,7 @@ class MenuconfigTty(unittest.TestCase):
                         if not part:
                             break
                         parts.append(part)
-                    self.assertEqual(b"".join(parts), (erase if not overrides else b"") + b"NEXT")
+                    self.assertEqual(b"".join(parts), (erase if should_clear else b"") + b"NEXT")
                 finally:
                     os.close(slave)
                     os.close(master)
@@ -78,13 +119,65 @@ class MenuconfigTty(unittest.TestCase):
                                    timeout=5, check=True)
             self.assertEqual(child.stderr, b"")
             os.set_blocking(master, False)
-            self.assertEqual(os.read(master, 4096), b"\x1b[H\x1b[0JNEXT")
+            self.assertEqual(os.read(master, 4096), b"\x1b[2J\x1b[HNEXT")
         finally:
             os.close(slave)
             os.close(master)
         result = subprocess.run(["bash", "-c", code], env=base, input=b"",
                                 capture_output=True, timeout=5, check=True)
         self.assertEqual(result.stdout, b"NEXT")
+
+    def test_main_menu_clears_full_viewport_after_startup_and_mode_switch(self):
+        import errno
+        import pty
+        import shutil
+
+        with tempfile.TemporaryDirectory(prefix="routerfw-screen-") as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "_Builder.sh", root / "_Builder.sh")
+            shutil.copytree(ROOT / "system/lang", root / "system/lang")
+            shutil.copyfile(ROOT / "system/version.env", root / "system/version.env")
+            (root / "profiles").mkdir()
+            (root / "profiles/test.conf").write_text(
+                "IMAGEBUILDER_URL=fixture\nSRC_BRANCH=fixture\n", encoding="ascii",
+            )
+            master, slave = pty.openpty()
+            env = dict(os.environ, ROUTERFW_TEST_MODE="1", TERM="xterm-256color")
+            env.pop("ROUTERFW_NO_CLS", None)
+            child = subprocess.Popen(
+                ["bash", "./_Builder.sh"], cwd=root, env=env,
+                stdin=slave, stdout=slave, stderr=slave,
+            )
+            os.close(slave)
+            try:
+                os.write(master, b"M\n0\nY\nx")
+                from select import select
+                from time import monotonic
+                deadline = monotonic() + 12
+                chunks = []
+                while monotonic() < deadline and select([master], [], [], max(0, deadline - monotonic()))[0]:
+                    try:
+                        chunk = os.read(master, 16384)
+                    except OSError as error:
+                        if error.errno == errno.EIO:
+                            break
+                        raise
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                self.assertEqual(child.wait(timeout=2), 0)
+                data = b"".join(chunks)
+                self.assertEqual(data.count(b"\x1b[2J\x1b[H"), 2, data[-1500:])
+                self.assertNotIn(b"\x1b[3J", data)
+                renderings = data.split(b"\x1b[2J\x1b[H")
+                self.assertIn(b"[INIT]", renderings[0])
+                for rendered in renderings[1:]:
+                    self.assertIn(b"OpenWrt FW Linux Builder", rendered)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+                os.close(master)
 
     def test_wsl_docker_bridge_forces_compose_ansi_when_output_is_piped(self):
         with tempfile.TemporaryDirectory(prefix="routerfw-compose-ansi-") as td:

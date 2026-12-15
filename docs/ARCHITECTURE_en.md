@@ -26,7 +26,7 @@ Both entry points are **feature-parity** wrappers: same menus, same logic, diffe
 | Command (aliases) | Arguments | Description |
 |-------------------|-----------|-------------|
 | `build`, `b` | `<id>` | Build selected profile (id = number or name). |
-| `build-all`, `a`, `all` | — | Image Builder only; Bash runs in parallel (`ROUTERFW_JOBS`, default 6), the Windows CLI runs sequentially, and menu **A** queues up to six builds. Rejected in Source Builder. |
+| `build-all`, `a`, `all` | — | Image Builder only; Bash runs in parallel (`ROUTERFW_JOBS`, default 6), the Windows CLI runs sequentially, and menu **A** asks for a concurrency limit (default six). Rejected in Source Builder. |
 | `edit`, `e` | `[id]` | Edit profile in $EDITOR; without id → interactive choice. |
 | `menuconfig`, `k` | `<id>` | Run menuconfig (Source Builder only). |
 | `import`, `i` | `<id>` | Import .ipk/.apk into profile tree (Source Builder only, APK support since v4.50). |
@@ -104,7 +104,7 @@ Main Menu
   ├─ [M]          Switch build mode: IMAGE ↔ SOURCE
   ├─ [E]          Editor: open profile folder and profile in $EDITOR
   ├─ [A]          Build all profiles in IMAGE mode only
-  │               Bash: parallel (`ROUTERFW_JOBS`, default 6); Windows: CLI sequential, menu A queues up to six
+  │               Bash: parallel (`ROUTERFW_JOBS`, default 6); Windows: CLI sequential, menu A asks for a limit (default six)
   │               SOURCE build-all is rejected by both host builders
   ├─ [K]          Menuconfig (Source Builder only)
   ├─ [C]          Cleanup Wizard (cache, volumes, full reset)
@@ -314,7 +314,7 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   └─ Post-build: offer interactive shell (run_compose run --rm -it /bin/bash)
 ```
 
-Shipped profiles use `SRC_PREBUILT=off`. When enabled, toolchain and LLVM discovery uses the official release identity and verified checksum index. OCI host tools await producer provenance. Each prebuilt run requires a clean work volume. See [Lesson 4](04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt).
+Shipped profiles use `SRC_PREBUILT=auto`; the wizards still generate `off`. In `auto` mode, toolchain and LLVM discovery uses the official release identity and verified checksum index. OCI host tools await producer provenance. Each prebuilt run requires a clean work volume. See [Lesson 4](04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt).
 
 ---
 
@@ -431,4 +431,4 @@ On Linux and Windows, the test creates an isolated archive, runs the unpacker, a
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=b4534df7306957003faeb5d657aae666
+# checksum:MD5=abf5da4861870a387223134b0a33b68e

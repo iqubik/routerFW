@@ -117,6 +117,29 @@ class PythonGateTests(unittest.TestCase):
             self.assertIn(b"worker error", output)
             self.assertIn(b"FAILED (failures=1, errors=1)", output)
 
+    def test_runner_rejects_repeated_test_that_masks_missing_test(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "tests"
+            folder.mkdir()
+            runner = folder / "run_unittest.py"
+            shutil.copyfile(ROOT / "tests/run_unittest.py", runner)
+            (folder / "test_sample.py").write_text(
+                "import unittest\n"
+                "class Probe(unittest.TestCase):\n"
+                "    def test_a(self): pass\n"
+                "    def test_b(self): pass\n"
+                "class WrongSuite(unittest.TestSuite):\n"
+                "    def run(self, result, debug=False):\n"
+                "        return unittest.TestSuite([Probe('test_a'), Probe('test_a')]).run(result, debug)\n"
+                "def load_tests(loader, tests, pattern):\n"
+                "    return WrongSuite([Probe('test_a'), Probe('test_b')])\n", encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", str(runner)], cwd=work,
+                                    env=dict(os.environ, ROUTERFW_TEST_JOBS="1"), capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(b"Ran 2 tests", result.stderr)
+            self.assertIn(b"inventory mismatch", result.stderr)
+            self.assertIn(b"test_sample.Probe.test_b", result.stderr)
+
     def test_scheduler_reuses_only_completed_slots_and_preserves_every_module(self):
         from concurrent.futures import FIRST_COMPLETED, Future
         from types import SimpleNamespace

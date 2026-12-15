@@ -353,6 +353,37 @@ def get_archive(url, project_cache, shared_root, pin="", mirror="", seconds="", 
     return done(destination)
 
 
+def restore_project_archive(url, project_cache, shared_root, destination, pin):
+    """Replace a failed profile copy from shared storage, without fetching or rewriting shared data."""
+    name = urlsplit(url).path.rsplit("/", 1)[-1]
+    if (destination.parent != project_cache or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._+-]*\.tar\.(?:xz|zst)", name)):
+        raise DownloadError("invalid_recovery_destination")
+    if pin:
+        if not SHA256.fullmatch(pin):
+            raise DownloadError("invalid_recovery_pin")
+        expected = pin.lower()
+        # The downloader can return the legacy filename for a pinned cache hit.
+        if destination.name not in (name, "remote-" + expected + "-" + name):
+            raise DownloadError("invalid_recovery_destination")
+    else:
+        _sources, official, _moving = download_plan(url)
+        match = re.fullmatch(r"remote-([0-9a-f]{64})-" + re.escape(name), destination.name)
+        if not official or not match or match[1] == hashlib.sha256(url.encode()).hexdigest():
+            raise DownloadError("unverified_recovery_identity")
+        # This path was returned by get_archive after resolving the publisher's digest.
+        expected = match[1]
+
+    # Публикуем копию атомарно только после SHA-256; старый файл не трогаем до проверки.
+    if not shared_root or any(p.is_symlink() or not p.is_dir() for p in (shared_root.parent, shared_root)):
+        raise DownloadError("shared_recovery_unavailable")
+    shared = shared_root / (expected + ".archive")
+    if not usable(shared):
+        raise DownloadError("shared_recovery_unavailable")
+    copy_verified(shared, destination, expected)
+    event("project_cache_restored", sha256=expected)
+
+
 def main():
     def interrupted(signum, _frame):
         raise SystemExit(128 + signum)
@@ -362,6 +393,10 @@ def main():
     try:
         # URL and settings come from the already loaded profile, not from socket or shell output.
         args = sys.argv[1:]
+        if args[:1] == ["--restore-project-archive"]:
+            _, url, project, shared, destination, pin = args
+            restore_project_archive(url, Path(project), Path(shared) if shared else None, Path(destination), pin)
+            return 0
         path = get_archive(args[0], Path(args[1]), Path(args[2]) if args[2] else None, *args[3:])
     except DownloadError as exc:
         event("failed", reason=str(exc))
@@ -378,4 +413,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-# checksum:MD5=33dcf117b8fa2edaf3c3e8f676aad8bf
+# checksum:MD5=bc34559b3a8727d5db32e26803f045e1

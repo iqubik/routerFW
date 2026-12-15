@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{حالت IMAGE؟}
     A_MODE --> |خیر| A_BLOCKED[ساخت دسته‌ای Source غیرفعال است\nبازگشت به منو]
-    A_MODE --> |بله| A_RUN[پوشهٔ گزارش: firmware_output/.build_logs/<ts>\nBash: موازی، با محدودیت ROUTERFW_JOBS\nویندوز: خط فرمان ترتیبی؛ منوی A تا شش ساخت]
+    A_MODE --> |بله| A_RUN[پوشهٔ گزارش: firmware_output/.build_logs/<ts>\nBash: موازی، با محدودیت ROUTERFW_JOBS\nویندوز: خط فرمان ترتیبی؛ منوی A شمار ساخت هم‌زمان را می‌پرسد (پیش‌فرض ۶)]
     A_RUN --> A_WAIT[نشانگر انتظار تا پایان همه\nنتیجه و زمان هر پروفایل]
     A_WAIT --> MENU
 
@@ -133,7 +133,7 @@ flowchart TD
 | فرمان | کوتاه | آرگومان | اقدام |
 |--------|--------|-----------|--------|
 | `build` | `b` | \<id\>، شماره یا نام پروفایل | ساخت یک پروفایل |
-| `build-all` | `a`، `all` | — | فقط Image Builder؛ Bash موازی، خط فرمان ویندوز ترتیبی، منوی A تا شش ساخت، رد در Source Builder |
+| `build-all` | `a`، `all` | — | فقط Image Builder؛ Bash موازی، خط فرمان ویندوز ترتیبی، منوی A شمار ساخت هم‌زمان را می‌پرسد (پیش‌فرض ۶)، رد در Source Builder |
 | `edit` | `e` | [id] | ویرایش پروفایل؛ بدون شناسه، انتخاب تعاملی |
 | `menuconfig` | `k` | \<id\> | Menuconfig فقط در SOURCE |
 | `import` | `i` | \<id\> | ورود IPK/APK فقط در SOURCE؛ APK از v4.50 |
@@ -248,7 +248,7 @@ flowchart TD
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nحجم‌ها: workdir, dl-cache, ccache\npatches, overlay_files"]
     SB --> SB_STEPS["chown؛ تأیید بالادست و کامیت دقیق Git\nخوراک‌ها: SHA256 پیکربندی و TTL بیست‌وچهارساعته\nوصله‌ها ← پوشش files/ ← hooks.sh یا بازگردانی
-فایل SHA256 و مالکیت پوشه‌های جدید\nحذف فقط پوشهٔ خالیِ مدیریت‌شده؛ .config\nراهنما و پروفایل‌های عادی: SRC_PREBUILT=off؛ ابزارهای تثبیت‌شده پیش از دانلود تأیید و آماده می‌شوند\nauto فقط در پوشهٔ کاری تمیز به روش جایگزین می‌رود؛ required با هر خطا شکست می‌خورد\nmake download؛ نصب اجزای انتخابی؛ ساخت:\n-j1 V=s (اگر SRC_CORES=debug)\n-jN (موازی، با تکرار تشخیصی در صورت خطا)"]
+فایل SHA256 و مالکیت پوشه‌های جدید\nحذف فقط پوشهٔ خالیِ مدیریت‌شده؛ .config\nپروفایل‌های مخزن: SRC_PREBUILT=auto؛ راهنما: off؛ ابزارهای تثبیت‌شده پیش از دانلود تأیید و آماده می‌شوند\nauto فقط در پوشهٔ کاری تمیز به روش جایگزین می‌رود؛ required با هر خطا شکست می‌خورد\nmake download؛ نصب اجزای انتخابی؛ ساخت:\n-j1 V=s (اگر SRC_CORES=debug)\n-jN (موازی، با تکرار تشخیصی در صورت خطا)"]
     SB_STEPS --> SB_OUT["کپی به\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["chown بر اساس محیط اجرا\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"ساخت موفق؟"}
@@ -342,4 +342,4 @@ flowchart TD
 | X | `custom_patches/<id>` خالی نیست. |
 | OI | `firmware_output/imagebuilder/<id>` فایل دارد. |
 | OS | `firmware_output/sourcebuilder/<id>` فایل دارد. |
-# checksum:MD5=96297f9ac4974f05a0d89377bfa9cde4
+# checksum:MD5=0b0539008a9cd0bc27b498d398068435

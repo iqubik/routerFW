@@ -19,6 +19,7 @@ cleanup_runtime() {
 }
 
 cleanup_interrupt() {
+    if [[ "${batch_active:-0}" == 1 ]]; then clear_batch_queue_panel; fi
     echo -e "\n${C_ERR}[INTERRUPT]${C_RST} ${L_INT_CLEAN:-[INTERRUPT]}"
     if [[ "${batch_active:-0}" == 1 ]]; then
         trap '' SIGINT SIGTERM
@@ -257,6 +258,9 @@ COMPOSE_LABEL=""
 CONTAINER_CMD=(docker)
 COMPOSE_CMD=(docker compose)
 COMPOSE_FILES=()
+COMPOSE_DOWN_REMOVE_ORPHANS=1
+PODMAN_WINDOWS_DOCKERFILE_FIX=0
+WINDOWS_PODMAN_QUEUE_PROVIDER=0
 PODMAN_MACHINE_HINT=""
 RUNTIME_ERROR_MESSAGE_1=""
 RUNTIME_ERROR_MESSAGE_2=""
@@ -270,14 +274,12 @@ DOCKER_WINDOWS_BRIDGE=0
 clear_menu_screen() {
     # Стираем только видимую область, не историю терминала и не вывод CLI.
     if [[ -z "${CLI_CMD:-}" && -z "${ROUTERFW_NO_CLS:-}" &&
-          -t 1 && ${TERM:-dumb} != dumb ]] && { [[ -t 0 ]] || [[ ${1:-} == output-tty ]]; }; then
-        if [[ ${1:-} == output-tty ]]; then
-            # Windows Terminal может сдвинуть экран в историю при ED 2.
-            # Ставим курсор в (1,1) и стираем от него до конца окна (ED 0).
-            printf '\033[H\033[0J'
-        else
-            printf '\033[H\033[2J'
-        fi
+          -t 1 ]] && { [[ -t 0 ]] || [[ ${1:-} == output-tty ]]; } &&
+       [[ ${TERM:-dumb} != dumb || -n ${WT_SESSION:-} || ( -z ${TERM:-} && -n ${WSL_INTEROP:-} ) ]]; then
+        # Сначала очищаем весь viewport, затем ставим курсор на его первую
+        # строку: WSL/Windows Terminal может сдвинуть viewport на ED 2.
+        # ED 3 не посылаем: прежний вывод остаётся доступен в истории.
+        printf '\033[2J\033[H'
     fi
 }
 
@@ -324,6 +326,14 @@ compose_files_for() {
 run_compose() {
     local base="$1"
     shift
+    # Старые podman-compose умеют --remove-orphans у up, но не у down.
+    # Снимаем только этот флаг у проектной очистки; тома и exit-код не трогаем.
+    if [[ "${CONTAINER_RUNTIME:-}" == podman && "${COMPOSE_DOWN_REMOVE_ORPHANS:-1}" == 0 &&
+          "${1:-}" == -p && "${3:-}" == down && "${4:-}" == --remove-orphans ]]; then
+        local cleanup_project="$2"
+        shift 4
+        set -- -p "$cleanup_project" down "$@"
+    fi
     local compose_args=()
     local env_args=()
     local compose_env_file=""
@@ -338,6 +348,8 @@ run_compose() {
     local f
     compose_files_for "$base"
     if [ "$CONTAINER_RUNTIME" = "podman" ]; then
+        # Windows Compose получает эту часть окружения через --env-file; env ниже нужен нативному Compose.
+        local ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z
         env_args=(
             "ROUTERFW_BIND_RW_SUFFIX=:z"
             "ROUTERFW_BIND_RO_SUFFIX=:ro,z"
@@ -348,6 +360,24 @@ run_compose() {
         compose_env_file=".routerfw-compose-env-$$-$RANDOM"
         write_compose_env_file "$compose_env_file"
         compose_args+=(--env-file "$compose_env_file")
+        # Тот же дефект Windows podman-compose 1.6.0, что и в BAT: C: ошибочно считают URL.
+        if [[ "${PODMAN_WINDOWS_DOCKERFILE_FIX:-0}" == 1 && "${1:-}" == -p ]]; then
+            case "${3:-}" in
+                build|up|run)
+                    local dockerfile="" compose_arg
+                    for compose_arg in "${@:4}"; do
+                        case "$base/$compose_arg" in
+                            system/docker-compose.yaml/builder-openwrt) dockerfile=system/dockerfile ;;
+                            system/docker-compose.yaml/builder-oldwrt) dockerfile=system/dockerfile.legacy ;;
+                            system/docker-compose-src.yaml/builder-src-openwrt) dockerfile=system/src.dockerfile ;;
+                            system/docker-compose-src.yaml/builder-src-oldwrt) dockerfile=system/src.dockerfile.legacy ;;
+                        esac
+                        [[ -z "$dockerfile" ]] || break
+                    done
+                    [[ -z "$dockerfile" ]] || compose_args+=("--podman-build-args=-f $dockerfile")
+                    ;;
+            esac
+        fi
     fi
     if [ -n "${ROUTERFW_TEST_COMPOSE_LOG:-}" ]; then
         {
@@ -370,6 +400,9 @@ run_compose() {
     for f in "${COMPOSE_FILES[@]}"; do
         compose_args+=(-f "$f")
     done
+    if [[ "$base" == system/docker-compose.yaml && -n "${batch_compose_override:-}" ]]; then
+        compose_args+=(-f "$batch_compose_override")
+    fi
     if [ "${DOCKER_WINDOWS_BRIDGE:-0}" = "1" ]; then
         # An interactive container must inherit real terminal handles. Piping its
         # output through tee breaks Windows/WSL console interop (menuconfig/shell).
@@ -388,6 +421,14 @@ run_compose() {
                     ;;
             esac
         done
+        # Таймаутная очистка не делает повторов; Windows-потомок не должен
+        # держать промежуточный pipe tee после завершения клиента.
+        if [[ -n "${compose_call_timeout:-}" ]]; then
+            "${compose_deadline[@]}" env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@"
+            compose_status=$?
+            rm -f -- "$compose_env_file"
+            return "$compose_status"
+        fi
         while :; do
             compose_output_file=".routerfw-compose-output-$$-$RANDOM.log"
             "${compose_deadline[@]}" env "${env_args[@]}" "${COMPOSE_CMD[@]}" "${compose_args[@]}" "$@" 2>&1 | tee "$compose_output_file"
@@ -461,6 +502,32 @@ runtime_probe_command() {
         guard=(timeout --kill-after=2s 10s)
     fi
     "${guard[@]}" bash -c '"$@" </dev/null; exit $?' routerfw-runtime-probe "$@"
+}
+
+configure_windows_podman_provider() {
+    local version
+    WINDOWS_PODMAN_QUEUE_PROVIDER=0
+    PODMAN_WINDOWS_DOCKERFILE_FIX=0
+    [[ "$CONTAINER_RUNTIME" == podman && "$DOCKER_WINDOWS_BRIDGE" == 1 ]] || return 0
+    # podman.exe compose сам не является провайдером: Docker Compose через API
+    # не присваивает метки podman-compose, необходимые для изолированной очистки.
+    # Проверяем реальный ответ провайдера; строку версии самого podman не принимаем.
+    if [[ "${COMPOSE_CMD[0]}" != podman-compose.exe ]] &&
+       [[ "${COMPOSE_CMD[0]}" != podman.exe || "${COMPOSE_CMD[1]:-}" != compose ]]; then
+        return 0
+    fi
+    if version=$(runtime_probe_command "${COMPOSE_CMD[@]}" --version 2>/dev/null) &&
+       version=$(printf '%s\n' "$version" | tr -d '\r' |
+                 grep -E '^podman-compose version [0-9]+\.[0-9]+\.[0-9]+([+.-][[:alnum:].+-]+)?$'); then
+        # Несколько разных строк означают, что провайдер нельзя определить однозначно.
+        if [[ "$version" != *$'\n'* ]]; then
+            WINDOWS_PODMAN_QUEUE_PROVIDER=1
+            if [[ "$version" == 'podman-compose version 1.6.0' ]]; then
+                PODMAN_WINDOWS_DOCKERFILE_FIX=1
+            fi
+        fi
+    fi
+    return 0
 }
 
 runtime_probe() {
@@ -620,7 +687,12 @@ try_runtime_candidate() {
             CONTAINER_RUNTIME="podman"
             CONTAINER_LABEL="podman"
             CONTAINER_CMD=("${podman_cmd[@]}")
-            if [ "${podman_cmd[0]}" = "podman.exe" ] && runtime_probe podman.exe compose version; then
+            if [ "${podman_cmd[0]}" = "podman.exe" ] && command -v podman-compose.exe >/dev/null 2>&1 &&
+                runtime_probe podman-compose.exe --version; then
+                # BAT тоже предпочитает standalone: один клиент, теги и правила очистки.
+                COMPOSE_CMD=(podman-compose.exe)
+                COMPOSE_LABEL="podman-compose.exe"
+            elif [ "${podman_cmd[0]}" = "podman.exe" ] && runtime_probe podman.exe compose version; then
                 COMPOSE_CMD=(podman.exe compose)
                 COMPOSE_LABEL="podman.exe compose"
             elif command -v podman-compose >/dev/null 2>&1 && runtime_probe podman-compose --version; then
@@ -642,7 +714,11 @@ try_runtime_candidate() {
 }
 
 print_runtime_errors() {
-    for msg in "$RUNTIME_ERROR_MESSAGE_1" "$RUNTIME_ERROR_MESSAGE_2" "$RUNTIME_ERROR_MESSAGE_3"; do
+    local msg
+    if (( $# == 0 )); then
+        set -- "$RUNTIME_ERROR_MESSAGE_1" "$RUNTIME_ERROR_MESSAGE_2" "$RUNTIME_ERROR_MESSAGE_3"
+    fi
+    for msg in "$@"; do
         if [ -n "$msg" ]; then
             echo -e "$msg"
         fi
@@ -711,7 +787,7 @@ resolve_runtime() {
             local docker_ok=1 podman_ok=1 selected_runtime
             local docker_container_runtime docker_container_label docker_compose_label docker_bridge
             local podman_container_runtime podman_container_label podman_compose_label podman_bridge
-            local docker_container_cmd=() docker_compose_cmd=()
+            local docker_container_cmd=() docker_compose_cmd=() docker_errors=()
             local podman_container_cmd=() podman_compose_cmd=()
 
             if try_runtime_candidate docker; then
@@ -722,6 +798,8 @@ resolve_runtime() {
                 docker_bridge="$DOCKER_WINDOWS_BRIDGE"
                 docker_container_cmd=("${CONTAINER_CMD[@]}")
                 docker_compose_cmd=("${COMPOSE_CMD[@]}")
+            else
+                docker_errors=("$RUNTIME_ERROR_MESSAGE_1" "$RUNTIME_ERROR_MESSAGE_2" "$RUNTIME_ERROR_MESSAGE_3")
             fi
             if try_runtime_candidate podman; then
                 podman_ok=0
@@ -762,6 +840,13 @@ resolve_runtime() {
                     return 0
                     ;;
             esac
+            # Ни один движок не выбран: показываем обе независимые причины.
+            echo -e "$L_ERR_RUNTIME_AUTO"
+            printf '  Docker:\n'
+            print_runtime_errors "${docker_errors[@]}"
+            printf '  Podman:\n'
+            print_runtime_errors
+            exit 1
             ;;
         docker|podman)
             RUNTIME_STRICT_PROBE=1 try_runtime_candidate "$ROUTERFW_RUNTIME" && return 0
@@ -816,6 +901,7 @@ esac
 if [ "$RUNTIME_REQUIRED" -eq 1 ]; then
     resolve_runtime
     RUNTIME_READY=1
+    configure_windows_podman_provider
     CONTAINER_RUNTIME_BIN="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}"
     export ROUTERFW_CONTAINER_RUNTIME="$CONTAINER_RUNTIME_BIN"
 
@@ -847,6 +933,12 @@ for arg in shlex.split(os.environ.get("ROUTERFW_TEST_COMPOSE_ARGS_PAYLOAD", ""))
     else
         if [ "$CONTAINER_RUNTIME" = "docker" ]; then
             configure_selected_docker || exit 1
+        elif [ "$CONTAINER_RUNTIME" = "podman" ]; then
+            # Проверяем выбранный провайдер один раз до запуска воркеров.
+            if compose_down_help=$(timeout --foreground 8 "${COMPOSE_CMD[@]}" down --help 2>&1) &&
+                [[ "$compose_down_help" == *down* && "$compose_down_help" != *--remove-orphans* ]]; then
+                COMPOSE_DOWN_REMOVE_ORPHANS=0
+            fi
         fi
 
         echo -e "${C_LBL}${L_INIT_PULL}${C_RST}"
@@ -955,20 +1047,66 @@ source_output_ib_archive() {
 }
 # END SOURCE OUTPUT HELPERS
 
+ib_batch_windows_podman_down() {
+    local project=$1 label listing id
+    local -a containers=() networks=()
+    local -a podman=(timeout --foreground --kill-after=3 15 "${CONTAINER_CMD[@]}")
+    [[ "$project" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || return 2
+    label="label=io.podman.compose.project=$project"
+
+    # Podman Compose down вызывает отдельные stop/rm даже для неприменимых
+    # сервисов. На Windows это лишние SSH-запросы к машине Podman.
+    listing=$("${podman[@]}" ps -a --no-trunc --filter "$label" --format '{{.ID}}') || return "$?"
+    while IFS= read -r id; do
+        id=${id%$'\r'}
+        [[ -n "$id" ]] || continue
+        [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || return 2
+        containers+=("$id")
+    done <<< "$listing"
+    listing=$("${podman[@]}" network ls --filter "$label" --format '{{.ID}}') || return "$?"
+    while IFS= read -r id; do
+        id=${id%$'\r'}
+        [[ -n "$id" ]] || continue
+        [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || return 2
+        networks+=("$id")
+    done <<< "$listing"
+
+    # Только найденные по точной метке ID; сеть не форсируем, тома не удаляем.
+    if (( ${#containers[@]} )); then "${podman[@]}" rm --force --ignore "${containers[@]}" || return "$?"; fi
+    if (( ${#networks[@]} )); then "${podman[@]}" network rm --ignore "${networks[@]}" || return "$?"; fi
+}
+
 ib_batch_compose_down() {
     local compose_call_timeout=30
     local cleanup_status
-    run_compose "$1" -p "$2" down --remove-orphans && return 0
-    cleanup_status=$?
+    local stage=$3
+    if [[ -n ${ib_batch_cleanup_lock:-} ]]; then
+        # Windows Podman обслуживает один SSH API: не посылаем 22 down одновременно.
+        (
+            flock -w 120 -E 75 9 || exit "$?"
+            ib_batch_windows_podman_down "$2" 9>&-
+        ) 9>>"$ib_batch_cleanup_lock"
+        cleanup_status=$?
+    else
+        run_compose "$1" -p "$2" down --remove-orphans
+        cleanup_status=$?
+    fi
+    if (( cleanup_status == 0 )); then return 0; fi
+    printf '[ROUTERFW_IB_CLEANUP] phase=%s status=%s project=%s\n' "$stage" "$cleanup_status" "$2" >&2
     printf '[WARN] %s: %s (%s)\n' "$L_IB_BATCH_CLEANUP_FAILED" "$2" "$cleanup_status" >&2
     return "$cleanup_status"
 }
 
 ib_batch_finish_compose() {
     local status="$1" cleanup_status=0
-    ib_batch_compose_down "$ib_batch_active_base" "$ib_batch_active_project" || cleanup_status=$?
+    ib_batch_compose_down "$ib_batch_active_base" "$ib_batch_active_project" post || cleanup_status=$?
     ib_batch_active_project=""
-    if (( status == 0 )); then
+    if (( status == 0 && cleanup_status != 0 )); then
+        if [[ -n ${ib_batch_cleanup_receipt:-} ]] &&
+           printf '%s\n' "$cleanup_status" > "$ib_batch_cleanup_receipt"; then
+            # Сборка прошла; статус очистки — отдельный результат очереди.
+            return 0
+        fi
         status=$cleanup_status
     fi
     return "$status"
@@ -1079,7 +1217,7 @@ build_routine() {
     local ib_batch=0
     if [[ "$BUILD_MODE" == IMAGE && "${ROUTERFW_BATCH_IB:-0}" == 1 ]]; then
         ib_batch=1
-        ib_batch_compose_down "$comp_file" "$proj_name" || return "$?"
+        ib_batch_compose_down "$comp_file" "$proj_name" pre || return "$?"
         ib_batch_active_base="$comp_file"
         ib_batch_active_project="$proj_name"
         trap ib_batch_worker_exit EXIT
@@ -1104,9 +1242,11 @@ build_routine() {
     if (( ib_batch )); then
         # Waiting on a child lets the worker handle TERM immediately instead
         # of waiting for a foreground Compose client to return.
+        local batch_build_flag=--build
+        [[ -z "${batch_compose_override:-}" ]] || batch_build_flag=--no-build
         (
             trap - EXIT TERM INT
-            run_compose "$comp_file" -p "$proj_name" up --build --force-recreate --remove-orphans \
+            run_compose "$comp_file" -p "$proj_name" up "$batch_build_flag" --force-recreate --remove-orphans \
                 --exit-code-from "$service" "$service"
         ) &
         wait "$!" || build_status=$?
@@ -1269,11 +1409,271 @@ cancel_batch_workers() {
     done
 }
 
+ensure_batch_summary_labels() {
+    # Старые распаковщики могли оставить словарь без новых строк.
+    # В этом случае используем запасные подписи языка меню, не английские.
+    case "${SYS_LANG:-EN}" in
+        RU)
+            : "${L_BUILD_JOBS_PROMPT:=Сборок одновременно}"
+            : "${L_BUILD_JOBS_BACK:=0 — назад}"
+            : "${L_BUILD_JOBS_RETRY:=Введите целое число больше нуля или 0 для возврата.}"
+            : "${L_BUILD_QUEUE_TITLE:=Параллельная сборка | Image Builder}"
+            : "${L_BUILD_LOG_INDEX:=Список журналов}"
+            : "${L_BUILD_SUMMARY_TITLE:=Итоги параллельной сборки}"
+            : "${L_BUILD_SUMMARY_PROFILES:=Профили}"
+            : "${L_BUILD_SUMMARY_ELAPSED:=Общее время}"
+            : "${L_BUILD_SUMMARY_LOGS:=Журналы}"
+            : "${L_BUILD_SUMMARY_OK:=Успешно}"
+            : "${L_BUILD_SUMMARY_FAIL:=Ошибки}"
+            : "${L_BUILD_SUMMARY_INCOMPLETE:=Не завершено}"
+            : "${L_BUILD_SUMMARY_EXIT:=Код выхода}"
+            ;;
+        FA)
+            : "${L_BUILD_JOBS_PROMPT:=تعداد ساخت هم‌زمان}"
+            : "${L_BUILD_JOBS_BACK:=0 — بازگشت}"
+            : "${L_BUILD_JOBS_RETRY:=عدد صحیح مثبت یا 0 برای بازگشت وارد کنید.}"
+            : "${L_BUILD_QUEUE_TITLE:=ساخت موازی | Image Builder}"
+            : "${L_BUILD_LOG_INDEX:=فهرست گزارش‌ها}"
+            : "${L_BUILD_SUMMARY_TITLE:=خلاصهٔ ساخت موازی}"
+            : "${L_BUILD_SUMMARY_PROFILES:=پروفایل‌ها}"
+            : "${L_BUILD_SUMMARY_ELAPSED:=زمان کل}"
+            : "${L_BUILD_SUMMARY_LOGS:=گزارش‌ها}"
+            : "${L_BUILD_SUMMARY_OK:=موفق}"
+            : "${L_BUILD_SUMMARY_FAIL:=ناموفق}"
+            : "${L_BUILD_SUMMARY_INCOMPLETE:=ناتمام}"
+            : "${L_BUILD_SUMMARY_EXIT:=کد خروج}"
+            ;;
+        ZH)
+            : "${L_BUILD_JOBS_PROMPT:=并行构建数量}"
+            : "${L_BUILD_JOBS_BACK:=0 = 返回}"
+            : "${L_BUILD_JOBS_RETRY:=请输入正整数，或输入 0 返回。}"
+            : "${L_BUILD_QUEUE_TITLE:=并行构建 | Image Builder}"
+            : "${L_BUILD_LOG_INDEX:=日志索引}"
+            : "${L_BUILD_SUMMARY_TITLE:=并行构建汇总}"
+            : "${L_BUILD_SUMMARY_PROFILES:=配置}"
+            : "${L_BUILD_SUMMARY_ELAPSED:=总耗时}"
+            : "${L_BUILD_SUMMARY_LOGS:=日志}"
+            : "${L_BUILD_SUMMARY_OK:=成功}"
+            : "${L_BUILD_SUMMARY_FAIL:=失败}"
+            : "${L_BUILD_SUMMARY_INCOMPLETE:=未完成}"
+            : "${L_BUILD_SUMMARY_EXIT:=退出代码}"
+            ;;
+        *)
+            : "${L_BUILD_JOBS_PROMPT:=Simultaneous builds}"
+            : "${L_BUILD_JOBS_BACK:=0 = back}"
+            : "${L_BUILD_JOBS_RETRY:=Enter a positive whole number, or 0 to go back.}"
+            : "${L_BUILD_QUEUE_TITLE:=Parallel build | Image Builder}"
+            : "${L_BUILD_LOG_INDEX:=Log index}"
+            : "${L_BUILD_SUMMARY_TITLE:=Parallel build summary}"
+            : "${L_BUILD_SUMMARY_PROFILES:=Profiles}"
+            : "${L_BUILD_SUMMARY_ELAPSED:=Elapsed}"
+            : "${L_BUILD_SUMMARY_LOGS:=Logs}"
+            : "${L_BUILD_SUMMARY_OK:=Succeeded}"
+            : "${L_BUILD_SUMMARY_FAIL:=Failed}"
+            : "${L_BUILD_SUMMARY_INCOMPLETE:=Not completed}"
+            : "${L_BUILD_SUMMARY_EXIT:=Exit code}"
+            ;;
+    esac
+}
+
+print_batch_queue_rule() {
+    local columns=${1:-0} n=56 bar color='' reset=''
+    if (( columns == 0 )) && [[ -t 1 && -t 2 ]]; then
+        local size
+        size=$(stty size <&2 2>/dev/null) || size=''
+        if [[ "$size" =~ ^[0-9]+\ ([1-9][0-9]{0,4})$ ]]; then columns=${BASH_REMATCH[1]}; fi
+    fi
+    if (( columns > 3 && columns < 59 )); then n=$((columns - 3)); fi
+    printf -v bar '%*s' "$n" ''
+    if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        bar=${bar// /─}
+        color=$C_GRY reset=$C_RST
+    else
+        bar=${bar// /-}
+    fi
+    printf '  %s%s%s\n' "$color" "$bar" "$reset"
+}
+
+clear_batch_queue_panel() {
+    (( panel_lines > 0 )) || return 0
+    local previous=$panel_lines
+    panel_lines=0
+    # Не стираем предыдущий блок после изменения размера окна.
+    [[ $(stty size <&2 2>/dev/null) == "$panel_size" ]] || return 0
+    printf '\033[%dA\r\033[0J' "$previous"
+}
+
+build_batch_queue_rows() {
+    local label=$1 limit=$2 row='' candidate name
+    shift 2
+    panel_rows=("  $label ($#)")
+    for name in "$@"; do
+        if [[ -n "$row" ]]; then candidate="$row, $name"; else candidate="    $name"; fi
+        if [[ -n "$row" && ${#candidate} -ge $limit ]]; then
+            panel_rows+=("$row")
+            row="    $name"
+        else
+            row=$candidate
+        fi
+    done
+    [[ -z "$row" ]] || panel_rows+=("$row")
+}
+
+show_batch_queue_panel() {
+    clear_batch_queue_panel
+    local width=96 height=0 size='' i row row_count can_erase=0
+    local panel_rows=() running_rows=() waiting_rows=()
+    if (( panel_live )); then
+        size=$(stty size <&2 2>/dev/null) || size=''
+        if [[ "$size" =~ ^([1-9][0-9]{0,4})\ ([1-9][0-9]{0,4})$ ]]; then
+            height=${BASH_REMATCH[1]} width=${BASH_REMATCH[2]}
+        fi
+    fi
+    build_batch_queue_rows "${L_QUEUE_ACTIVE:-Building}" "$width" "${active_names[@]}"
+    running_rows=("${panel_rows[@]}")
+    build_batch_queue_rows "${L_QUEUE_PENDING:-Waiting to start}" "$width" "${pending_names[@]}"
+    waiting_rows=("${panel_rows[@]}")
+    row_count=$(( ${#running_rows[@]} + ${#waiting_rows[@]} + 2 ))
+    if (( row_count < height - 1 && 2*${#running_rows[0]} < width && 2*${#waiting_rows[0]} < width )); then
+        can_erase=1
+        for row in "${running_rows[@]:1}" "${waiting_rows[@]:1}"; do
+            if (( ${#row} >= width )); then can_erase=0; break; fi
+        done
+    fi
+    if (( can_erase )); then
+        if (( ${#active_names[@]} + ${#pending_names[@]} == 0 )); then return; fi
+        # Резервируем место пустыми строками до отрисовки, чтобы терминал
+        # прокручивал историю результатов, а не строки живого блока.
+        local blanks
+        printf -v blanks '%*s' "$row_count" ''
+        printf '%s\033[%dA\r' "${blanks// /$'\n'}" "$row_count"
+    fi
+    printf '\n'
+    print_batch_queue_rule "$width"
+    printf '%s%s%s\n' "$active_color" "${running_rows[0]}" "$queue_reset"
+    for ((i=1; i<${#running_rows[@]}; i++)); do printf '%s\n' "${running_rows[i]}"; done
+    printf '%s%s%s\n' "$pending_color" "${waiting_rows[0]}" "$queue_reset"
+    for ((i=1; i<${#waiting_rows[@]}; i++)); do printf '%s%s%s\n' "$meta_gray" "${waiting_rows[i]}" "$queue_reset"; done
+    if (( can_erase )); then panel_size=$size; panel_lines=$row_count; fi
+}
+
+format_batch_build_time() {
+    local seconds=$1
+    printf '%02d:%02d:%02d' "$((seconds / 3600))" "$((seconds / 60 % 60))" "$((seconds % 60))"
+}
+
+print_batch_build_result() {
+    local profile=$1 status=$2 duration=$3 show_log=$4 progress=${5:-} marker tone detail=''
+    case "$status" in
+        0) marker=OK; tone="$result_ok" ;;
+        timeout) marker=TIMEOUT; tone="$result_fail" ;;
+        cleanup:*) marker=WARN; tone="$result_warn" ;;
+        aborted) marker=ABORTED; tone="$result_warn" ;;
+        skipped) marker=SKIP; tone="$result_warn" ;;
+        *) marker=FAIL; tone="$result_fail" ;;
+    esac
+    local duration_color='' code_color="$tone" code_reset="$result_reset" exit_code=''
+    if [[ "$show_log" == 1 ]]; then duration_color=$meta_gray; fi
+    if [[ "$status" == aborted || "$status" == skipped ]]; then
+        detail=" | $code_color$L_BUILD_SUMMARY_INCOMPLETE$code_reset"
+    elif [[ "$status" == cleanup:* ]]; then
+        detail=" | ${L_BUILD_SUMMARY_CLEANUP:-Build succeeded; cleanup incomplete}: $code_color${status#cleanup:}$code_reset"
+    else
+        if [[ "$status" == timeout ]]; then exit_code=124; else exit_code=$status; fi
+        if (( exit_code != 0 )); then
+            detail=" | $L_BUILD_SUMMARY_EXIT: $code_color$exit_code$code_reset"
+        fi
+    fi
+    local padded=''
+    printf -v padded '%*s' "$((8 - ${#marker}))" ''
+    printf '  %s%s[%s]%s%s%s%s%s  %s%s\n' "$progress" "$tone" "$marker" "$result_reset" "$padded" \
+        "$duration_color" "$duration" "$code_reset" "$profile" "$detail"
+    if [[ "$show_log" == 1 && -f "$LOG_DIR/$profile.log" ]]; then
+        printf '    %s%s%s\n' "$meta_gray" "$profile.log" "$result_reset"
+    fi
+}
+
+read_batch_build_limit() {
+    local answer
+    while true; do
+        printf '  %s (%s) %s[%s]%s: ' "$L_BUILD_JOBS_PROMPT" "$L_BUILD_JOBS_BACK" "$C_KEY" "$requested_jobs" "$C_RST"
+        read -r answer || return 1
+        if [[ -z "$answer" ]]; then return 0; fi
+        if [[ "$answer" == 0 ]]; then return 1; fi
+        if [[ "$answer" =~ ^[1-9][0-9]*$ ]]; then
+            requested_jobs=$answer
+            return 0
+        fi
+        printf '  %s%s%s\n' "$C_KEY" "$L_BUILD_JOBS_RETRY" "$C_RST"
+    done
+}
+
+prepare_batch_images() {
+    local context="$LOG_DIR/image-context" kind profile url file name service image log
+    local ssl_sha file_sha key context_arg file_arg status
+    local -A needed=()
+    local -a build_flags=() config=('services:')
+    for profile in "${profiles[@]}"; do
+        url=$(source_profile_value IMAGEBUILDER_URL "profiles/$profile")
+        [[ -n "$url" ]] || continue
+        case "$url" in
+            */17.*|*/18.*|*/19.*|*19.07*|*18.06*) kind=legacy ;;
+            *) kind=modern ;;
+        esac
+        needed[$kind]=1
+        batch_prepare_kind[$profile]=$kind
+    done
+    (( ${#needed[@]} )) || return 0
+    mkdir -p -- "$context/system" && cp -- system/openssl.cnf "$context/system/" || return 1
+    ssl_sha=$(sha256sum < "$context/system/openssl.cnf") || return 1
+    context_arg="$PWD/$context"
+    if [[ "${DOCKER_WINDOWS_BRIDGE:-0}" == 1 ]]; then
+        context_arg=$(wslpath -w "$context_arg") || return 1
+    fi
+    [[ "${CONTAINER_RUNTIME:-}" != podman ]] || build_flags=(--layers)
+    for kind in modern legacy; do
+        [[ -v needed[$kind] ]] || continue
+        file=system/dockerfile; service=builder-openwrt
+        if [[ "$kind" == legacy ]]; then file=system/dockerfile.legacy; service=builder-oldwrt; fi
+        log="$LOG_DIR/prepare-$kind.txt"
+        # Ошибка одного рецепта не должна лишать очереди второго готового образа.
+        if ! { cp -- "$file" "$context/$file" &&
+               file_sha=$(sha256sum < "$context/$file"); } > "$log" 2>&1; then
+            batch_prepare_failure[$kind]=1
+            printf '[ERROR] IB_IMAGE_PREPARE_FAILED (1): %s\n' "$log" >&2
+            continue
+        fi
+        key=$(printf '%s%s' "${file_sha%% *}" "${ssl_sha%% *}" | sha256sum) || return 1
+        image="localhost/routerfw-ib-$kind:${key%% *}"
+        log="$LOG_DIR/prepare-$kind.txt"
+        if timeout --foreground 15 "${CONTAINER_CMD[@]}" image inspect "$image" >/dev/null 2>&1; then
+            printf 'CACHE %s\n' "$image" > "$log"
+            printf '  %s[CACHE] %s | %s%s\n' "$meta_gray" "$service" "${log##*/}" "$result_reset"
+        else
+            file_arg="$PWD/$context/$file"
+            if [[ "${DOCKER_WINDOWS_BRIDGE:-0}" == 1 ]]; then file_arg=$(wslpath -w "$file_arg") || return 1; fi
+            printf '  %s[BUILD] %s | %s%s\n' "$meta_gray" "$service" "${log##*/}" "$result_reset"
+            status=0
+            timeout --foreground --kill-after=5 "$job_timeout" "${CONTAINER_CMD[@]}" build \
+                "${build_flags[@]}" -t "$image" -f "$file_arg" "$context_arg" > "$log" 2>&1 || status=$?
+            if (( status != 0 )); then
+                printf '[ERROR] IB_IMAGE_PREPARE_FAILED (%s): %s\n' "$status" "$log" >&2
+                batch_prepare_failure[$kind]=$status
+                continue
+            fi
+        fi
+        config+=("  $service:" "    image: $image")
+    done
+    (( ${#config[@]} > 1 )) || return 0
+    name="$LOG_DIR/prepared-images.yaml"
+    printf '%s\n' "${config[@]}" > "$name" || return 1
+    batch_compose_override=$name
+    printf '\n'
+}
+
 run_build_all() {
     local interactive_mode="${1:-0}"
     local overall_status=0
-    local success_profiles=()
-    local failed_profiles=()
 
     if (( ${#profiles[@]} == 0 )); then
         printf '[ERROR] %s: %s\n' "$L_PROFILES" "$L_EMPTY" >&2
@@ -1296,9 +1696,18 @@ run_build_all() {
         return 1
     fi
 
-    local max_jobs="${ROUTERFW_JOBS:-6}" job_timeout="${ROUTERFW_IB_TIMEOUT_SECONDS:-2700}"
-    if ! [[ "$max_jobs" =~ ^[1-9][0-9]{0,3}$ ]]; then
-        echo -e "${C_ERR}[ERROR] $L_INVALID_JOBS ${max_jobs}${C_RST}"
+    # Docker Compose через совместимый API Windows Podman цепляет чужие
+    # контейнеры с тем же именем сервиса; для очереди нужен родной провайдер.
+    if [[ "${CONTAINER_RUNTIME:-}" == podman && "${DOCKER_WINDOWS_BRIDGE:-0}" == 1 &&
+          "${WINDOWS_PODMAN_QUEUE_PROVIDER:-0}" != 1 ]]; then
+        printf '[ERROR] %s\n' "${L_IB_WINDOWS_PODMAN_COMPOSE:-Parallel builds with Windows Podman require native podman-compose. Install podman-compose.exe or configure podman.exe compose to use it. Docker Compose is not supported on this route.}" >&2
+        [ "$interactive_mode" = 1 ] && read -r -p "$L_PRESS_ENTER"
+        return 1
+    fi
+
+    local requested_jobs="${ROUTERFW_JOBS:-6}" job_timeout="${ROUTERFW_IB_TIMEOUT_SECONDS:-2700}"
+    if ! [[ "$requested_jobs" =~ ^[1-9][0-9]*$ ]]; then
+        echo -e "${C_ERR}[ERROR] $L_INVALID_JOBS ${requested_jobs}${C_RST}"
         return 1
     fi
     if ! [[ "$job_timeout" =~ ^[1-9][0-9]{0,4}$ ]] || (( job_timeout > 86400 )); then
@@ -1313,27 +1722,87 @@ run_build_all() {
         printf '[ERROR] %s\n' "$L_IB_BATCH_ACCEPTANCE_CONFLICT" >&2
         return 1
     fi
+    ensure_batch_summary_labels
+    if (( interactive_mode )); then
+        print_menu_frame "$L_BUILD_QUEUE_TITLE"
+        if [[ -t 0 ]]; then read_batch_build_limit || return 0; fi
+    fi
+    # Ввод не ограничиваем; реально больше воркеров, чем профилей, не нужно.
+    # Число длиннее счётчика профилей не преобразуем в машинное целое.
+    local max_jobs=${#profiles[@]}
+    if (( ${#requested_jobs} <= ${#max_jobs} && requested_jobs < max_jobs )); then
+        max_jobs=$requested_jobs
+    fi
     local log_root="firmware_output/.build_logs"
     mkdir -p -- "$log_root" || return 1
     LOG_DIR=$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-sh-XXXXXXXX") || return 1
-
-    echo -e "\n${C_VAL}${L_PARALLEL_BUILDS_START}${C_RST} ${C_LBL}$LOG_DIR${C_RST}\n"
-    printf '%s: %s s\n' "$L_IB_BATCH_TIMEOUT_LABEL" "$job_timeout"
-    printf '%s\n' "[ROUTERFW_IB_BATCH] runtime=${CONTAINER_RUNTIME:-unknown} client=${CONTAINER_CMD[0]:-unknown} compose=${COMPOSE_LABEL:-unknown} timeout_seconds=$job_timeout"
+    local ib_batch_cleanup_lock=''
+    if [[ ${CONTAINER_RUNTIME:-} == podman && ${DOCKER_WINDOWS_BRIDGE:-0} == 1 ]]; then
+        ib_batch_cleanup_lock="$log_root/.podman-windows-cleanup.lock"
+    fi
 
     local pids=() batch_active=1 kill_grace=75 monitor_was_set=0
     local -A pid_map=() start_time_map=() timed_out=() kill_sent=()
-    local batch_watchdog_failed=0
+    local -A results=() durations=()
+    # SECONDS отсчитывает время очереди целиком; время профиля начинается при запуске воркера.
+    local batch_start=$SECONDS
+    local result_ok='' result_fail='' result_warn='' result_reset='' section_color='' meta_gray=''
+    if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        result_ok="$C_OK" result_fail="$C_ERR" result_warn="$C_KEY" result_reset="$C_RST" section_color="$C_LBL" meta_gray="$C_GRY"
+    fi
+    local batch_watchdog_failed=0 verbose_queue=0 log_index=profiles.tsv
+    local pid p p_id log_file active_color="" pending_color="" queue_reset=""
+    local completed=0 total=${#profiles[@]} progress panel_live=0 panel_lines=0 panel_size=''
+    local width=${#total}
+    [[ "${ROUTERFW_QUEUE_VERBOSE:-}" != 1 ]] || verbose_queue=1
+    # Полные пути доступны ещё до старта воркеров, но не растягивают прогресс.
+    if ! {
+        printf '%s\t%s\n' 'profile' 'log'
+        for p in "${profiles[@]}"; do
+            p_id="${p%.conf}"
+            p_id="${p_id%$'\r'}"
+            printf '%s\t%s\n' "$p_id" "$PWD/$LOG_DIR/$p_id.log"
+        done
+    } > "$LOG_DIR/$log_index"; then
+        log_index=''
+        verbose_queue=1
+    fi
+    if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]] && (( ! verbose_queue )); then
+        panel_live=1
+    fi
+    if (( interactive_mode )); then
+        printf '\n'
+    else
+        printf '\n%s=== %s ===%s\n' "$section_color" "$L_BUILD_QUEUE_TITLE" "$result_reset"
+    fi
+    printf '  %s: %s%d%s | %s %s%s%s\n' "$L_BUILD_SUMMARY_PROFILES" "$section_color" "$total" "$result_reset" \
+        "${L_JOBS_LIMIT:-Parallel build limit:}" "$result_warn" "$requested_jobs" "$result_reset"
+    printf '  %s: %s%s%s\n' "$L_BUILD_SUMMARY_LOGS" "$meta_gray" "$LOG_DIR" "$result_reset"
+    [[ -z "$log_index" ]] || printf '  %s: %s%s%s\n' "$L_BUILD_LOG_INDEX" "$section_color" "$log_index" "$result_reset"
+    print_batch_queue_rule
+    printf '\n'
+    # Машиночитаемую строку CLI оставляем, а подробности для меню доступны в run-info.txt.
+    local run_info="[ROUTERFW_IB_BATCH] runtime=${CONTAINER_RUNTIME:-unknown} client=${CONTAINER_CMD[0]:-unknown} compose=${COMPOSE_LABEL:-unknown} timeout_seconds=$job_timeout"
+    if ! printf '%s\n' "$run_info" > "$LOG_DIR/run-info.txt" || (( ! interactive_mode || verbose_queue )); then
+        printf '%s\n' "$run_info"
+    fi
+    local batch_compose_override=''
+    local -A batch_prepare_kind=() batch_prepare_failure=()
+    local prepare_kind prepare_status
+    if [[ -n "${CONTAINER_CMD[0]:-}" && -z "${ROUTERFW_TEST_MODE:-}" ]]; then
+        prepare_batch_images || return "$?"
+    fi
     [[ "$-" != *m* ]] || monitor_was_set=1
     set -m
 
     reap_finished_builds() {
         local keep=()
-        local pid status duration dm ds time_str
+        local pid status profile cleanup_code
         for pid in "${pids[@]}"; do
             if kill -0 "$pid" 2>/dev/null; then
                 if [[ -v kill_sent[$pid] ]]; then
                     if (( SECONDS - kill_sent[$pid] >= 5 )); then
+                        clear_batch_queue_panel
                         printf '[ERROR] %s: %s\n' "$L_IB_BATCH_WORKER_UNRESPONSIVE" "${pid_map[$pid]}" >&2
                         batch_watchdog_failed=1
                     fi
@@ -1351,37 +1820,30 @@ run_build_all() {
                 continue
             fi
 
-            duration=$((SECONDS - start_time_map[$pid]))
-            dm=$((duration / 60))
-            ds=$((duration % 60))
-            time_str="${dm}m ${ds}s"
-
             status=0
             wait "$pid" || status=$?
+            profile="${pid_map[$pid]}"
             if [[ -v timed_out[$pid] ]]; then
-                status=124
-                printf '[TIMEOUT] %s: %s (%s s)\n' "${pid_map[$pid]}" "$L_IB_BATCH_TIMED_OUT" "$job_timeout"
+                status=timeout
+            elif [[ "$status" == 0 && -f "$LOG_DIR/$profile.cleanup" ]] &&
+                 IFS= read -r cleanup_code < "$LOG_DIR/$profile.cleanup" &&
+                 [[ "$cleanup_code" =~ ^[1-9][0-9]{0,2}$ ]]; then
+                status="cleanup:$cleanup_code"
             fi
-            if (( status == 0 )); then
-                success_profiles+=("${pid_map[$pid]}")
-                printf "${C_OK}${L_LOG_OK_IN}${C_RST}\n" "${pid_map[$pid]}" "${time_str}"
-            else
-                overall_status=1
-                failed_profiles+=("${pid_map[$pid]} ($status)")
-                printf "${C_ERR}${L_LOG_FAIL_IN}${C_RST}\n" "${pid_map[$pid]}" "${time_str}"
-            fi
+            results[$profile]=$status
+            durations[$profile]=$(format_batch_build_time "$((SECONDS - start_time_map[$pid]))")
+            clear_batch_queue_panel
+            ((++completed))
+            printf -v progress '[%*d/%d] ' "$width" "$completed" "$total"
+            print_batch_build_result "$profile" "$status" "${durations[$profile]}" 0 "$progress"
+            case "$status" in 0|cleanup:*) ;; *) overall_status=1 ;; esac
         done
         pids=("${keep[@]}")
     }
 
-    printf "    %-65s | %s\n" "${C_GRY}${L_LOG_HEAD_PROF}" "${L_LOG_HEAD_FILE}${C_RST}"
-    printf "    %s\n" "${C_GRY}--------------------------------------------------------------------------------------------------------------------${C_RST}"
-    echo -e "    ${C_GRY}${L_JOBS_LIMIT} ${max_jobs}${C_RST}"
-
     # Menu numbering starts at 1; take the values into a dense, zero-based queue.
     local queued_profiles=("${profiles[@]}")
     local next=0 previous_next=-1 previous_active=-1
-    local pid p p_id log_file active_color="" pending_color="" queue_reset=""
     local active_names=() pending_names=() index
     if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
         active_color="$C_LBL"
@@ -1398,7 +1860,25 @@ run_build_all() {
             p_id="${p%.conf}"
             p_id="${p_id%$'\r'}"
             log_file="$LOG_DIR/${p_id}.log"
-            printf "    %-65s | %s\n" "${C_KEY}${L_LOG_START} $p_id${C_RST}" "${C_LBL}${log_file}${C_RST}"
+            prepare_kind=${batch_prepare_kind[$p]:-}
+            prepare_status=0
+            [[ -z "$prepare_kind" ]] || prepare_status=${batch_prepare_failure[$prepare_kind]:-0}
+            if (( prepare_status )); then
+                clear_batch_queue_panel
+                printf '[ERROR] IB_IMAGE_PREPARE_FAILED (%s): %s\n' "$prepare_status" \
+                    "$LOG_DIR/prepare-$prepare_kind.txt" > "$log_file"
+                results[$p_id]=$prepare_status
+                durations[$p_id]=$(format_batch_build_time 0)
+                ((++completed))
+                printf -v progress '[%*d/%d] ' "$width" "$completed" "$total"
+                print_batch_build_result "$p_id" "$prepare_status" "${durations[$p_id]}" 0 "$progress"
+                overall_status=1
+                ((++next))
+                continue
+            fi
+            if (( verbose_queue )); then
+                printf '  %s[RUN]%s %s\n    %s%s%s\n' "$section_color" "$result_reset" "$p_id" "$meta_gray" "$log_file" "$result_reset"
+            fi
             (
                 set +m
                 if ! batch_worker_group "$BASHPID"; then
@@ -1408,6 +1888,7 @@ run_build_all() {
                 # Shared runtime config is owned and removed only by the scheduler.
                 DOCKER_CONFIG_CREATED=0
                 export ROUTERFW_BATCH_IB=1
+                ib_batch_cleanup_receipt="$LOG_DIR/$p_id.cleanup"
                 if [[ -n "${ROUTERFW_RUNTIME_RECORD:-}" ]]; then
                     printf '%s\n' "$ROUTERFW_RUNTIME_RECORD"
                 fi
@@ -1431,11 +1912,7 @@ run_build_all() {
                 p_id="${p%.conf}"
                 pending_names+=("${p_id%$'\r'}")
             done
-            printf '%s%s (%d): %s%s\n' "$active_color" "$L_QUEUE_ACTIVE" "${#active_names[@]}" "${active_names[*]}" "$queue_reset"
-            printf '%s%s (%d): %s%s\n' "$pending_color" "$L_QUEUE_PENDING" "${#pending_names[@]}" "${pending_names[*]}" "$queue_reset"
-            if (( next == ${#queued_profiles[@]} && next != previous_next )); then
-                printf '\n%s%s%s\n%s%s%s\n\n' "$C_OK" "$L_ALL_BUILDS_LAUNCHED" "$C_RST" "$C_LBL" "$L_MONITOR_HINT" "$C_RST"
-            fi
+            show_batch_queue_panel
             previous_next=$next
             previous_active=${#pids[@]}
         fi
@@ -1445,19 +1922,62 @@ run_build_all() {
         fi
     done
 
+    clear_batch_queue_panel
     if (( batch_watchdog_failed )); then
         cancel_batch_workers
         overall_status=1
+        for pid in "${pids[@]}"; do
+            p_id="${pid_map[$pid]}"
+            results[$p_id]=aborted
+            if [[ -v timed_out[$pid] ]]; then results[$p_id]=timeout; fi
+            durations[$p_id]=$(format_batch_build_time "$((SECONDS - start_time_map[$pid]))")
+        done
     fi
     batch_active=0
     (( monitor_was_set )) || set +m
-    [ ${#success_profiles[@]} -gt 0 ] && echo -e "${C_OK}[OK]${C_RST} Success: ${success_profiles[*]}"
-    [ ${#failed_profiles[@]} -gt 0 ] && echo -e "${C_ERR}[FAIL]${C_RST} Failed: ${failed_profiles[*]}"
+    local batch_elapsed ok=0 failed=0 incomplete=0 cleanup_warnings=0 status
+    batch_elapsed=$(format_batch_build_time "$((SECONDS - batch_start))")
+    # Порядок исходной очереди сохраняется внутри групп; ошибки видны первыми.
+    for p in "${queued_profiles[@]}"; do
+        p_id="${p%.conf}"
+        p_id="${p_id%$'\r'}"
+        case "${results[$p_id]:-skipped}" in
+            0) ((++ok)) ;;
+            cleanup:*) ((++ok)); ((++cleanup_warnings)) ;;
+            aborted|skipped) ((++incomplete)) ;;
+            *) ((++failed)) ;;
+        esac
+    done
+    printf '\n%s=== %s ===%s\n' "$section_color" "$L_BUILD_SUMMARY_TITLE" "$result_reset"
+    local ok_color="$meta_gray" fail_color="$meta_gray"
+    if (( ok > 0 )); then ok_color=$result_ok; fi
+    if (( failed > 0 )); then fail_color=$result_fail; fi
+    printf '  %s: %s%d%s | %s: %s%d%s | %s: %s%d%s' \
+        "$L_BUILD_SUMMARY_PROFILES" "$section_color" "${#queued_profiles[@]}" "$result_reset" \
+        "$L_BUILD_SUMMARY_OK" "$ok_color" "$ok" "$result_reset" "$L_BUILD_SUMMARY_FAIL" "$fail_color" "$failed" "$result_reset"
+    if (( incomplete > 0 )); then
+        printf ' | %s: %s%d%s' "$L_BUILD_SUMMARY_INCOMPLETE" "$result_warn" "$incomplete" "$result_reset"
+    fi
+    printf '\n  %s: %s%s%s\n  %s: %s%s%s\n' "$L_BUILD_SUMMARY_ELAPSED" "$section_color" "$batch_elapsed" "$result_reset" \
+        "$L_BUILD_SUMMARY_LOGS" "$meta_gray" "$LOG_DIR" "$result_reset"
+    if (( cleanup_warnings > 0 )); then
+        printf '  %s%s: %d%s\n' "$result_warn" "${L_BUILD_SUMMARY_CLEANUP:-Build succeeded; cleanup incomplete}" "$cleanup_warnings" "$result_reset"
+    fi
+    if (( failed + incomplete + cleanup_warnings > 0 )); then printf '\n'; fi
+    # Успешные профили не дублируем: их время уже есть в прогрессе.
+    for p in "${queued_profiles[@]}"; do
+        p_id="${p%.conf}"
+        p_id="${p_id%$'\r'}"
+        status="${results[$p_id]:-skipped}"
+        [[ "$status" != 0 ]] || continue
+        print_batch_build_result "$p_id" "$status" "${durations[$p_id]:---}" 1
+    done
 
-    if [ "$overall_status" -eq 0 ]; then
-        echo -e "${C_OK}${L_ALL_BUILDS_DONE}${C_RST}"
-    else
-        echo -e "${L_BUILD_FATAL} ${L_EXIT_CODE_LABEL} 1"
+    if (( overall_status != 0 )); then
+        printf '%s %s %s1%s\n' "$L_BUILD_FATAL" "$L_EXIT_CODE_LABEL" "$result_fail" "$result_reset"
+    elif (( cleanup_warnings > 0 )); then
+        # Потребители CLI не должны путать предупреждение с чистым прогоном.
+        overall_status=2
     fi
     [ "$interactive_mode" = "1" ] && read -p "$L_DONE_MENU"
     return "$overall_status"
@@ -3264,6 +3784,16 @@ clear_menu_screen
                 if [[ -t 0 && -t 1 ]]; then read -r -p "$L_PRESS_ENTER" || true; fi
             fi
             ;;
+        Z)
+            # В поставке нет проверяльщика: скрытая клавиша ведёт себя как неверный ввод.
+            if [[ ! -f ./firmware-check.sh ]]; then
+                echo -e "${C_ERR}${L_ERR_INPUT}${C_RST}"
+                sleep 1
+                continue
+            fi
+            clear_menu_screen
+            SYS_LANG="$SYS_LANG" bash ./firmware-check.sh --lang "$SYS_LANG" || true
+            ;;
         T)
             # Штатный Windows TestGate доступен из WSL только в рабочем дереве
             # на Windows-диске. Для Linux не подменяем его другим набором тестов.
@@ -3329,4 +3859,4 @@ clear_menu_screen
             ;;
     esac
 done
-# checksum:MD5=300fb59159cd5fb5388523344a5c53bd
+# checksum:MD5=f5143834d2c0ae29fa56a8dbe9d54614

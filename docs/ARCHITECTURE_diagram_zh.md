@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{是否为 IMAGE 模式？}
     A_MODE --> |否| A_BLOCKED[Source 禁用 build-all\n返回菜单]
-    A_MODE --> |是| A_RUN["日志：firmware_output/.build_logs/<ts>\nBash 并行，受 ROUTERFW_JOBS 限制\nWindows 命令行顺序执行，菜单 A 最多并行六项"]
+    A_MODE --> |是| A_RUN["日志：firmware_output/.build_logs/<ts>\nBash 并行，受 ROUTERFW_JOBS 限制\nWindows 命令行顺序执行，菜单 A 询问并行数（默认 6）"]
     A_RUN --> A_WAIT[显示等待动画\n汇总每个配置的结果和耗时]
     A_WAIT --> MENU
 
@@ -133,7 +133,7 @@ flowchart TD
 | 命令 | 简写 | 参数 | 操作 |
 |--------|--------|-----------|--------|
 | `build` | `b` | \<id\>：编号或配置名 | 构建一个配置 |
-| `build-all` | `a`、`all` | — | 仅 Image Builder；Bash 并行、Windows 命令行顺序执行，菜单 A 最多并行六项；Source Builder 拒绝 |
+| `build-all` | `a`、`all` | — | 仅 Image Builder；Bash 并行、Windows 命令行顺序执行，菜单 A 询问并行数（默认 6）；Source Builder 拒绝 |
 | `edit` | `e` | [id] | 配置编辑器（无 id 时交互选择） |
 | `menuconfig` | `k` | \<id\> | Menuconfig（仅 SOURCE） |
 | `import` | `i` | \<id\> | 导入 IPK/APK（仅 SOURCE，自 v4.50 支持 APK） |
@@ -248,7 +248,7 @@ flowchart TD
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\n卷：workdir、dl-cache、ccache\npatches、overlay_files"]
     SB --> SB_STEPS["chown；验证上游及精确 Git 提交\nfeeds：配置 SHA256 + 24 小时 TTL\n补丁 → files/ 覆盖层 → hooks.sh 或回滚
-文件 SHA256 与新目录所有权\n仅清空受管理的空目录；生成 .config\n向导和发布配置默认 SRC_PREBUILT=off；下载前验证并准备锁定的组件\nauto 只在干净工作目录安全回退；required 遇错误即失败\nmake download；安装所选组件；构建：\n-j1 V=s（如 SRC_CORES=debug）\n-jN（并行，失败后用 debug 重试）"]
+文件 SHA256 与新目录所有权\n仅清空受管理的空目录；生成 .config\n仓库配置使用 SRC_PREBUILT=auto；向导仍使用 off；下载前验证并准备锁定的组件\nauto 只在干净工作目录安全回退；required 遇错误即失败\nmake download；安装所选组件；构建：\n-j1 V=s（如 SRC_CORES=debug）\n-jN（并行，失败后用 debug 重试）"]
     SB_STEPS --> SB_OUT["复制至\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["根据运行时修复所有权\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"构建成功？"}
@@ -342,4 +342,4 @@ flowchart TD
 | X | custom_patches/<id> 非空 |
 | OI | firmware_output/imagebuilder/<id> 中存在文件 |
 | OS | firmware_output/sourcebuilder/<id> 中存在文件 |
-# checksum:MD5=a93835d87aaac9cad9ae2dca870c9261
+# checksum:MD5=aeb7c96a2981dfb18223b03c098a88b7

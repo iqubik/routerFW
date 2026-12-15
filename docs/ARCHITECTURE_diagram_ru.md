@@ -61,7 +61,7 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{Режим IMAGE?}
     A_MODE --> |нет| A_BLOCKED[Source build-all отключён\nвозврат в меню]
-    A_MODE --> |да| A_RUN[Каталог логов: firmware_output/.build_logs/<ts>\nBash: параллельно, лимит ROUTERFW_JOBS\nWindows: CLI последовательно, меню A — очередь до шести]
+    A_MODE --> |да| A_RUN[Каталог логов: firmware_output/.build_logs/<ts>\nBash: параллельно, лимит ROUTERFW_JOBS\nWindows: CLI последовательно, меню A предлагает выбрать лимит (по умолчанию 6)]
     A_RUN --> A_WAIT[Спиннер, ожидание всех\nрезультат и время по профилю]
     A_WAIT --> MENU
 
@@ -131,7 +131,7 @@ flowchart TD
 | Команда | Краткий ключ | Аргументы | Действие |
 |--------|--------------|-----------|----------|
 | `build` | `b` | \<id\> — номер или имя профиля | Сборка одного профиля |
-| `build-all` | `a`, `all` | — | Только Image Builder; Bash — параллельно, CLI Windows — последовательно, меню A — очередь до шести; Source Builder отклоняет команду |
+| `build-all` | `a`, `all` | — | Только Image Builder; Bash — параллельно, CLI Windows — последовательно, меню A предлагает выбрать лимит (по умолчанию 6); Source Builder отклоняет команду |
 | `edit` | `e` | [id] | Редактор профиля (без id — интерактивный выбор по списку) |
 | `menuconfig` | `k` | \<id\> | Menuconfig (только SOURCE) |
 | `import` | `i` | \<id\> | Импорт IPK/APK (только SOURCE, поддержка APK с v4.50) |
@@ -248,7 +248,7 @@ flowchart TD
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nтома: workdir, dl-cache, ccache\npatches, overlay_files"]
     SB --> SB_STEPS["chown; проверка upstream и точного Git-коммита\nfeeds: SHA256 конфигурации + TTL 24 ч\npatches → files/ overlay → hooks.sh/откат
-SHA256 файлов + ownership новых каталогов\nудаление только пустых управляемых каталогов; .config\nПрофили мастера и репозитория: SRC_PREBUILT=off; закреплённые инструменты проверяются и готовятся до download\nauto — безопасный fallback только в чистом workdir; required — отказ при любой ошибке\nmake download; установка выбранных компонентов; сборка:\n-j1 V=s (если SRC_CORES=debug)\n-jN (параллельно, с откатом на debug при сбое)"]
+SHA256 файлов + ownership новых каталогов\nудаление только пустых управляемых каталогов; .config\nПрофили репозитория: SRC_PREBUILT=auto; мастер: off; закреплённые инструменты проверяются и готовятся до download\nauto — безопасный fallback только в чистом workdir; required — отказ при любой ошибке\nmake download; установка выбранных компонентов; сборка:\n-j1 V=s (если SRC_CORES=debug)\n-jN (параллельно, с откатом на debug при сбое)"]
     SB_STEPS --> SB_OUT["Копирование в\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"Сборка\nуспешна?"}
@@ -342,4 +342,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=fde9c454ff57fa74fc014e695828122c
+# checksum:MD5=9699abbc943a06cb5c2c887cff7559fd

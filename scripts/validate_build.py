@@ -254,7 +254,8 @@ def _checksum_entry(line):
     return digest, name
 
 
-def verify(output, profile_id, strict_profile=False, selected_image=None):
+def verify(output, profile_id, strict_profile=False, selected_image=None, *,
+           package_manifest=None, provided_packages=None, manifest_resolved=False, metadata_only=False):
     checks = []
     def add(name, ok, detail):
         checks.append((name, ok, detail))
@@ -357,9 +358,46 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
     else:
         add("profiles.json", False, "missing")
 
-    manifests = list(output.glob("*.manifest"))
-    if manifests:
-        manifest_lines = [line for line in manifests[0].read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
+    manifests = ([Path(package_manifest)] if package_manifest is not None else
+                 [] if manifest_resolved else sorted(output.glob("*.manifest")))
+    def read_quick_manifest(path):
+        # Формат экспорта: непустые имена и версии, разделённые " - ".
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"invalid manifest: {path.name}")
+        lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+        for line in lines:
+            name, sep, version = line.partition(" - ")
+            if not sep or not name.strip() or not version.strip():
+                raise ValueError(f"invalid manifest: {path.name}")
+        if not lines:
+            raise ValueError(f"empty manifest: {path.name}")
+        return lines
+
+    quick_manifest_lines = {}
+    if metadata_only:
+        for path in manifests:
+            try:
+                quick_manifest_lines[path] = read_quick_manifest(path)
+            except (OSError, ValueError):
+                quick_manifest_lines[path] = None
+
+    if len(manifests) > 1:
+        # Без выбора образа нельзя проверить, какому rootfs принадлежит манифест.
+        # Но реально пустой или недоступный манифест не скрываем за UNVERIFIED.
+        if metadata_only:
+            invalid = [path.name for path in manifests if quick_manifest_lines[path] is None]
+            if invalid:
+                add("package manifest", False, f"invalid or empty manifests: {invalid}")
+            else:
+                add("package manifest", None, ", ".join(path.name for path in manifests))
+        else:
+            add("package manifest", False, "multiple package manifests; exact image manifest required")
+    elif manifests and metadata_only and quick_manifest_lines[manifests[0]] is None:
+        add("package manifest", False, f"invalid or empty manifest: {manifests[0].name}")
+    elif manifests and manifests[0].is_file():
+        manifest_lines = (quick_manifest_lines[manifests[0]] if metadata_only else
+                          [line for line in manifests[0].read_text(encoding="utf-8", errors="replace").splitlines()
+                           if line.strip()])
         entries = len(manifest_lines)
         add("package manifest", entries > 0, f"{manifests[0].name}: {entries} package entries")
         if profile_id:
@@ -373,10 +411,26 @@ def verify(output, profile_id, strict_profile=False, selected_image=None):
                        "dnsmasq": ("dnsmasq-full",),
                        "nftables": ("nftables-json",)}
             resolved = {name for name in expected if name in installed or any(alias in installed for alias in aliases.get(name, ()))}
+            # Алиас из rootfs принимаем только для реально выбранного пакета в манифесте.
+            # Проверка исключений не меняется: запрещённый пакет остаётся нарушением.
+            verified_provides = {name: sorted(set(providers) & installed)
+                                 for name, providers in (provided_packages or {}).items()
+                                 if name in expected - resolved and set(providers) & installed}
+            resolved.update(verified_provides)
+            proof = (f"; confirmed Provides={verified_provides}" if verified_provides else "")
             missing, unexpected = expected - resolved, excluded & installed
-            add("current profile packages", (not missing and not unexpected) or not strict_profile,
-                f"input drift: missing={sorted(missing)} excluded-but-present={sorted(unexpected)}" if missing or unexpected
-                else f"all {len(expected)} currently requested packages present; exclusions absent")
+            # Манифест перечисляет имена установленных пакетов, но не их Provides.
+            # Без rootfs подтверждаем исключения независимо от неизвестных алиасов.
+            if metadata_only and missing:
+                if unexpected:
+                    add("current profile packages", False,
+                        f"input drift: excluded-but-present={sorted(unexpected)}")
+                add("current profile packages", None, ", ".join(sorted(missing)))
+            else:
+                add("current profile packages", (not missing and not unexpected) or not strict_profile,
+                    (f"input drift: missing={sorted(missing)} excluded-but-present={sorted(unexpected)}"
+                     if missing or unexpected
+                     else f"all {len(expected)} currently requested packages present; exclusions absent") + proof)
     else:
         add("package manifest", False, "no *.manifest file")
 

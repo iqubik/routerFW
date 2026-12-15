@@ -94,7 +94,7 @@
 | 命令 | 简写 | 参数 | 操作 |
 |--------|--------|-----------|--------|
 | `build` | `b` | 配置编号或名称 | 构建一个配置 |
-| `build-all` | `a`、`all` | — | 构建所有 Image Builder 配置；Bash 并行执行，Windows 命令行顺序执行；Windows 菜单中的 **A** 最多并行构建六个配置，工作进程退出后自动补上下一项。批量构建没有独立窗口或交互提示，各配置的日志保存在 `firmware_output/.build_logs`。可用 `ROUTERFW_JOBS=1..6` 降低上限 |
+| `build-all` | `a`、`all` | — | 构建所有 Image Builder 配置；Bash 并行执行，Windows 命令行顺序执行；两个菜单的 **A** 均询问并行数（默认 6 或 `ROUTERFW_JOBS`）；输入超过配置总数时会同时启动全部配置。工作进程退出后补上下一项，无独立窗口或提示；各配置的日志保存在 `firmware_output/.build_logs`。如果一个构建镜像准备失败，使用另一个镜像的配置仍会继续构建 |
 | `edit` | `e` | [id] | 配置编辑器 |
 | `menuconfig` | `k` | \<id\> | Menuconfig（仅 Source） |
 | `import` | `i` | \<id\> | 导入 IPK（仅 Source） |
@@ -317,7 +317,7 @@ SRC_CORES="safe"
 
 ### Source Builder 的预构建组件
 
-仓库的 22 个常规配置和两个向导均使用 `SRC_PREBUILT=off`。如需显式试用预构建组件，请设置 `ROUTERFW_SRC_PREBUILT=auto`。参见[第 4 课](docs/04-adv-source-build.zh.md#-prebuilt-source-builder-components-src_prebuilt)。
+仓库的 22 个配置使用 `SRC_PREBUILT=auto`；两个向导仍生成 `SRC_PREBUILT=off`。如需在单次构建中跳过预构建组件查找，请设置 `ROUTERFW_SRC_PREBUILT=off`。参见[第 4 课](docs/04-adv-source-build.zh.md#-prebuilt-source-builder-components-src_prebuilt)。
 
 ### ⚡ Source Builder 快速上手（冷启动）
 
@@ -442,4 +442,4 @@ Git 活跃度图：
 ---
 
 [项目审计](docs/audit.zh.md)
-# checksum:MD5=ed54a99c7e54677c0dc626d29e944bb8
+# checksum:MD5=73db16a18f20c066a0bb875161344949

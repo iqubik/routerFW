@@ -56,6 +56,53 @@ def installed_packages(rootfs, *, conflicts=None):
     return {}, "missing"
 
 
+def installed_providers(rootfs, manifest):
+    """Return opkg virtual names backed by the exact installed/manifest package and version."""
+    if manifest is None or not Path(manifest).is_file():
+        return {}
+    rootfs = Path(rootfs)
+    conflicts = set()
+    actual, database = installed_packages(rootfs, conflicts=conflicts)
+    if database != "opkg" or not actual or conflicts:
+        return {}
+    expected = {}
+    for line in Path(manifest).read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.strip():
+            name, sep, version = line.partition(" - ")
+            if not sep or not name.strip() or not version.strip() or name.strip() in expected:
+                return {}
+            expected[name.strip()] = version.strip()
+    # Нельзя доказывать Provides по чужому манифесту даже при совпадении одного пакета.
+    if expected != actual:
+        return {}
+    status_file = rootfs / "usr/lib/opkg/status"
+    if rootfs.is_symlink() or not status_file.resolve().is_relative_to(rootfs.resolve()):
+        return {}
+    result = {}
+    seen = set()
+    for record in re.split(r"\n\s*\n", status_file.read_text(encoding="utf-8", errors="replace")):
+        name = re.findall(r"(?m)^Package:[ \t]*(\S+)[ \t]*$", record)
+        if len(name) != 1 or name[0] not in actual:
+            continue
+        name = name[0]
+        if name in seen:
+            return {}
+        seen.add(name)
+        status = re.findall(r"(?m)^Status:[ \t]*(.+)$", record)
+        versions = re.findall(r"(?m)^Version:[ \t]*(\S+)[ \t]*$", record)
+        provides = re.findall(r"(?m)^Provides:[ \t]*(.+)$", record)
+        if (len(status) != 1 or status[0].split() != ["install", "ok", "installed"]
+                or versions != [actual[name]] or len(provides) != 1):
+            continue
+        for item in provides[0].split(","):
+            # Только явно объявленное имя; сходство имени/суффикса не является доказательством.
+            match = re.fullmatch(r"([a-z0-9][a-z0-9+._-]*)(?:[ \t]*\(=[ \t]*[^ \t()]+\))?",
+                                 item.strip())
+            if match:
+                result.setdefault(match[1], set()).add(name)
+    return result
+
+
 def audit(rootfs, manifest):
     conflicts = set()
     actual, database = installed_packages(rootfs, conflicts=conflicts)

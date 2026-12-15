@@ -270,6 +270,55 @@ ib_local_cache_fill() (
 )
 # END IB LOCAL CACHE HELPERS
 
+# BEGIN IB EXTRACT RECOVERY HELPERS
+ib_reset_workspace() {
+    find . -mindepth 1 -maxdepth 1 ! -name 'dl' -exec rm -rf {} +
+}
+
+ib_unpack_archive() {
+    if [[ "$ARCHIVE_NAME" == *.zst ]]; then
+        LC_ALL=C tar -I zstd -xf "$CACHE_FILE" --strip-components=1
+    else
+        LC_ALL=C tar -xJf "$CACHE_FILE" --strip-components=1
+    fi
+}
+
+ib_restore_profile_archive() {
+    if [[ -n "$LOCAL_PATH" ]]; then
+        ib_local_cache_fill "$LOCAL_PATH" "$CACHE_FILE" "$LOCAL_SHA256"
+    elif [[ -n "${IB_SHARED_CACHE:-}" ]]; then
+        python3 -B "$1" --restore-project-archive \
+            "$IMAGEBUILDER_URL" "${CACHE_FILE%/*}" "$IB_SHARED_CACHE" "$CACHE_FILE" "${IMAGEBUILDER_SHA256:-}"
+    else
+        return 1
+    fi
+}
+
+ib_unpack_with_recovery() (
+    local diagnostic
+    diagnostic=$(mktemp) || exit 1
+    trap 'rm -f -- "$diagnostic"' EXIT
+    trap 'exit 1' INT TERM
+    if ib_unpack_archive 2>"$diagnostic"; then
+        cat -- "$diagnostic" >&2
+        return 0
+    fi
+    cat -- "$diagnostic" >&2
+    # ENOSPC и ошибки записи не лечатся заменой архива. Повторяем только
+    # ошибки формата/чтения архива, включая сбой checksum, который может не повториться.
+    if ! LC_ALL=C grep -Eiq \
+        'Decoding error|Data is corrupt|Unexpected end of input|Unexpected EOF in archive|This does not look like a tar archive|File format not recognized|unsupported format' "$diagnostic"; then
+        return 1
+    fi
+    [[ -n "$LOCAL_PATH" || -n "${IB_SHARED_CACHE:-}" ]] || return 1
+    warn "$(hui Ib_ArchiveRecovery)"
+    ib_restore_profile_archive "$1" || return 1
+    # Частичная распаковка не должна попасть во второй запуск; dl — отдельный кэш.
+    ib_reset_workspace || return 1
+    ib_unpack_archive
+)
+# END IB EXTRACT RECOVERY HELPERS
+
 # --- 2. СКАЧИВАНИЕ SDK (БЕЗ ОЖИДАНИЯ, С ПЕРЕЗАПУСКОМ) ---
 ib_phase_start 'SDK acquisition and verification'
 LOCAL_PATH=''
@@ -323,23 +372,13 @@ ib_phase_finish
 # Compose recreates containers, but failed/interrupted local runs can still leave
 # mutated ImageBuilder state. Always unpack into a clean workspace.
 ib_phase_start 'workspace reset, SDK extraction and compatibility'
-find . -mindepth 1 -maxdepth 1 ! -name 'dl' -exec rm -rf {} +
+ib_reset_workspace
 
-# Распаковка
 log "$(hui Ib_Extract)"
-# Проверяем расширение по имени файла, а не по ссылке
-if [[ "$ARCHIVE_NAME" == *".zst" ]]; then
-    # Keep decompressor diagnostics visible. Matching a source hash proves
-    # equality to the source file, not the integrity of its archive stream.
-    if ! tar -I zstd -xf "$CACHE_FILE" --strip-components=1; then
-        [ -z "$LOCAL_PATH" ] || error "$(hui Ib_LocalArchiveInvalid "$LOCAL_PATH")"
-        error "$(hui Ib_Zst)"
-    fi
-else
-    if ! tar -xJf "$CACHE_FILE" --strip-components=1; then
-        [ -z "$LOCAL_PATH" ] || error "$(hui Ib_LocalArchiveInvalid "$LOCAL_PATH")"
-        error "$(hui Ib_Xz)"
-    fi
+if ! ib_unpack_with_recovery /ib_download.py; then
+    [ -z "$LOCAL_PATH" ] || error "$(hui Ib_LocalArchiveInvalid "$LOCAL_PATH")"
+    if [[ "$ARCHIVE_NAME" == *.zst ]]; then error "$(hui Ib_Zst)"; fi
+    error "$(hui Ib_Xz)"
 fi
 
 # Проверка, что распаковка прошла успешно (поддержка opkg и apk)
@@ -436,6 +475,60 @@ if [ -f "Makefile" ] && ls packages/libgcc1_*.ipk 1>/dev/null 2>&1 && ! grep -q 
         { print }
     ' Makefile > Makefile.routerfw && mv Makefile.routerfw Makefile
 fi
+
+# BEGIN IB APK MAKEFILE COMPAT
+ib_fix_apk_makefile() {
+    # Старые ImageBuilder читают весь хвост строки после первого "=".
+    # Когда apk печатает теги в одну строку, соседний тег становится пакетом.
+    # Версия тоже должна вычисляться заново: незакреплённый пакет сбрасывает pkg_ver.
+    # Меняем только известные блоки в распакованном SDK, не сам архив.
+    [ -x staging_dir/host/bin/apk ] && [ -f Makefile ] || return 0
+    python3 -B - <<'PY_ROUTERFW_APK_MAKEFILE'
+import os
+import re
+import tempfile
+from pathlib import Path
+
+path = Path("Makefile")
+source = path.read_bytes()
+old = b"""$(shell $(APK) query --fields tags --match provides $(1) | grep openwrt:abiversion | awk -F= '{print $$2; exit}')"""
+new = b"""$(shell $(APK) query --fields tags --match provides $(1) | awk '{for (i=1; i<=NF; i++) if ($$i ~ /^openwrt:abiversion=[A-Za-z0-9._+~-]+$$/) {sub(/^openwrt:abiversion=/, "", $$i); print $$i; exit}}')"""
+block = rb"(?m)^(define GetABISuffix\r?\n)" + re.escape(old) + rb"(\r?\nendef)(?=\r?$)"
+updated, abi_count = re.subn(block, lambda m: m[1] + new + m[2], source)
+
+# $(eval) оставляет pkg_ver между итерациями foreach и вызовами функции.
+# Исправляем только точный старый FormatPackages; новые и чужие варианты не трогаем.
+old_pin = b"  $(if $(findstring =,$(pkg)),$(eval pkg_ver:==$(lastword $(subst =, ,$(pkg)))))"
+new_pin = b"  $(eval pkg_ver:=$(if $(findstring =,$(pkg)),=$(lastword $(subst =, ,$(pkg)))))"
+format_lines = (
+    b"define FormatPackages",
+    b'$(strip $(foreach pkg,$(strip $(subst ",,$(1))),',
+    b"  $(eval pkg_name:=$(firstword $(subst =, ,$(pkg))))",
+    old_pin,
+    b"  $(pkg_name)$(call GetABISuffix,$(pkg_name))$(pkg_ver)",
+    b"))",
+    b"endef",
+)
+format_block = rb"(?m)^" + rb"\r?\n".join(map(re.escape, format_lines)) + rb"(?=\r?$)"
+updated, pin_count = re.subn(format_block, lambda m: m[0].replace(old_pin, new_pin, 1), updated)
+if abi_count > 1 or pin_count > 1:
+    raise SystemExit("Ambiguous ImageBuilder APK Makefile definitions")
+if updated != source:
+    # Не оставляем наполовину изменённый Makefile при сбое записи.
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".routerfw-apk-abi.", delete=False) as stage:
+        temp = Path(stage.name)
+        try:
+            stage.write(updated)
+            stage.close()
+            temp.chmod(path.stat().st_mode & 0o777)
+            os.replace(temp, path)
+        finally:
+            if temp.exists():
+                temp.unlink()
+PY_ROUTERFW_APK_MAKEFILE
+}
+ib_fix_apk_makefile || error "$(hui Ib_ApkMakefileCompat)"
+# END IB APK MAKEFILE COMPAT
 
 # --- 3. ПОДГОТОВКА ОКРУЖЕНИЯ ---
 if [ -f /openssl.cnf ]; then
@@ -865,4 +958,4 @@ echo -e "\n============================================================"
 printf '=== %s\n' "$(hui Ib_Completed "$ELAPSED")"
 printf '=== %s\n' "$(hui Ib_Artifacts "firmware_output/$REL_PATH/$TIMESTAMP")"
 echo -e "============================================================\n"
-# checksum:MD5=fa7a4485f73e5380b03a2ccc6ba54b32
+# checksum:MD5=88012962138368c576a6d3c815d99fcc

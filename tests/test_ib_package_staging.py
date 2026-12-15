@@ -2,6 +2,8 @@
 # file: tests/test_ib_package_staging.py
 """Exercise the actual Image Builder package stage in a disposable SDK."""
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -43,6 +45,85 @@ class ImageBuilderPackageStaging(unittest.TestCase):
         )
         return subprocess.run([bash_executable(), "-c", script], cwd=self.root, timeout=15,
                               capture_output=True, text=True, env=bash_environment())
+
+    def apply_apk_makefile_compat(self):
+        source = (ROOT / "system/ib_builder.sh").read_text(encoding="utf-8")
+        stage = source.split("# BEGIN IB APK MAKEFILE COMPAT\n", 1)[1].split("# END IB APK MAKEFILE COMPAT", 1)[0]
+        command = [bash_executable(), "-c", 'error() { echo "$*" >&2; exit 1; }; hui() { echo "$*"; };\n' + stage]
+        return subprocess.run(command, cwd=self.root, env=bash_environment(), timeout=10,
+                              capture_output=True, check=True)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("make"),
+                         "GNU Make ABI regression runs on Linux/WSL")
+    def test_apk_abi_suffix_ignores_neighboring_tags_without_dropping_the_abi(self):
+        makefile = self.root / "Makefile"
+        makefile.write_bytes(
+            b"APK=staging_dir/host/bin/apk\n"
+            b"define GetABISuffix\n"
+            b"$(shell $(APK) query --fields tags --match provides $(1) | grep openwrt:abiversion | awk -F= '{print $$2; exit}')\n"
+            b"endef\n"
+            b"probe:\n\t@printf '%s\\n' 'libubus$(call GetABISuffix,libubus)=2' 'plain$(call GetABISuffix,plain)' 'libfoo$(call GetABISuffix,libfoo)'\n"
+        )
+        apk = self.root / "staging_dir/host/bin/apk"
+        apk.write_bytes(
+            b"#!/bin/sh\ncase \"$*\" in\n"
+            b'  *libubus) echo "Tags: openwrt:abiversion=20251202 openwrt:section=libs";;\n'
+            b'  *plain) echo "Tags: openwrt:section=utils";;\n'
+            b'  *libfoo) echo "Tags: openwrt:section=libs unrelated:openwrt:abiversion=bogus openwrt:abiversion=1.2~rc1";;\n'
+            b"  *) exit 99;;\nesac\n"
+        )
+        def make_probe():
+            return subprocess.check_output(["make", "-s", "probe"], cwd=self.root, timeout=10).splitlines()
+
+        self.assertIn(b"openwrt:section", make_probe()[0])
+        self.apply_apk_makefile_compat()
+        self.assertEqual(make_probe(), [b"libubus20251202=2", b"plain", b"libfoo1.2~rc1"])
+        patched = makefile.read_bytes()
+        self.apply_apk_makefile_compat()
+        self.assertEqual(makefile.read_bytes(), patched)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("make"),
+                         "GNU Make version-pin regression runs on Linux/WSL")
+    def test_apk_version_pins_are_local_to_each_package(self):
+        makefile = self.root / "Makefile"
+        # Exact upstream FormatPackages, plus an already-correct ABI helper:
+        # each compatibility change must be independently applicable.
+        original = b"""define GetABISuffix
+$(if $(filter libu,$(1)),20251202)
+endef
+define FormatPackages
+$(strip $(foreach pkg,$(strip $(subst ",,$(1))),
+  $(eval pkg_name:=$(firstword $(subst =, ,$(pkg))))
+  $(if $(findstring =,$(pkg)),$(eval pkg_ver:==$(lastword $(subst =, ,$(pkg)))))
+  $(pkg_name)$(call GetABISuffix,$(pkg_name))$(pkg_ver)
+))
+endef
+probe:
+	@printf '%s\\n' '$(call FormatPackages,foo=1.2-r1 bar)' '$(call FormatPackages,bar foo=1.2-r1)' '$(call FormatPackages,libu baz=3~rc1 libu=2 bar)' '$(call FormatPackages,bar)'
+"""
+        for eol in (b"\n", b"\r\n"):
+            with self.subTest(eol=eol):
+                makefile.write_bytes(original.replace(b"\n", eol))
+                def probe():
+                    return subprocess.check_output(["make", "-s", "probe"], cwd=self.root,
+                                                   timeout=10).splitlines()
+                self.assertEqual(probe()[0], b"foo=1.2-r1 bar=1.2-r1")
+                self.apply_apk_makefile_compat()
+                self.assertEqual(probe(), [b"foo=1.2-r1 bar", b"bar foo=1.2-r1",
+                                           b"libu20251202 baz=3~rc1 libu20251202=2 bar", b"bar"])
+                patched = makefile.read_bytes()
+                self.assertEqual(patched.count(eol), original.count(b"\n"))
+                self.assertTrue(patched.startswith(original.split(b"define FormatPackages")[0].replace(b"\n", eol)))
+                self.apply_apk_makefile_compat()
+                self.assertEqual(makefile.read_bytes(), patched)
+
+    @unittest.skipIf(os.name == "nt", "embedded Python and APK SDK behavior runs on Linux/WSL")
+    def test_apk_makefile_compat_leaves_custom_format_unchanged(self):
+        makefile = self.root / "Makefile"
+        original = b"define FormatPackages\n  $(strip $(1))\nendef\n"
+        makefile.write_bytes(original)
+        self.apply_apk_makefile_compat()
+        self.assertEqual(makefile.read_bytes(), original)
 
     def test_copy_failure_with_bundled_apk_stops_before_validation(self):
         (self.inputs / "requested.apk").write_bytes(b"local")

@@ -2916,12 +2916,22 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
             validation = validate_build.verify(collection, scenario["profile"], strict_profile=True)
         finally:
             validate_build.ROOT = original_root
-        write_json(report_root / f"{scenario_id}-validation.json", {
-            "schema": 1, "scenario_id": scenario_id,
-            "checks": [{"name": name, "pass": ok, "detail": detail} for name, ok, detail in validation],
-            "status": "PASS" if all(ok for _, ok, _ in validation) else "FAIL"})
-        failures = [name for name, ok, _ in validation if not ok]
-        result["validation_failures"] = failures
+        def record_validation(checks):
+            write_json(report_root / f"{scenario_id}-validation.json", {
+                "schema": 1, "scenario_id": scenario_id,
+                "checks": [{"name": name, "pass": ok, "detail": detail} for name, ok, detail in checks],
+                "status": "PASS" if all(ok for _, ok, _ in checks) else "FAIL"})
+            failed_checks = [name for name, ok, _ in checks if not ok]
+            result["validation_failures"] = failed_checks
+            return failed_checks
+
+        failures = record_validation(validation)
+        package_proof = None
+        # До распаковки манифест не может доказать виртуальное имя. Позже допустимо
+        # уточнить только эту проверку по отчёту того же образа; исключения не смягчаем.
+        deferred_packages = any(name == "current profile packages" and not ok
+                                and re.fullmatch(r"input drift: missing=\[.+\] excluded-but-present=\[\]", detail)
+                                for name, ok, detail in validation)
         expected_files = reused_images if reused_images is not None else select_scenario_images(scenario, collection)
         import audit_firmware
         references = references or {}
@@ -2935,11 +2945,13 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
                 result["prebuilt_consumption"] = prebuilt_status
         for image in expected_files:
             audit_started = perf_counter()
+            old_reports = set(audit_dir.glob("*.json"))
             code = audit_firmware.run(collection, image, scenario["profile"], report_dir=audit_dir,
                                       strict_profile=True, repo_root=staged,
                                       package_manifest=image_manifest_for(scenario, image), docker_cli=docker_cli)
             matches = sorted(audit_dir.glob("*.json"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
-            report_path = next((path for path in matches if not path.name.endswith(".rootfs-tree.json") and
+            report_path = next((path for path in matches if path not in old_reports and
+                                not path.is_symlink() and not path.name.endswith(".rootfs-tree.json") and
                                 path.name.startswith(scenario["profile"] + "-" + image.stem + "-")), None)
             audit_report = json.loads(report_path.read_text(encoding="utf-8")) if report_path else {}
             item_status = smoke_audit_status(audit_report, code)
@@ -2953,6 +2965,9 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
             image_status = ("FAIL" if item_status == "FAIL" or failed else
                             "UNVERIFIED" if item_status == "UNVERIFIED" or unverified else "PASS")
             digest = sha256(image)
+            if deferred_packages and package_proof is None and code in (0, 1):
+                package_proof = package_check_from_image(
+                    audit_report, collection, image, scenario["profile"], digest)
             if reuse_from and digest != original_hashes[image.name]:
                 raise ValueError(f"retained SH image changed during audit: {image.name}")
             result["images"].append({"image": image.name, "sha256": digest,
@@ -2961,6 +2976,10 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
                                      "rootfs_tree": relative(tree_path) if tree_report else None,
                                      "postconditions": postconditions,
                                      "duration_ms": round((perf_counter() - audit_started) * 1000)})
+        if package_proof:
+            validation = [(name, True, package_proof) if name == "current profile packages"
+                          else (name, ok, detail) for name, ok, detail in validation]
+            failures = record_validation(validation)
         statuses = [item["status"] for item in result["images"]]
         result["status"] = scenario_status(statuses, failures)
         if result["status"] == "PASS" and prebuilt_status == "UNVERIFIED":
@@ -3003,6 +3022,40 @@ def run_build_scenario(scenario, report_root, references=None, *, frontend="comp
                                          for match in re.finditer(r"(?m)^\[TOP\]\s+(\d+)\s+ms\s+\|\s+(.+)$", log_text)]
             result["cache_deltas"] = re.findall(r"(?m)^\[CACHE DELTA\].+$", log_text)
     return result
+
+
+def package_check_from_image(report, collection, image, profile_id, digest):
+    """Return a positive package proof only from the same persistent artifact and manifest."""
+    if (report.get("schema") != 1 or report.get("profile_id") != profile_id
+            or report.get("image_kind") != "persistent"):
+        return None
+    artifact = report.get("image_artifact")
+    saved_manifest = report.get("package_manifest")
+    if not isinstance(artifact, dict) or not isinstance(saved_manifest, dict):
+        return None
+    collection_ref = relative(collection)
+    if (collection_ref is None or artifact.get("collection") != collection_ref
+            or artifact.get("name") != image.name or artifact.get("sha256") != digest
+            or artifact.get("size") != image.stat().st_size):
+        return None
+    manifests = list(collection.glob("*.manifest"))
+    if len(manifests) != 1 or manifests[0].is_symlink() or not manifests[0].is_file():
+        return None
+    if saved_manifest != {"name": manifests[0].name, "sha256": sha256(manifests[0])}:
+        return None
+    results = report.get("results")
+    if not isinstance(results, list):
+        return None
+    selected = {}
+    for name in ("current profile packages", "installed packages", "selected firmware image", "SHA256 manifest"):
+        matches = [item for item in results if isinstance(item, dict) and item.get("check") == name]
+        if len(matches) != 1 or matches[0].get("status") != "pass" or matches[0].get("ok") is not True:
+            return None
+        selected[name] = matches[0]
+    detail = selected["current profile packages"].get("detail")
+    if not isinstance(detail, str) or "; confirmed Provides=" not in detail:
+        return None
+    return detail
 
 
 def scenario_status(image_statuses, validation_failures):

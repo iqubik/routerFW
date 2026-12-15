@@ -3,10 +3,16 @@
 x-podman:
   in_pod: false
 
+# Фиксируем имена в формате BAT: Compose-провайдер не должен менять
+# тег образа и идентификатор контейнера одного и того же проекта.
 services:
   builder-src-openwrt:
+    container_name: "${COMPOSE_PROJECT_NAME}_builder-src-openwrt_1"
+    image: "localhost/${COMPOSE_PROJECT_NAME}_builder-src-openwrt:latest"
     userns_mode: "keep-id:uid=1000,gid=1000"
 
   builder-src-oldwrt:
+    container_name: "${COMPOSE_PROJECT_NAME}_builder-src-oldwrt_1"
+    image: "localhost/${COMPOSE_PROJECT_NAME}_builder-src-oldwrt:latest"
     userns_mode: "keep-id:uid=1000,gid=1000"
-# checksum:MD5=09f08eae9ee06179147195ba2d52b639
+# checksum:MD5=d6c29f54827a1eedcf7a9f61bd98cffd

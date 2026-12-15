@@ -10,6 +10,7 @@ set "ROUTERFW_BATCH_BAT="
 set "ROUTERFW_SINGLE_BUILD_LOG="
 if /i "%~1"=="--child-build-window" goto CHILD_BUILD_WINDOW
 if /i "%~1"=="--queued-build" goto QUEUED_BUILD
+set "ROUTERFW_QUEUE_COMPOSE_OVERRIDE="
 if exist "system\version.env" (
   for /f "usebackq tokens=1,* delims==" %%A in ("system\version.env") do (
     if /i "%%A"=="ROUTERFW_VERSION" set "VER_NUM=%%B"
@@ -531,6 +532,14 @@ if /i "!choice!"=="T" (
     set /p "testgate_continue=!C_LBL!!L_PRESS_ENTER! !C_RST!"
     goto MENU
 )
+rem Скрытое действие для рабочего дерева; в поставке проверяльщика нет.
+if /i "!choice!"=="Z" (
+    if not exist "%~dp0firmware-check.bat" goto INVALID
+    if exist "%~dp0firmware-check.bat\" goto INVALID
+    call :CLEAR_MENU_SCREEN
+    call "%~dp0firmware-check.bat" --lang !SYS_LANG!
+    goto MENU
+)
 if /i "%choice%"=="S" (
     if "%BUILD_MODE%"=="SOURCE" goto INVALID
     goto APK_SCANNER_SELECTION
@@ -700,24 +709,36 @@ if "!count!"=="0" (
     pause
     goto MENU
 )
-echo.
-echo === !L_MASS_START! [%BUILD_MODE%] ===
+if defined CLI_CMD (
+    echo.
+    echo === !L_MASS_START! [%BUILD_MODE%] ===
+)
 if defined ROUTERFW_TEST_BUILD_STATUS (
     echo [TEST] Forcing build-all status: %ROUTERFW_TEST_BUILD_STATUS%
     if defined CLI_CMD exit /b %ROUTERFW_TEST_BUILD_STATUS%
     goto MENU
 )
 if not defined CLI_CMD (
+    setlocal
+    set "frame_title=!L_BUILD_QUEUE_TITLE!"
+    set "frame_tail="
+    set "frame_info="
+    call :PRINT_MENU_FRAME
     set "ROUTERFW_QUEUE_COUNT=!count!"
-    powershell -NoProfile -ExecutionPolicy Bypass -File "system\build_queue.ps1"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "system\build_queue.ps1" -InteractiveMenu
     set "QUEUE_STATUS=!errorlevel!"
-    set "ROUTERFW_QUEUE_COUNT="
-    if "!QUEUE_STATUS!"=="0" (
-        echo !L_ALL_BUILDS_DONE!
-    ) else (
-        echo !L_BUILD_FATAL! !L_EXIT_CODE_LABEL! !QUEUE_STATUS!
+    rem 125 означает возврат пользователя до создания журналов и запуска воркеров.
+    if not "!QUEUE_STATUS!"=="125" (
+        if not "!QUEUE_STATUS!"=="0" (
+            if defined NO_COLOR (
+                echo !L_BUILD_FATAL! !L_EXIT_CODE_LABEL! !QUEUE_STATUS!
+            ) else (
+                echo !L_BUILD_FATAL! !L_EXIT_CODE_LABEL! !C_ERR!!QUEUE_STATUS!!C_RST!
+            )
+        )
+        pause
     )
-    pause
+    endlocal
     goto MENU
 )
 set "ROUTERFW_BATCH_BAT=1"
@@ -1629,6 +1650,7 @@ echo !C_OK!!L_CHKSUM_CLEAR_DONE! !CHK_N!!C_RST!
 exit /b 0
 
 :DETECT_RUNTIME
+set "ROUTERFW_PODMAN_WIN_BUILD_FILE="
 set "CONTAINER_EXE="
 set "COMPOSE_EXE="
 set "COMPOSE_IS_PLUGIN=0"
@@ -1682,10 +1704,16 @@ if "!AUTO_DOCKER_RC!"=="0" (
     set "AUTO_DOCKER_CONTAINER=!CONTAINER_EXE!"
     set "AUTO_DOCKER_COMPOSE=!COMPOSE_EXE!"
     set "AUTO_DOCKER_PLUGIN=!COMPOSE_IS_PLUGIN!"
+) else (
+    rem Запоминаем причину, пока проверка Podman не перезаписала её.
+    for %%N in (1 2 3) do set "AUTO_DOCKER_ERROR_%%N=!RUNTIME_ERROR_MESSAGE_%%N!"
 )
 where podman >nul 2>&1
 if errorlevel 1 (
     set "AUTO_PODMAN_RC=1"
+    set "RUNTIME_ERROR_MESSAGE_1=!L_ERR_PODMAN!"
+    set "RUNTIME_ERROR_MESSAGE_2=!L_ERR_PODMAN_MSG!"
+    set "RUNTIME_ERROR_MESSAGE_3="
 ) else (
     call :TRY_RUNTIME_PODMAN
     set "AUTO_PODMAN_RC=!errorlevel!"
@@ -1701,6 +1729,10 @@ if "!AUTO_DOCKER_RC!"=="0" if "!AUTO_PODMAN_RC!"=="0" if not defined RUNTIME_EXP
 )
 if "!AUTO_DOCKER_RC!"=="0" goto RESTORE_AUTO_DOCKER
 if "!AUTO_PODMAN_RC!"=="0" goto RESTORE_AUTO_PODMAN
+echo !L_ERR_RUNTIME_AUTO!
+echo   Docker:
+for %%N in (1 2 3) do if defined AUTO_DOCKER_ERROR_%%N echo !AUTO_DOCKER_ERROR_%%N!
+echo   Podman:
 call :PRINT_RUNTIME_ERRORS
 exit /b 1
 
@@ -1799,6 +1831,9 @@ podman-compose --version >nul 2>&1
 if not errorlevel 1 (
     set "COMPOSE_IS_PLUGIN=0"
     set "COMPOSE_EXE=podman-compose"
+    rem podman-compose 1.6.0 принимает диск C: за схему URL и теряет -f.
+    podman-compose --version 2>nul | findstr /l /x /c:"podman-compose version 1.6.0" >nul
+    if not errorlevel 1 set "ROUTERFW_PODMAN_WIN_BUILD_FILE=1"
     exit /b 0
 )
 podman compose version >nul 2>&1
@@ -1837,8 +1872,21 @@ if /i "%CONTAINER_EXE%"=="podman" (
 )
 if defined ROUTERFW_TEST_COMPOSE_LOG goto RUN_COMPOSE_CAPTURE
 if defined ROUTERFW_SINGLE_BUILD_LOG goto RUN_COMPOSE_LOGGED
+if defined ROUTERFW_QUEUE_CHILD if defined ROUTERFW_QUEUE_COMPOSE_OVERRIDE goto RUN_COMPOSE_PREPARED_QUEUE
 if "%COMPOSE_IS_PLUGIN%"=="1" goto RUN_COMPOSE_PLUGIN_ROUTE
 goto RUN_COMPOSE_STANDALONE_ROUTE
+
+:RUN_COMPOSE_PREPARED_QUEUE
+rem Образ уже собран в родительской очереди. Исполняем тот же Compose с последним override.
+set "prepared_podman_file="
+if /i "!CONTAINER_EXE!"=="podman" if defined override_file set prepared_podman_file=-f "!override_file!"
+if "!COMPOSE_IS_PLUGIN!"=="1" (
+    !CONTAINER_EXE! compose -f "!base_file!" !prepared_podman_file! -f "!ROUTERFW_QUEUE_COMPOSE_OVERRIDE!" %*
+) else (
+    !COMPOSE_EXE! -f "!base_file!" !prepared_podman_file! -f "!ROUTERFW_QUEUE_COMPOSE_OVERRIDE!" %*
+)
+set "rc=!errorlevel!"
+endlocal & exit /b %rc%
 
 :RUN_COMPOSE_LOGGED
 set "ROUTERFW_SINGLE_COMPOSE_BASE=!base_file!"
@@ -1893,7 +1941,15 @@ if not defined override_file goto RUN_COMPOSE_STANDALONE_DEFAULT
 goto RUN_COMPOSE_STANDALONE_PODMAN
 
 :RUN_COMPOSE_STANDALONE_PODMAN
-%COMPOSE_EXE% -f "%base_file%" -f "%override_file%" %*
+set "podman_build_arg="
+if defined ROUTERFW_PODMAN_WIN_BUILD_FILE (
+    rem Фиксированный путь относительно корня контекста; не меняем YAML и Docker.
+    if "!base_file!/!SERVICE_NAME!"=="system/docker-compose.yaml/builder-openwrt" set podman_build_arg="--podman-build-args=-f system/dockerfile"
+    if "!base_file!/!SERVICE_NAME!"=="system/docker-compose.yaml/builder-oldwrt" set podman_build_arg="--podman-build-args=-f system/dockerfile.legacy"
+    if "!base_file!/!SERVICE_NAME!"=="system/docker-compose-src.yaml/builder-src-openwrt" set podman_build_arg="--podman-build-args=-f system/src.dockerfile"
+    if "!base_file!/!SERVICE_NAME!"=="system/docker-compose-src.yaml/builder-src-oldwrt" set podman_build_arg="--podman-build-args=-f system/src.dockerfile.legacy"
+)
+%COMPOSE_EXE% !podman_build_arg! -f "%base_file%" -f "%override_file%" %*
 set "rc=!errorlevel!"
 endlocal & exit /b %rc%
 
@@ -2593,7 +2649,9 @@ set "HOST_OUTPUT_DIR=%REL_OUT_PATH%"
 set "COMPOSE_BASE_FILE=%COMPOSE_ARG%"
 if not defined ROUTERFW_QUEUE_CHILD call :RUN_COMPOSE -p %PROJ_NAME% down --remove-orphans >nul 2>&1
 if defined ROUTERFW_QUEUE_CHILD (
-    call :RUN_COMPOSE -p !PROJ_NAME! up --build --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
+    set "queue_build_flag=--build"
+    if defined ROUTERFW_QUEUE_COMPOSE_OVERRIDE set "queue_build_flag=--no-build"
+    call :RUN_COMPOSE -p !PROJ_NAME! up !queue_build_flag! --force-recreate --remove-orphans --exit-code-from !SERVICE_NAME! !SERVICE_NAME!
     exit /b !errorlevel!
 )
 if defined ROUTERFW_ACCEPTANCE_PROJECT (
@@ -2619,20 +2677,23 @@ if not exist "!LANG_FILE!" (
 if not exist "!LANG_FILE!" exit /b 0
 for /f "usebackq eol=# tokens=1,* delims==" %%k in ("%LANG_FILE%") do (
     set "_v=%%l"
-    set "_v=!_v:%%C_VAL%%=%C_VAL%!"
-    set "_v=!_v:%%C_RST%%=%C_RST%!"
-    set "_v=!_v:%%C_ERR%%=%C_ERR%!"
-    set "_v=!_v:%%C_GRY%%=%C_GRY%!"
-    set "_v=!_v:%%C_LBL%%=%C_LBL%!"
-    set "_v=!_v:%%C_KEY%%=%C_KEY%!"
-    set "_v=!_v:%%C_OK%%=%C_OK%!"
-    set "_v=!_v:{C_VAL}=%C_VAL%!"
-    set "_v=!_v:{C_RST}=%C_RST%!"
-    set "_v=!_v:{C_ERR}=%C_ERR%!"
-    set "_v=!_v:{C_GRY}=%C_GRY%!"
-    set "_v=!_v:{C_LBL}=%C_LBL%!"
-    set "_v=!_v:{C_KEY}=%C_KEY%!"
-    set "_v=!_v:{C_OK}=%C_OK%!"
+    rem Only color tokens need substitution; keep the two legacy token forms.
+    if not "!_v!"=="!_v:C_=!" (
+        set "_v=!_v:%%C_VAL%%=%C_VAL%!"
+        set "_v=!_v:%%C_RST%%=%C_RST%!"
+        set "_v=!_v:%%C_ERR%%=%C_ERR%!"
+        set "_v=!_v:%%C_GRY%%=%C_GRY%!"
+        set "_v=!_v:%%C_LBL%%=%C_LBL%!"
+        set "_v=!_v:%%C_KEY%%=%C_KEY%!"
+        set "_v=!_v:%%C_OK%%=%C_OK%!"
+        set "_v=!_v:{C_VAL}=%C_VAL%!"
+        set "_v=!_v:{C_RST}=%C_RST%!"
+        set "_v=!_v:{C_ERR}=%C_ERR%!"
+        set "_v=!_v:{C_GRY}=%C_GRY%!"
+        set "_v=!_v:{C_LBL}=%C_LBL%!"
+        set "_v=!_v:{C_KEY}=%C_KEY%!"
+        set "_v=!_v:{C_OK}=%C_OK%!"
+    )
     set "%%k=!_v!"
 )
 exit /b 0
@@ -2968,4 +3029,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=4218cb9fc147d1d3c9459a1797252856
+:: checksum:MD5=0bc19866bd9fc7bfa0bc7e3209fc5fbd

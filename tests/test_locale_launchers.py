@@ -30,6 +30,41 @@ class RuntimeChoiceTests(unittest.TestCase):
                 self.assertIn("[p] Podman", result.stdout)
                 self.assertIn(f"CHOSEN={runtime}", result.stdout)
 
+    @unittest.skipUnless(os.name == "nt", "requires native CMD")
+    def test_batch_color_shortcut_preserves_literal_and_both_token_forms(self):
+        source = (REPO / "_Builder.bat").read_text(encoding="utf-8-sig")
+        start = source.index("\n:SELECT_LANGUAGE_DICTIONARY\n")
+        end = source.index("\n:QUEUED_BUILD\n", start)
+        routine = source[start:end]
+        harness = r"""
+@echo off
+chcp 65001 >nul
+setlocal EnableDelayedExpansion
+set "REQUESTED_LANG=EN"
+set "C_VAL=<VAL>"
+set "C_OK=<OK>"
+call :SELECT_LANGUAGE_DICTIONARY
+set L_FIXTURE_
+exit /b
+"""
+        data = (
+            'L_FIXTURE_LITERAL="quoted" | plain & string (123)\n'
+            'L_FIXTURE_BOTH=%c_val% / {C_OK}\n'
+            'L_FIXTURE_EMPTY_COLOR=left{C_RST}right\n'
+        )
+        with tempfile.TemporaryDirectory(prefix="routerfw-color-tokens-") as work:
+            folder = Path(work)
+            catalog = folder / "system/lang/en.env"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(data, encoding="utf-8")
+            (folder / "test.bat").write_bytes((harness + routine + "\n").replace("\n", "\r\n").encode())
+            result = subprocess.run(["cmd.exe", "/d", "/c", "test.bat"], cwd=folder,
+                                    capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'L_FIXTURE_LITERAL="quoted" | plain & string (123)', result.stdout)
+        self.assertIn(b"L_FIXTURE_BOTH=<VAL> / <OK>", result.stdout)
+        self.assertIn(b"L_FIXTURE_EMPTY_COLOR=leftright", result.stdout)
+
     def test_choice_label_is_the_same_in_four_locales(self):
         for lang in ("en", "ru", "fa", "zh"):
             entries = (REPO / f"system/lang/{lang}.env").read_text(encoding="utf-8").splitlines()

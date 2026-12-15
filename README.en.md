@@ -94,7 +94,7 @@ You can run the builder with arguments **without entering the interactive menu**
 | Command | Short | Arguments | Action |
 |--------|--------|-----------|--------|
 | `build` | `b` | profile number or name | Build one profile |
-| `build-all` | `a`, `all` | — | Build all Image Builder profiles; Bash runs in parallel; the Windows CLI runs sequentially. In the Windows menu, **A** keeps up to six builds active and refills slots when workers exit. Bulk workers have no console windows or prompts; per-profile logs go to `firmware_output/.build_logs`. Set `ROUTERFW_JOBS` to 1–6 to reduce the cap |
+| `build-all` | `a`, `all` | — | Build all Image Builder profiles; Bash runs in parallel; the Windows CLI runs sequentially. In both menus, **A** asks how many workers to run (default six or `ROUTERFW_JOBS`); a value larger than the queue starts all profiles. Slots refill as workers exit. Workers have no separate windows or prompts; logs go to `firmware_output/.build_logs`. If one builder image cannot be prepared, profiles using the other image still run |
 | `edit` | `e` | [id] | Profile editor |
 | `menuconfig` | `k` | \<id\> | Menuconfig (Source only) |
 | `import` | `i` | \<id\> | Import IPK (Source only) |
@@ -316,7 +316,7 @@ In **Source Builder** mode (`[K] MENUCONFIG`), a **full synchronization cycle** 
 
 ### Prebuilt Source Builder components
 
-All 22 repository profiles and both wizards use `SRC_PREBUILT=off`. Set `ROUTERFW_SRC_PREBUILT=auto` for an explicit prebuilt trial. See [Lesson 4](docs/04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt).
+All 22 repository profiles use `SRC_PREBUILT=auto`; both wizards still generate `SRC_PREBUILT=off`. Set `ROUTERFW_SRC_PREBUILT=off` to skip prebuilt resolution for a run. See [Lesson 4](docs/04-adv-source-build.en.md#-prebuilt-source-builder-components-src_prebuilt).
 
 ### ⚡ Source Builder Quick Start (Cold Start)
 
@@ -441,4 +441,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=df024fbfa81f1d345ff38e87f9b06010
+# checksum:MD5=be84b37739f5e980a6a65c7dfc7eb42c

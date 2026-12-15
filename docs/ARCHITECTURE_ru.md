@@ -26,7 +26,7 @@
 | Команда (алиасы) | Аргументы | Описание |
 |------------------|-----------|----------|
 | `build`, `b` | `<id>` | Сборка выбранного профиля (id — номер или имя). |
-| `build-all`, `a`, `all` | — | Массовая сборка только в режиме Image Builder; Bash — параллельно (`ROUTERFW_JOBS`, default 6), CLI Windows — последовательно, пункт **A** в меню — очередь до шести сборок. В Source Builder команда отклоняется. |
+| `build-all`, `a`, `all` | — | Массовая сборка только в режиме Image Builder; Bash — параллельно (`ROUTERFW_JOBS`, default 6), CLI Windows — последовательно, пункт **A** предлагает выбрать параллельность (по умолчанию 6). В Source Builder команда отклоняется. |
 | `edit`, `e` | `[id]` | Редактирование профиля в $EDITOR; без id — интерактивный выбор. |
 | `menuconfig`, `k` | `<id>` | Запуск menuconfig (только Source Builder). |
 | `import`, `i` | `<id>` | Импорт .ipk/.apk в дерево профиля (только Source Builder, поддержка APK с v4.50). |
@@ -102,7 +102,7 @@ Smoke-проверки действительно собирают образы 
   ├─ [M]         Переключить режим сборки: IMAGE ↔ SOURCE
   ├─ [E]         Редактор: открыть папку профиля и профиль в $EDITOR
   ├─ [A]         Массовая сборка профилей только в режиме IMAGE
-  │              Bash: параллельно (ROUTERFW_JOBS, по умолчанию 6); Windows: CLI последовательно, меню A — очередь до шести
+  │              Bash: параллельно (ROUTERFW_JOBS, по умолчанию 6); Windows: CLI последовательно, меню A предлагает выбрать лимит (по умолчанию 6)
   │              SOURCE build-all отклоняется обоими билдерами
   ├─ [K]         Menuconfig (только Source Builder)
   ├─ [C]         Мастер очистки (кэш, тома, полный сброс)
@@ -313,7 +313,7 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   └─ После сборки: предложение интерактивной оболочки (run_compose run --rm -it /bin/bash)
 ```
 
-Поставляемые профили используют `SRC_PREBUILT=off`. После явного включения cross-toolchain и LLVM подбираются по идентификатору официального релиза и проверенному индексу. OCI host tools ждут подтверждения происхождения. Каждый prebuilt-запуск требует чистого рабочего тома. Подробности в [уроке 4](04-adv-source-build.md#-готовые-компоненты-source-builder-src_prebuilt).
+Поставляемые профили используют `SRC_PREBUILT=auto`, а мастер создаёт профили с `off`. В режиме `auto` cross-toolchain и LLVM подбираются по идентификатору официального релиза и проверенному индексу. OCI host tools ждут подтверждения происхождения. Каждый prebuilt-запуск требует чистого рабочего тома. Подробности в [уроке 4](04-adv-source-build.md#-готовые-компоненты-source-builder-src_prebuilt).
 
 ---
 
@@ -430,4 +430,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. Полная карта процессов (Mermaid)
 
 См. [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md): **§1** Старт · **§2** Главное меню (все команды) · **§3** Сборка + пост-действия · **§4** Cleanup Wizard · **§5** Поток Menuconfig + легенда. EN-диаграммы: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md).
-# checksum:MD5=a43b421bb707a8110a9c8736310a4919
+# checksum:MD5=13ac82fca1f16d2b69d459094d3200af

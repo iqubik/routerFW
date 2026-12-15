@@ -2,6 +2,7 @@
 # file: tests/run_unittest.py
 """Run the Python checks with per-test timings on Python 3.10 and newer."""
 
+from collections import Counter
 from pathlib import Path
 import os
 import tempfile
@@ -53,9 +54,11 @@ ISOLATED = (
     "test_cli_surface", "test_profile_pickers", "test_locale_launchers",
     "test_src_prebuilt", "test_windows_full_reset", "test_wizard_contract",
     "test_src_builder_ccache", "test_packer_publish", "test_import_transaction",
-    "test_acceptance", "test_worktree_tree", "test_profile_state",
+    "test_dialogue_helpers", "test_acceptance",
+    "test_firmware_checker_launch", "test_build_queue", "test_testgate",
+    "test_worktree_tree", "test_profile_state",
     "test_bat_checksum_io", "test_helper_locales", "test_single_build_log",
-    "test_dialogue_launchers", "test_menuconfig_persistence", "test_dialogue_helpers",
+    "test_dialogue_launchers", "test_menuconfig_persistence",
     "test_ib_artifact_export", "test_cli_operator_locales", "test_checker_tree_locales",
     "test_apk_case_windows", "test_ib_package_staging", "test_apk_interactive",
     "test_package_source_zip", "test_ib_make_retry", "test_profile_zebra",
@@ -152,6 +155,7 @@ class ScheduledSuite(unittest.TestSuite):
 
 def main() -> int:
     suite = unittest.defaultTestLoader.discover(str(TEST_DIR))
+    discovered = Counter(test.id() for test in cases(suite))
     try:
         jobs = min(int(os.environ.get("ROUTERFW_TEST_JOBS", "1")), os.cpu_count() or 1, 4)
     except ValueError:
@@ -168,6 +172,13 @@ def main() -> int:
     # Число skip включает также классы и subTest, его нельзя вычитать из testsRun.
     if not result.saw_pass:
         print("[FAIL] Python regression suite: no passing tests", file=sys.stderr)
+        return 1
+    # Счётчик, а не множество: повторы не могут заместить потерянный тест.
+    finished = Counter(name for _, name in result.timings)
+    if finished != discovered or result.testsRun != sum(discovered.values()):
+        print(f"[FAIL] Python regression suite inventory mismatch: "
+              f"missing={dict(discovered - finished)}, extra={dict(finished - discovered)}, "
+              f"started={result.testsRun}, expected={sum(discovered.values())}", file=sys.stderr)
         return 1
     return 0
 

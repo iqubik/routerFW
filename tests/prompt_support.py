@@ -16,8 +16,10 @@ def run_prompt(command, *, cwd, env, exchanges, timeout):
 
         def read_output():
             try:
-                for char in iter(lambda: child.stdout.read(1), b""):
-                    events.put(char)
+                # Это FileIO (bufsize=0). Передаём доступный блок, не ставим
+                # отдельное событие в очередь для каждого байта цветного меню.
+                for chunk in iter(lambda: child.stdout.read(4096), b""):
+                    events.put(chunk)
             finally:
                 events.put(None)
 
@@ -35,10 +37,17 @@ def run_prompt(command, *, cwd, env, exchanges, timeout):
                 child.stdin.close()
             while (chunk := events.get(timeout=time_left())) is not None:
                 output.extend(chunk)
-                if step and len(output) - start >= len(step[0]) and output.endswith(step[0]):
-                    child.stdin.write(step[1])
+                while step is not None:
+                    prompt, reply = step
+                    found = output.find(prompt, start)
+                    if found < 0:
+                        # Маркер может пересечь границу двух блоков. Ранее
+                        # проверенную часть лога повторно не сканируем.
+                        start = max(start, len(output) - len(prompt) + 1)
+                        break
+                    child.stdin.write(reply)
                     child.stdin.flush()
-                    start = len(output)
+                    start = found + len(prompt)
                     step = next(remaining, None)
                     if step is None:
                         child.stdin.close()

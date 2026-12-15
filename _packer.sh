@@ -30,6 +30,7 @@ C_RST='\033[0m'
 # --- 1. Список файлов для упаковки ---
 FILES=(
 # --- Основные файлы ---
+    ".dockerignore"
     "system/openssl.cnf"
     "system/docker-compose.yaml"
     "system/docker-compose-src.yaml"
@@ -501,4 +502,4 @@ echo -e "  $(hui Packer_Updated) _unpacker.sh"
 echo -e "  $(hui Packer_Archived)  $ARCHIVE_NAME"
 echo -e "  $(hui Packer_Done) (v${PACKER_VER} SH)"
 hui_ui_rule
-# checksum:MD5=bf20526e592eccae6776fb7e87e9a2e6
+# checksum:MD5=db78e41991e5245660042b4e6f05feef

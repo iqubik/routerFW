@@ -18,6 +18,31 @@ DOCKERFILES = (
 
 
 class DockerfileAptRetryTests(unittest.TestCase):
+    def test_podman_platforms_share_project_resource_names(self):
+        for kind in ("", "-src"):
+            yaml = (ROOT / "system" / f"podman-compose{kind}.yaml").read_text(encoding="utf-8")
+            for variant in ("openwrt", "oldwrt"):
+                name = f"builder{kind}-{variant}"
+                with self.subTest(service=name):
+                    self.assertIn(
+                        f'  {name}:\n'
+                        f'    container_name: "${{COMPOSE_PROJECT_NAME}}_{name}_1"\n'
+                        f'    image: "localhost/${{COMPOSE_PROJECT_NAME}}_{name}:latest"\n',
+                        yaml,
+                    )
+
+    def test_build_context_only_includes_builder_image_inputs(self):
+        context = (ROOT / ".dockerignore").read_text(encoding="utf-8")
+        patterns = [line for line in context.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(patterns, ["**", *["!" + path for path in DOCKERFILES], "!system/openssl.cnf"])
+        for path in DOCKERFILES:
+            copies = [
+                line.split()[-2]
+                for line in (ROOT / path).read_text(encoding="utf-8").splitlines()
+                if line.startswith("COPY ")
+            ]
+            self.assertEqual(copies, ["system/openssl.cnf"])
+
     def test_all_builder_images_retry_apt_downloads(self):
         for relative in DOCKERFILES:
             text = (ROOT / relative).read_text(encoding="utf-8")
@@ -33,7 +58,7 @@ class DockerfileAptRetryTests(unittest.TestCase):
         ):
             bundle = (ROOT / bundle_name).read_bytes()
             eol = b"\r\n" if bundle_name.endswith(".bat") else b"\n"
-            for relative in DOCKERFILES:
+            for relative in (*DOCKERFILES, ".dockerignore"):
                 path = relative.encode("ascii")
                 with self.subTest(unpacker=bundle_name, dockerfile=relative):
                     begin = marker_prefix + b" BEGIN_B64_ " + path + eol

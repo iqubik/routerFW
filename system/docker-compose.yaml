@@ -1,4 +1,6 @@
 # file: system/docker-compose.yaml V1.8
+# Podman Compose 1.0.x needs a nonempty mount default; optional env values
+# pass through by name. Do not use an empty interpolation default here.
 services:
   builder-openwrt:
     build:
@@ -7,20 +9,20 @@ services:
     environment:
       - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
-      - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
+      - ROUTERFW_BUILD_RUN_ID
       - HOST_OUTPUT_DIR=${HOST_OUTPUT_DIR}
     volumes:
       - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - imagebuilder-cache:/cache
       - ipk-cache:/builder_workspace/dl
-      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../firmware_output:/output${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-}
-      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./ib_builder.sh:/ib_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./ib_download.py:/ib_download.py${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../firmware_output:/output${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-:rw}
+      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./ib_builder.sh:/ib_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./ib_download.py:/ib_download.py${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
     command: /bin/bash /ib_builder.sh
 
   builder-oldwrt:
@@ -30,23 +32,23 @@ services:
     environment:
       - SYS_LANG=${SYS_LANG:-EN}
       - CONF_FILE=${SELECTED_CONF}
-      - ROUTERFW_BUILD_RUN_ID=${ROUTERFW_BUILD_RUN_ID:-}
+      - ROUTERFW_BUILD_RUN_ID
       - HOST_OUTPUT_DIR=${HOST_OUTPUT_DIR}
     volumes:
       - ./lang:/routerfw-lang${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - imagebuilder-cache:/cache
       - ipk-cache:/builder_workspace/dl
-      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../firmware_output:/output${ROUTERFW_BIND_RW_SUFFIX:-}
-      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-}
-      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./ib_builder.sh:/ib_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./ib_download.py:/ib_download.py${ROUTERFW_BIND_RO_SUFFIX:-}
-      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-}
+      - ../${HOST_PKGS_DIR}:/input_packages${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../${HOST_FILES_DIR}:/overlay_files${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../firmware_output:/output${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ../profiles:/profiles${ROUTERFW_BIND_PROFILES_SUFFIX:-:rw}
+      - ./openssl.cnf:/openssl.cnf${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./ib_builder.sh:/ib_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./ib_download.py:/ib_download.py${ROUTERFW_BIND_RO_SUFFIX:-:rw}
+      - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
     command: /bin/bash /ib_builder.sh
 
 volumes:
   imagebuilder-cache:
   ipk-cache:
-# checksum:MD5=854dcd6141fe83b19695a1faa3714475
+# checksum:MD5=693aa2534eb3a5b0aaeef04ff08cc995

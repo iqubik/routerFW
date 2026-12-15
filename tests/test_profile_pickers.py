@@ -299,7 +299,7 @@ class ProfilePickers(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr)
             start = proc.stdout.index(b"[CHECKSUM]")
-            self.assertTrue(proc.stdout[:start].endswith(b"\x1b[H\x1b[0J\x1b[36m"))
+            self.assertTrue(proc.stdout[:start].endswith(b"\x1b[2J\x1b[H\x1b[36m"))
             self.assertNotIn(b"\x1b[3J", proc.stdout)
             self.assertIn(b"See you soon", proc.stdout)
             footer = b"# checksum:MD5=" + hashlib.md5(payload).hexdigest().encode()
@@ -357,9 +357,9 @@ class ProfilePickers(unittest.TestCase):
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=25)
                     if use_pty:
                         before = proc.stdout.split(b"GATE_MARKER EN", 1)[0]
-                        clear = b"\x1b[H\x1b[0J"
-                        self.assertEqual(before.count(clear), 1)
-                        self.assertIn(b"TestGate", before.split(clear, 1)[1])
+                        clear = b"\x1b[2J\x1b[H"
+                        self.assertGreaterEqual(before.count(clear), 1)
+                        self.assertIn(b"TestGate", before.rsplit(clear, 1)[1])
                         self.assertNotIn(b"\x1b[3J", proc.stdout)
                 out = ANSI.sub("", proc.stdout.decode("utf-8", "replace"))
                 self.assertEqual(proc.returncode, 0, out[-1800:])

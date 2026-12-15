@@ -1,22 +1,9 @@
-# Большие выходные директории (прошивки, логи)
-firmware_output/
-
-# Пользовательский контент (монтируется как volumes при запуске)
-custom_files/
-custom_packages/
-src_packages/
-custom_patches/
-profiles/
-
-# Временные файлы Docker
-.docker_tmp/
-
-# Git-история
-.git/
-
-# Документация
-docs/
-
-# Самораспаковывающиеся архивы (huge base64 payloads)
-_unpacker.bat
-_unpacker.sh
+# Служебным образам нужны только Dockerfile и конфигурация OpenSSL.
+# Профили, кэши и логи подключаются отдельно; tmp в WSL может быть недоступен Windows.
+**
+!system/dockerfile
+!system/dockerfile.legacy
+!system/src.dockerfile
+!system/src.dockerfile.legacy
+!system/openssl.cnf
+# checksum:MD5=e3e5431b05da87415953eb963e301194
