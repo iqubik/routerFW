@@ -7,7 +7,7 @@
 
 # معماری و جریان پردازش routerFW
 
-> نسخهٔ مرجع: 4.71؛ آخرین به‌روزرسانی معماری پایه: 2026-11.
+> نسخهٔ مرجع: 4.80؛ آخرین به‌روزرسانی معماری پایه: 2026-11.
 
 ---
 
@@ -110,7 +110,10 @@
   ├─ [C]          راهنمای پاک‌سازی (کش، حجم‌ها، بازنشانی کامل)
   ├─ [W]          راهنمای پروفایل جدید → system/create_profile.sh / .ps1 (خروج: 0 مانند منوی اصلی)
   ├─ [I]          واردکردن .ipk/.apk → system/import_ipk.sh / .ps1 (APK از v4.50)
+  │               [I] → [A]  وارد کردن بسته‌ها برای همهٔ پروفایل‌ها با تأیید جداگانه برای هر پروفایل
+  │                         → خلاصهٔ پروفایل‌ها و بسته‌ها
   ├─ [S]          پویشگر و نام‌گذاری .apk → system/apk_scanner.sh / .ps1 (از v4.70)
+  │               [S] → [A]  همهٔ پروفایل‌ها: فقط بررسی، بدون تغییر نام
   ├─ [F]          به‌روزرسانی checksum:MD5 همهٔ فایل‌های بازکننده
   ├─ [P]          اجرای _packer.bat / _packer.sh برای بسته‌بندی منابع
   └─ [0]          خروج
@@ -144,16 +147,17 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0، از v4.70)
   │
   ├─ پارامترها: $1 = PROFILE_ID، $2 = TARGET_ARCH، متغیر APK_SCANNER_LANG=RU|EN|FA|ZH
   │        (PowerShell: -ProfileId, -TargetArch, -Lang)
+  │        [S] → [A]: --check-only (SH) / -CheckOnly (BAT) → خلاصهٔ پروفایل‌ها و بسته‌ها
   │
   ├─ [1] جست‌وجوی *.apk در custom_packages/<profile>/
   │        └─ نبود فایل → exit 0 بدون پیام
   │
   ├─ [2] برای هر APK:
-  │        محیط اجرای انتخاب‌شده: run --rm alpine:latest apk adbdump -- /input/<file>.apk
+  │        Docker / Podman: alpine:latest → apk adbdump
   │        │
-  │        ├─ خواندن .PKGINFO از کانتینر (بدون unzip، تنها روش قابل اطمینان)
-  │        ├─ استخراج: Package (نام)، Version، Arch
-  │        └─ خطای پردازش → exit 1 (APK نامعتبر)
+  │        ├─ اتصال فقط‌خواندنی /data؛ در WSL با فایل ‎.exe‎: stdin → /tmp/routerfw-scan.apk
+  │        ├─ خواندن سطربه‌سطر: name، version، arch
+  │        └─ خطای خواندن ← ادامه با APK بعدی؛ کد خروج نهایی ۱
   │
   ├─ [3] اعتبارسنجی معماری:
   │        ├─ pkg_arch == "all" || "noarch"  →  همگانی (رد بررسی، تأیید)
@@ -161,8 +165,9 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0، از v4.70)
   │        └─ pkg_arch ≠ target_arch        →  هشدار غیرمسدودکننده
   │
   ├─ [4] مقایسهٔ نام فایل با فراداده:
-  │        قالب مورد انتظار: <name>-<version>-<release>.apk
+  │        قالب مورد انتظار: <name>-<version>.apk
   │        ├─ هم‌خوان → نام درست (تأیید)
+  │        ├─ در حالت [S] → [A] نام ناهماهنگ فقط هشدار می‌دهد؛ پرسشی مطرح نمی‌شود
   │        └─ ناهماهنگ → پرسش تغییر نام [Y/n]
   │              ├─ Y → mv / Rename-Item → ✓ تغییر نام
   │              └─ n → بدون تغییر (هشدار)
@@ -426,4 +431,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## ۱۳. نقشهٔ کامل فرایند (Mermaid)
 
 [نمودارهای معماری](ARCHITECTURE_diagram_fa.md): **۱** آغاز، **۲** همهٔ گزینه‌های منوی اصلی، **۳** روال ساخت و کارهای پس از آن، **۴** پاک‌سازی، **۵** جریان Menuconfig و راهنما. [نمودارهای روسی](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=ce90400ac3a46346b0d3ec9aacf56cd7
+# checksum:MD5=66ee4c0863b1ed46d73d56457d3f849e

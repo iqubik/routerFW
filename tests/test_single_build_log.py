@@ -69,16 +69,26 @@ class ShellSingleLogTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake.chmod(0o700)
+            # У фиктивного контейнера нет UI-паузы. Проверяем запрос настоящего
+            # лаунчера, не ждём шесть секунд в тесте передачи stdout/stderr.
+            pause = root / "sleep"
+            pause.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FIXTURE_PAUSES"\n', encoding="utf-8")
+            pause.chmod(0o700)
+            pause_log = root / "pauses.log"
             log_root = root / "firmware_output/.build_logs"
-            for mode, marker, status in (("ib", "ib", 0), ("src", "sb", 7), ("ib", "ib", 0)):
+            for i, (mode, marker, status) in enumerate(
+                (("ib", "ib", 0), ("src", "sb", 7), ("ib", "ib", 0)), start=1,
+            ):
                 before = set(log_root.glob("*"))
                 result = subprocess.run(
                     [BASH, "_Builder.sh", "--lang=EN", mode, "build", "demo"], cwd=root,
                     env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"],
-                         "ROUTERFW_TEST_MODE": "1", "FIXTURE_RESULT": str(status), "TERM": "dumb"},
+                         "ROUTERFW_TEST_MODE": "1", "FIXTURE_RESULT": str(status), "TERM": "dumb",
+                         "FIXTURE_PAUSES": str(pause_log)},
                     capture_output=True, timeout=30, text=True,
                 )
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual(pause_log.read_text(encoding="utf-8").splitlines(), ["2"] * i)
                 output = ANSI.sub("", result.stdout)
                 self.assertIn("image status — тест", output)
                 self.assertIn("stderr marker", output)

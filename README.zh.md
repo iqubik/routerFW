@@ -7,7 +7,7 @@
 # 语言
 [🇷🇺 Русский](README.md) | [🇺🇸 English](README.en.md) | [فارسی](README.fa.md) | **简体中文**
 
-# 🚀 OpenWrtFW Builder v4.71+（镜像与源码）+ IPK/APK 注入
+# 🚀 OpenWrtFW Builder v4.80+（镜像与源码）+ IPK/APK 注入
 
 你或许也想要一个带完整配置和自定义软件包的 OpenWrt 路由器固件。不是简单备份，而是可以直接通过干净的 `.bin` 文件回滚到指定版本！
 
@@ -194,6 +194,8 @@
 ---
 
 ### 🧙 配置向导
+
+长列表按终端大小分页。用 `N` 和 `P` 翻页，条目编号保持不变。`?编号` 可查看设备的精确 ID。
 
 不记得路由器的架构，或担心写错语法？请使用菜单中的 **[W] Profile Wizard**。
 
@@ -440,4 +442,4 @@ Git 活跃度图：
 ---
 
 [项目审计](docs/audit.zh.md)
-# checksum:MD5=ca45238e2fada7b3b11cc6ae468ea6b7
+# checksum:MD5=ed54a99c7e54677c0dc626d29e944bb8

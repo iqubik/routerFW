@@ -5,6 +5,7 @@
 *.ps1 whitespace=cr-at-eol
 *.cmd -text
 system/lang/*.env text eol=lf
+system/version.env text eol=lf
 
 # Windows-документы: CRLF
 *.md  text eol=crlf

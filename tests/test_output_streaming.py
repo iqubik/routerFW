@@ -34,7 +34,7 @@ print('failure details', file=sys.stderr)
 sys.exit(23)
 """
             with subprocess.Popen(
-                [sys.executable, "-B", str(SCRIPT), str(log), sys.executable, "-u", "-c", program],
+                [sys.executable, "-B", str(SCRIPT), str(log), sys.executable, "-B", "-u", "-c", program],
                 cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             ) as process:
                 seen = queue.Queue()

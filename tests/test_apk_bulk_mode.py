@@ -50,6 +50,7 @@ exit "$ROUTERFW_TEST_DUMP_STATUS"
                 env={
                     **os.environ,
                     "APK_SCANNER_LANG": "EN",
+                    "ROUTERFW_PACKAGE_STATS": str(self.root / "stats"),
                     "ROUTERFW_CONTAINER_RUNTIME": str(self.runtime),
                     "ROUTERFW_SCAN_CALLS": str(self.root / "calls"),
                     "ROUTERFW_TEST_PKG_ARCH": pkg_arch,
@@ -66,7 +67,25 @@ exit "$ROUTERFW_TEST_DUMP_STATUS"
         self.assertNotIn("Rename ", result.stdout + result.stderr)
         self.assertEqual(list(self.packages.iterdir()), [archive])
         self.assertEqual(archive.read_bytes(), payload)
+        found, checked, skipped, warnings = (self.root / "stats").read_text().split()
+        self.assertEqual((found, checked, skipped), ("1", "1", "0"))
+        self.assertEqual(int(warnings) > 0, result.returncode != 0)
+        details = (self.root / "stats.details").read_text(encoding="utf-8")
+        tag = r"(?:ERROR|WARNING)" if warnings != "0" else "CHECKED"
+        self.assertRegex(details, rf"\[{tag}\] ")
+        self.assertIn(name, details)
         return result
+
+    def test_empty_batch_profile_is_counted_without_console_noise(self):
+        report = self.root / "stats"
+        result = subprocess.run(
+            ["bash", str(SCANNER), "sample", "aarch64_generic", "--check-only"],
+            cwd=self.root, capture_output=True, timeout=8,
+            env={**os.environ, "ROUTERFW_PACKAGE_STATS": str(report)},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), b"")
+        self.assertEqual(report.read_text().split(), ["0", "0", "0", "0"])
 
     def test_scanner_waits_once_in_menu_and_standalone(self):
         import pty

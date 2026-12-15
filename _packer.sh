@@ -11,6 +11,7 @@ release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}
 release_lang="${release_lang%%[-_.@]*}"
 case "${release_lang,,}" in en|ru|fa|zh) ;; *) release_lang=en ;; esac
 hui_init "$release_lang" release || exit 1
+hui_ui_frame "$(hui Packer_Title) (v$PACKER_VER Linux)" "$release_lang"
 # Воркеры обновляют checksum на временных копиях, не изменяя исходники.
 if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
     pack_reply=
@@ -25,14 +26,6 @@ C_LBL='\033[36m'
 C_OK='\033[92m'
 C_ERR='\033[91m'
 C_RST='\033[0m'
-
-if [ -z "${ROUTERFW_TEST_MODE:-}" ]; then
-    clear
-fi
-echo -e "${C_LBL}========================================${C_RST}"
-echo -e "  $(hui Packer_Title) (v${PACKER_VER} Linux)"
-echo -e "${C_LBL}========================================${C_RST}"
-echo ""
 
 # --- 1. Список файлов для упаковки ---
 FILES=(
@@ -200,7 +193,17 @@ set -e
 
 cd "$(dirname "$0")"
 
-release_text Unpack_Check
+# До извлечения каталогов распаковщик не зависит от файлов проекта.
+if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR+x}" ]]; then
+    printf '\033[90m┌──────────────────────────────────────────────────────────┐\033[0m\n'
+    unpack_brand="${RF_RELEASE[Unpack_Brand]}"
+    printf '\033[92m  %s\033[0m\n' "$unpack_brand"
+    printf '\033[90m└──────────────────────────────────────────────────────────┘\033[0m\n   \033[36m'
+    release_text Unpack_Check
+    printf '\033[0m'
+else
+    release_text Unpack_Check
+fi
 
 SKIP_DEFAULTS=0
 if [ -f "profiles/personal.flag" ]; then
@@ -493,9 +496,9 @@ if ! mv -fT -- "$NEW_UNPACKER" _unpacker.sh; then
     exit 1
 fi
 
-echo -e "${C_OK}========================================${C_RST}"
+hui_ui_rule
 echo -e "  $(hui Packer_Updated) _unpacker.sh"
 echo -e "  $(hui Packer_Archived)  $ARCHIVE_NAME"
 echo -e "  $(hui Packer_Done) (v${PACKER_VER} SH)"
-echo -e "${C_OK}========================================${C_RST}"
-# checksum:MD5=e43c0bdab5a403fb63caea719e5f1b75
+hui_ui_rule
+# checksum:MD5=bf20526e592eccae6776fb7e87e9a2e6

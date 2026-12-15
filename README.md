@@ -7,7 +7,7 @@
 # Language / Язык
 [🇷🇺 Russian] | [🇺🇸 English](README.en.md) | [فارسی](README.fa.md) | [简体中文](README.zh.md)
 
-# 🚀 OpenWrtFW Builder v4.71+ (Image + Source) + ipk/apk injection
+# 🚀 OpenWrtFW Builder v4.80+ (Image + Source) + ipk/apk injection
 
 Наверняка многие хотели иметь персональный бинарник роутера на OpenWrt с полным конфигом и кастомными пакетами. Не просто резервная копия, а прямой откат версии в чистый `.bin`!
 
@@ -193,6 +193,8 @@
 ---
 
 ### 🧙 Мастер профилей (Profile Wizard)
+
+На длинных списках мастер показывает страницу под размер окна. `N` и `P` листают вперёд и назад; номера сквозные. `?номер` показывает точный ID устройства.
 
 Забыли архитектуру своего роутера или боитесь ошибиться в синтаксисе? Используйте пункт меню **[W] Profile Wizard**.
 
@@ -447,4 +449,4 @@ SRC_CORES="safe"
 ---
 
 Аудит проекта https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=fc70ec6a23f4c939f4e7a1988971927e
+# checksum:MD5=9e242af81b473421ae366fbb76d53f32

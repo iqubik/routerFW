@@ -30,6 +30,8 @@
 #
 
 set -e
+# Защита наследуется инструментами и дочерними Python-тестами.
+export PYTHONDONTWRITEBYTECODE=1
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 source "$SCRIPT_DIR/tests/test_tmp.sh"
@@ -420,7 +422,7 @@ run_check 0 "Compose Wrapper Podman Standalone" "log_file=\$(mktemp); trap 'rm -
 BOM_CHECK_CMD="
   test_bom() { [[ \"\$(head -c 3 \"\$1\")\" == \$'\\xef\\xbb\\xbf' ]]; };
   errors=0;
-  BOM_EXPECTED=('system/create_profile.ps1' 'system/import_ipk.ps1');
+  BOM_EXPECTED=('system/create_profile.ps1' 'system/import_ipk.ps1' 'system/apk_scanner.ps1' 'system/lang/helper.ps1');
   NO_BOM_EXPECTED=('_Builder.sh' 'system/lang/ru.env' 'README.md');
   for f in \"\${BOM_EXPECTED[@]}\" \"\${NO_BOM_EXPECTED[@]}\"; do
     [ -f \"\$f\" ] || { echo \"Missing file: \$f\"; errors=1; };

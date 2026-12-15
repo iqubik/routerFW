@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from system.lang.operator import (add_locale_option, configure_redirected_utf8,
-                                  language, locale_option, text, using_locale)
+                                  language, locale_option, print_frame, text, using_locale)
 
 
 def msg(key, **params):
@@ -124,6 +124,8 @@ def run(argv):
         print(msg("checker_missing", path=args.input), file=sys.stderr)
         return 2
     if not args.run and sys.stdin.isatty():
+        if sys.stdout.isatty():
+            print_frame(msg("checker_help"))
         print(msg("checker_input", path=args.input))
         print(msg("checker_start"))
         print(msg("checker_cancel"))

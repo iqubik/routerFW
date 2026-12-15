@@ -80,12 +80,14 @@ class ImportTransaction(unittest.TestCase):
                 if fail != "success":
                     self.assertNotEqual(code, original, "failure probe missed its insertion point")
                 local.write_bytes(code)
-                env = dict(os.environ, SYS_LANG="EN")
+                report = self.root / "operation.txt"
+                env = dict(os.environ, SYS_LANG="EN", ROUTERFW_PACKAGE_STATS=str(report))
                 result = subprocess.run(
                     command, cwd=self.root, env=bash_environment(env) if shell == "sh" else env,
                     input=b"Y\n", capture_output=True, timeout=16,
                 )
                 logs = result.stdout + result.stderr
+                self.assertEqual(report.read_text().split(), ["1", "1" if fail == "success" else "0", "0", "0"], logs)
                 stale = list((self.root / "tmp").glob("routerfw-import.*"))
                 if fail == "success":
                     self.assertEqual(result.returncode, 0, logs)
@@ -144,7 +146,8 @@ class ImportTransaction(unittest.TestCase):
         }))
         local = self.root / "system" / ("import_ipk." + shell)
         shutil.copyfile(ROOT / "system" / local.name, local)
-        env = dict(os.environ, SYS_LANG="EN")
+        report = self.root / "partial.txt"
+        env = dict(os.environ, SYS_LANG="EN", ROUTERFW_PACKAGE_STATS=str(report))
         if shell == "ps1":
             command = [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(local),
                        "-ProfileID", "demo", "-TargetArch", "mips_24kc"]
@@ -159,6 +162,12 @@ class ImportTransaction(unittest.TestCase):
         self.assertEqual((kept / "sentinel").read_bytes(), b"working payload")
         self.assertFalse((kept / "Makefile").exists())
         self.assertIn(b"Packages imported: 1", logs)
+        self.assertEqual(report.read_text().split(), ["3", "1", "0", "2"], logs)
+        details = report.with_suffix(".txt.details").read_text(encoding="utf-8")
+        self.assertIn("[ERROR] 00-incomplete.ipk", details)
+        self.assertIn("data.tar.gz not found", details)
+        self.assertIn("[ERROR] 01-corrupt-payload.ipk", details)
+        self.assertIn("[IMPORTED] sample_1.0-beta2-r3_all.ipk", details)
         self.assertEqual((self.previous / "data.tar.gz").read_bytes(), self.data)
         self.assertFalse(self.old.exists())
         self.assertEqual(list((self.root / "tmp").glob("routerfw-import.*")), [])
@@ -169,6 +178,165 @@ class ImportTransaction(unittest.TestCase):
     @unittest.skipUnless(PS, "requires Windows PowerShell or pwsh")
     def test_powershell_continues_after_bad_input_and_returns_error(self):
         self.exercise_partial_input_error("ps1")
+
+    def exercise_failed_cleanup(self, shell):
+        # Отказ удаления временной копии после публикации не отменяет замену.
+        # Ошибка должна дойти до лаунчера, а сводка — отразить факт импорта.
+        script = self.root / "system" / ("import_ipk." + shell)
+        code = (ROOT / "system" / script.name).read_bytes()
+        report = self.root / "cleanup.txt"
+        env = dict(os.environ, SYS_LANG="EN", ROUTERFW_PACKAGE_STATS=str(report))
+        if shell == "ps1":
+            marker = b"Remove-Item -LiteralPath $tempDir"
+            fault = b"if ($imported) { throw 'fixture cleanup failure' }; "
+            command = [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                       "-ProfileID", "demo", "-TargetArch", "mips_24kc"]
+        else:
+            marker = b'rm -rf -- "$TEMP_DIR"'
+            fault = b'if [ "$PUBLISHED" = true ]; then return 1; fi; '
+            command = [bash_executable(), "system/import_ipk.sh", "demo", "mips_24kc"]
+            env = bash_environment(env)
+        self.assertEqual(code.count(marker), 1)
+        script.write_bytes(code.replace(marker, fault + marker))
+        result = subprocess.run(command, cwd=self.root, env=env, input=b"Y\n",
+                                capture_output=True, timeout=16)
+        logs = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, logs)
+        self.assertEqual((self.previous / "data.tar.gz").read_bytes(), self.data)
+        self.assertTrue((self.previous / "Makefile").is_file())
+        self.assertFalse(self.old.exists())
+        stale = list((self.root / "tmp").glob("routerfw-import.*"))
+        self.assertEqual(len(stale), 1, logs)
+        self.assertEqual((stale[0] / "previous" / "sentinel").read_bytes(), b"keep")
+        self.assertEqual(report.read_text().split(), ["1", "1", "0", "0"], logs)
+        details = report.with_suffix(".txt.details").read_text(encoding="utf-8")
+        self.assertEqual(details.strip(), "[IMPORTED] sample_1.0-beta2-r3_all.ipk")
+
+    def test_bash_failed_cleanup_reports_published_package(self):
+        self.exercise_failed_cleanup("sh")
+
+    @unittest.skipUnless(PS, "requires Windows PowerShell or pwsh")
+    def test_powershell_failed_cleanup_reports_published_package(self):
+        self.exercise_failed_cleanup("ps1")
+
+    def exercise_skipped_existing(self, shell):
+        report = self.root / "skipped.txt"
+        script = ROOT / "system" / ("import_ipk." + shell)
+        env = dict(os.environ, SYS_LANG="EN", ROUTERFW_PACKAGE_STATS=str(report))
+        if shell == "ps1":
+            command = [PS, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                       "-ProfileID", "demo", "-TargetArch", "mips_24kc"]
+        else:
+            local = self.root / "system" / script.name
+            shutil.copyfile(script, local)
+            command = [bash_executable(), "system/import_ipk.sh", "demo", "mips_24kc"]
+            env = bash_environment(env)
+        result = subprocess.run(command, cwd=self.root, env=env, input=b"N\n",
+                                capture_output=True, timeout=16)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(report.read_text().split(), ["1", "0", "1", "0"])
+        details = report.with_suffix(".txt.details").read_text(encoding="utf-8")
+        self.assertIn("[SKIPPED] sample_1.0-beta2-r3_all.ipk", details)
+        self.assertIn("confirmation declined", details)
+        self.assertEqual(self.old.read_bytes(), b"keep")
+
+    def test_bash_reports_declined_overwrite_as_skipped(self):
+        self.exercise_skipped_existing("sh")
+
+    @unittest.skipUnless(PS, "requires Windows PowerShell or pwsh")
+    def test_powershell_reports_declined_overwrite_as_skipped(self):
+        self.exercise_skipped_existing("ps1")
+
+    @unittest.skipUnless(PS, "requires Windows PowerShell or pwsh")
+    def test_powershell_apk_rejects_bad_dumps_and_continues_without_prompts(self):
+        # Имя файла похоже на имя установленного пакета. Ошибка adbdump не даёт
+        # права угадывать метаданные или запрашивать подтверждение замены.
+        incoming = self.root / "custom_packages" / "demo"
+        (incoming / "sample_1.0-beta2-r3_all.ipk").unlink()
+        invalid = ("sample-1.apk", "sample-2.apk", "sample-3.apk", "sample-4.apk")
+        for name in invalid:
+            (incoming / name).write_bytes(b"fixture")
+        good = b"valid fixture\0\xff"
+        (incoming / "z-valid.apk").write_bytes(good)
+        runtime = self.root / "runtime.ps1"
+        runtime.write_text(
+            """if ($args[0] -eq 'info') { exit 0 }
+if (($args -join ' ') -notmatch '^run --rm --network none -v .+:/data:ro alpine:latest apk adbdump ') { exit 91 }
+switch ($args[-1]) {
+    '/data/sample-1.apk' { '  name: sample'; '  version: 1.0'; '  arch: all'; exit 23 }
+    '/data/sample-2.apk' { exit 0 }
+    '/data/sample-3.apk' { '  name: sample'; '  arch: all'; exit 0 }
+    '/data/sample-4.apk' { '  version: 1.0'; '  arch: all'; exit 0 }
+    '/data/z-valid.apk'  { '  name: valid'; '  version: 1.2-r3'; '  arch: mips_24kc'; exit 0 }
+    default { exit 92 }
+}
+""", encoding="utf-8")
+        report = self.root / "ps-report.txt"
+        result = subprocess.run(
+            [PS, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+             str(ROOT / "system" / "import_ipk.ps1"), "-ProfileID", "demo", "-TargetArch", "mips_24kc"],
+            cwd=self.root, env=dict(os.environ, SYS_LANG="EN", ROUTERFW_CONTAINER_RUNTIME=str(runtime),
+                                    ROUTERFW_PACKAGE_STATS=str(report)),
+            input=b"", capture_output=True, timeout=16,
+        )
+        logs = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, logs)
+        self.assertEqual(report.read_text().split(), ["5", "1", "0", "4"], logs)
+        details = report.with_suffix(".txt.details").read_text(encoding="utf-8")
+        for name in invalid:
+            self.assertIn("[ERROR] " + name, details)
+        self.assertIn("exit=23", details)
+        self.assertIn("[IMPORTED] z-valid.apk", details)
+        self.assertEqual(self.old.read_bytes(), b"keep")
+        self.assertFalse((self.previous / "Makefile").exists())
+        self.assertEqual((self.previous.parent / "valid" / "data.apk").read_bytes(), good)
+        self.assertEqual(list((self.root / "tmp").glob("routerfw-import.*")), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX mock for a Windows client invoked from WSL")
+    def test_wsl_windows_apk_import_streams_bytes_and_rejects_failed_metadata(self):
+        incoming = self.root / "custom_packages" / "demo"
+        (incoming / "sample_1.0-beta2-r3_all.ipk").unlink()
+        (incoming / "a-invalid.apk").write_bytes(b"bad\0\r\n")
+        good = b"good\0\xff\r\n"
+        blank = b"spaces\0"
+        (incoming / "b-blank-version.apk").write_bytes(blank)
+        (incoming / "c-valid.apk").write_bytes(good)
+        local = self.root / "system" / "import_ipk.sh"
+        shutil.copyfile(ROOT / "system" / local.name, local)
+        runtime = self.root / "docker.exe"
+        runtime.write_text(
+            "#!/bin/bash\n"
+            '[[ "$1" != info ]] || exit 0\n'
+            '[[ "$1 $2 $3 $4 $5 $6 $7 $8" == "run --rm -i --network none alpine:latest sh -c" ]] || exit 91\n'
+            '[[ "$9" == *"apk adbdump /tmp/routerfw-import.apk" ]] || exit 92\n'
+            'n=$(cat | tee -a "$PAYLOAD_LOG" | wc -c)\n'
+            'if [[ "$n" == 7 ]]; then printf "  name: bridge-demo\\r\\n  version: \\t \\r\\n  arch: mips_24kc\\r\\n"; exit 0; fi\n'
+            'printf "  name:  bridge-demo \\t\\r\\n  version: 1.2-r3 \\r\\n  arch: mips_24kc \\r\\n"\n'
+            'if [[ "$n" == 6 ]]; then printf "fixture backend failure\\n" >&2; exit 23; fi\n'
+            '[[ "$n" == 8 ]] || exit 93\n',
+            encoding="utf-8",
+        )
+        runtime.chmod(0o700)
+        report = self.root / "wsl-report.txt"
+        payload = self.root / "payload.bin"
+        env = dict(os.environ, SYS_LANG="EN", ROUTERFW_CONTAINER_RUNTIME=str(runtime),
+                   ROUTERFW_PACKAGE_STATS=str(report), PAYLOAD_LOG=str(payload))
+        result = subprocess.run(
+            [bash_executable(), "system/import_ipk.sh", "demo", "mips_24kc"],
+            cwd=self.root, env=bash_environment(env), input=b"", capture_output=True, timeout=16,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(b"fixture backend failure", result.stderr)
+        self.assertEqual(payload.read_bytes(), b"bad\0\r\n" + blank + good)
+        self.assertEqual(report.read_text().split(), ["3", "1", "0", "2"])
+        details = report.with_suffix(".txt.details").read_text(encoding="utf-8")
+        self.assertIn("[ERROR] a-invalid.apk", details)
+        self.assertIn("exit=23", details)
+        self.assertIn("[ERROR] b-blank-version.apk", details)
+        self.assertIn("[IMPORTED] c-valid.apk", details)
+        target = self.previous.parent / "bridge-demo"
+        self.assertEqual((target / "data.apk").read_bytes(), good)
+        self.assertIn("PKG_VERSION:=1.2\nPKG_RELEASE:=3", (target / "Makefile").read_text())
 
     def test_bash(self):
         self.exercise("sh")

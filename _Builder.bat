@@ -2,7 +2,7 @@
 rem file: _Builder.bat
 rem CLI: --lang=RU, EN, FA, ZH или -l RU, EN, FA, ZH — язык. [ib|src] — режим. build[b], build-all[a|all], edit[e], menuconfig[k], import[i], wizard[w], clean[c], help[-h|--help]. Примеры: --lang=EN build 1, ib build 1.
 
-set "VER_NUM=4.71"
+set "VER_NUM=4.80"
 
 setlocal enabledelayedexpansion
 set "ROUTERFW_QUEUE_CHILD="
@@ -20,7 +20,6 @@ title RouterFW Builder v%VER_NUM%
 if not defined ROUTERFW_NO_CLS mode con: cols=120 lines=40
 :: Отключаем мигающий курсор (через PowerShell, так как в Batch нет нативного способа)
 rem powershell -command "$ind = [System.Console]::CursorVisible; if($ind){[System.Console]::CursorVisible=$false}" 2>nul
-if not defined ROUTERFW_NO_CLS cls
 chcp 65001 >nul
 :: Кодовая страница UTF-8 нужна для корректного вывода строк из system/lang/*.env (тестер задаёт ROUTERFW_NO_CLS, но вывод должен быть читаемым)
 :: Настройка ANSI цветов
@@ -128,8 +127,11 @@ set "HAS_EFFECTIVE_ARGS=0"
 for %%P in (1 2 3 4 5 6 7 8 9) do (
     if "!skip%%P!"=="0" if not "!la%%P!"=="" set "HAS_EFFECTIVE_ARGS=1"
 )
-set "SYS_LANG=EN"
+set "SYS_LANG=!FORCE_LANG!"
 set /a "ru_score=0"
+rem Явный язык не зависит от реестра, кодовой страницы и PowerShell.
+if /i not "!FORCE_LANG!"=="AUTO" goto SELECT_START_LANGUAGE
+set "SYS_LANG=EN"
 :: Collect language evidence first; render it after selecting the catalogue.
 set "LANG_DETECT_UI=EN"
 set "LANG_DETECT_INSTALL=EN"
@@ -147,8 +149,13 @@ if not errorlevel 1 (
     set /a "ru_score+=2"
     set "LANG_DETECT_INSTALL=RU [+2]"
 )
-:: 3. Проверка PowerShell: системная локаль (4 балла) — Get-WinSystemLocale, как в sh/WSL, надёжнее чем Get-Culture+Get-WinUserLanguageList
-for /f "usebackq tokens=*" %%a in (`powershell -NoProfile -Command "(Get-WinSystemLocale).Name" 2^>nul`) do set "PS_CHECK=%%a"
+:: 3. Обе локали Windows читаем одним процессом, не подменяя одну другой.
+set "PS_CHECK="
+set "UI_LOCALE="
+for /f "usebackq tokens=1,* delims==" %%a in (`powershell -NoProfile -NonInteractive -Command "try { 'System=' + (Get-WinSystemLocale -ErrorAction Stop).Name } catch {}; try { 'UI=' + (Get-UICulture -ErrorAction Stop).Name } catch {}" 2^>nul`) do (
+    if "%%a"=="System" set "PS_CHECK=%%b"
+    if "%%a"=="UI" set "UI_LOCALE=%%b"
+)
 echo !PS_CHECK! | findstr /I "ru" >nul
 if not errorlevel 1 (
     set /a "ru_score+=4"
@@ -162,21 +169,16 @@ if not errorlevel 1 (
 )
 :: Логика суждения
 if %ru_score% GEQ 5 set "SYS_LANG=RU"
-:: Apply the existing RU score, then explicit Persian/Simplified Chinese UI
-:: cultures before applying a validated forced choice.
-if /i "!FORCE_LANG!"=="AUTO" (
-    set "UI_LOCALE="
-    for /f "usebackq tokens=*" %%a in (`powershell -NoProfile -NonInteractive -Command "(Get-UICulture).Name" 2^>nul`) do set "UI_LOCALE=%%a"
-    if not defined UI_LOCALE set "UI_LOCALE=!PS_CHECK!"
-    if /i "!UI_LOCALE!"=="fa" set "SYS_LANG=FA"
-    if /i "!UI_LOCALE!"=="fa-IR" set "SYS_LANG=FA"
-    if /i "!UI_LOCALE!"=="zh-CN" set "SYS_LANG=ZH"
-    if /i "!UI_LOCALE!"=="zh-SG" set "SYS_LANG=ZH"
-    if /i "!UI_LOCALE!"=="zh-Hans" set "SYS_LANG=ZH"
-    if /i "!UI_LOCALE:~0,8!"=="zh-Hans-" set "SYS_LANG=ZH"
-) else (
-    for %%L in (RU EN FA ZH) do if /i "!FORCE_LANG!"=="%%L" set "SYS_LANG=%%L"
-)
+rem FA и упрощённый ZH по-прежнему имеют приоритет над баллами RU.
+if not defined UI_LOCALE set "UI_LOCALE=!PS_CHECK!"
+if /i "!UI_LOCALE!"=="fa" set "SYS_LANG=FA"
+if /i "!UI_LOCALE!"=="fa-IR" set "SYS_LANG=FA"
+if /i "!UI_LOCALE!"=="zh-CN" set "SYS_LANG=ZH"
+if /i "!UI_LOCALE!"=="zh-SG" set "SYS_LANG=ZH"
+if /i "!UI_LOCALE!"=="zh-Hans" set "SYS_LANG=ZH"
+if /i "!UI_LOCALE:~0,8!"=="zh-Hans-" set "SYS_LANG=ZH"
+
+:SELECT_START_LANGUAGE
 set "REQUESTED_LANG=!SYS_LANG!"
 call :SELECT_LANGUAGE_DICTIONARY
 if defined CLI_LANG_ERROR (
@@ -188,7 +190,7 @@ if defined CLI_RUNTIME_ERROR (
     exit /b 1
 )
 :: Финальный вывод вердикта
-if defined L_DETECT_TITLE (
+if /i "%FORCE_LANG%"=="AUTO" if defined L_DETECT_TITLE (
     echo !C_LBL![INIT]!C_RST! !L_DETECT_TITLE!
     echo   !C_GRY!-!C_RST! !L_WIN_CHK_UI!: !LANG_DETECT_UI!
     echo   !C_GRY!-!C_RST! !L_WIN_CHK_INSTALL!: !LANG_DETECT_INSTALL!
@@ -397,7 +399,7 @@ if not "!p1!"=="" (
 )
 
 :MENU
-if not defined ROUTERFW_NO_CLS cls
+call :CLEAR_MENU_SCREEN
 :: Очистка массива профилей
 for /F "tokens=1 delims==" %%a in ('set profile[ 2^>nul') do set "%%a="
 set "count=0"
@@ -508,6 +510,7 @@ if "%BUILD_MODE%"=="SOURCE" (
 if /i "%choice%"=="C" goto CLEAN_MENU
 if /i "%choice%"=="A" goto BUILD_ALL
 if /i "%choice%"=="F" (
+    call :CLEAR_MENU_SCREEN
     call :CLI_CHECKSUM_ALL
     pause
     goto MENU
@@ -522,6 +525,7 @@ rem Скрытое действие для рабочего дерева; в п�
 if /i "!choice!"=="T" (
     if not exist "%~dp0testgate.bat" goto INVALID
     if exist "%~dp0testgate.bat\" goto INVALID
+    call :CLEAR_MENU_SCREEN
     call "%~dp0testgate.bat" --lang !SYS_LANG! <nul
     set "testgate_continue="
     set /p "testgate_continue=!C_LBL!!L_PRESS_ENTER! !C_RST!"
@@ -536,6 +540,7 @@ call :MATCH_PROFILE_INDEX
 if errorlevel 1 goto INVALID
 
 :: === ОДИНОЧНАЯ СБОРКА ===
+call :CLEAR_MENU_SCREEN
 set "SELECTED_CONF=!profile[%profile_index%]!"
 call :BUILD_ROUTINE "%SELECTED_CONF%"
 set "BUILD_STATUS=!errorlevel!"
@@ -571,9 +576,16 @@ if errorlevel 1 (
     goto INVALID
 )
 set "SEL_CONF=!profile[%profile_index%]!"
-set "SEL_ID=!profile[%profile_index%]:.conf=!"
+set "SEL_ID=!profile[%profile_index%]:~0,-5!"
 
 :EDIT_OPEN
+if not defined CLI_CMD (
+    call :CLEAR_MENU_SCREEN
+    set "frame_title=!L_EDIT_TITLE!"
+    set "frame_tail="
+    set "frame_info="
+    call :PRINT_MENU_FRAME
+)
 :: --- БЛОК ОТЛАДКИ / СОСТОЯНИЯ (DEBUG INFO) ---
 echo.
 echo %C_VAL%[!L_ANALYSIS!: !SEL_ID!]%C_RST%
@@ -674,6 +686,7 @@ if defined CLI_CMD exit /b 0
 goto MENU
 
 :BUILD_ALL
+call :CLEAR_MENU_SCREEN
 if "%BUILD_MODE%"=="SOURCE" (
     echo.
     echo !L_WARN_MASS!
@@ -715,7 +728,7 @@ for /L %%i in (1,1,%count%) do (
     set "CURRENT_CONF=!profile[%%i]!"
     call :BUILD_ROUTINE "!CURRENT_CONF!" <nul
     set "BUILD_STATUS=!errorlevel!"
-    set "CURRENT_ID=!CURRENT_CONF:.conf=!"
+    set "CURRENT_ID=!CURRENT_CONF:~0,-5!"
     if "!BUILD_STATUS!"=="0" (
         set "SUCCESS_LIST=!SUCCESS_LIST! !CURRENT_ID!"
     ) else (
@@ -745,23 +758,26 @@ goto MENU
 
 :: APK SCANNER SECTION
 :APK_SCANNER_SELECTION
+call :PACKAGE_SUMMARY_LABELS
 call :SHOW_PROFILE_PICKER APK
 set "s_choice="
 set /p "s_choice=   !C_LBL!!L_APK_PROFILE_ID!: !C_RST!"
 if "!s_choice!"=="0" goto MENU
+if /i "!s_choice!"=="A" if !count! GTR 0 goto APK_SCAN_ALL
 set "profile_input=!s_choice!"
 call :MATCH_PROFILE_INDEX
 if errorlevel 1 goto APK_SCANNER_SELECTION
 
 set "SEL_CONF=!profile[%profile_index%]!"
-set "SEL_ID=!SEL_CONF:.conf=!"
+set "SEL_ID=!SEL_CONF:~0,-5!"
 
 :: Извлекаем SRC_ARCH из профиля
 set "TMP_ARCH=unknown"
 call :READ_PROFILE_ARCH "!SEL_CONF!" TMP_ARCH
+call :CLEAR_MENU_SCREEN
 
 echo.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; & 'system/apk_scanner.ps1' -ProfileID '!SEL_ID!' -TargetArch '!TMP_ARCH!' -Lang '!SYS_LANG!'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$env:ROUTERFW_CONTAINER_RUNTIME='%CONTAINER_EXE%'; $env:ROUTERFW_APK_MENU_WAITS='1'; & 'system/apk_scanner.ps1' -ProfileID '!SEL_ID!' -TargetArch '!TMP_ARCH!' -Lang '!SYS_LANG!'"
 if !ERRORLEVEL! NEQ 0 (
     echo.
     echo [!] !L_APK_WARN!
@@ -770,23 +786,200 @@ echo.
 pause
 goto MENU
 
+:APK_SCAN_ALL
+call :RUN_PACKAGE_PROFILES SCAN
+call :PACKAGE_RESULTS_PAUSE
+goto MENU
+
+:RUN_PACKAGE_PROFILES
+rem Массовая проверка не переименовывает APK и не читает ввод в дочерних скриптах.
+setlocal EnableDelayedExpansion
+call :PACKAGE_SUMMARY_LABELS
+call :CLEAR_MENU_SCREEN
+set "frame_title=!L_APK_SCAN_ALL!"
+set "package_helper=system\apk_scanner.ps1"
+if "%~1"=="IMPORT" (
+    set "frame_title=!L_IMPORT_ALL!"
+    set "package_helper=system\import_ipk.ps1"
+)
+set "frame_tail="
+set "frame_info="
+call :PRINT_MENU_FRAME
+if not exist "!package_helper!" (
+    echo !L_R_ERR! !package_helper! 1>&2
+    endlocal
+    exit /b 1
+)
+set "ROUTERFW_CONTAINER_RUNTIME=!CONTAINER_EXE!"
+set "report_dir=tmp\package-summary-!RANDOM!-!RANDOM!-!RANDOM!"
+mkdir "!report_dir!" 2>nul
+if errorlevel 1 (
+    echo !L_R_ERR!: tmp 1>&2
+    endlocal
+    exit /b 1
+)
+set /a scan_issues=0,total_found=0,total_done=0,total_skipped=0,total_issues=0,total_pending=0,empty=0,missing=0
+set "problem_profiles="
+set "done_label=!L_PKG_CHECKED!"
+set "issues_label=!L_PKG_WARNINGS!"
+if "%~1"=="IMPORT" (
+    set "done_label=!L_PKG_IMPORTED!"
+    set "issues_label=!L_PKG_ERRORS!"
+)
+for /L %%i in (1,1,!count!) do (
+    set "ROUTERFW_PACKAGE_STATS=!CD!\!report_dir!\%%i.txt"
+    set "scan_conf=!profile[%%i]!"
+    set "scan_id=!scan_conf:~0,-5!"
+    set "scan_arch="
+    call :READ_PROFILE_ARCH "!scan_conf!" scan_arch
+    if "%~1"=="IMPORT" (
+        rem Импорт выполняется по одному профилю, с обычными подтверждениями.
+        if defined scan_arch (
+            powershell -NoProfile -ExecutionPolicy Bypass -File "!package_helper!" -ProfileID "!scan_id!" -TargetArch "!scan_arch!"
+        ) else (
+            powershell -NoProfile -ExecutionPolicy Bypass -File "!package_helper!" -ProfileID "!scan_id!"
+        )
+    ) else (
+        if not defined scan_arch set "scan_arch=unknown"
+        powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "!package_helper!" -ProfileID "!scan_id!" -TargetArch "!scan_arch!" -Lang "!SYS_LANG!" -CheckOnly <nul
+    )
+    set "child_rc=!errorlevel!"
+    if not "!child_rc!"=="0" (
+        set /a scan_issues+=1 >nul
+        set "problem_profiles=!problem_profiles! !scan_id!"
+    )
+    rem Читаем числа, а не локализованные строки инструментов. Пустой отчёт не равен пустому профилю.
+    set "has_report="
+    if exist "!ROUTERFW_PACKAGE_STATS!" (
+        rem Отчёт содержит ровно одну строку; повтор нельзя складывать как новый пакет.
+        set /a report_rows=0
+        for /f "usebackq delims=" %%R in ("!ROUTERFW_PACKAGE_STATS!") do set /a report_rows+=1
+        if !report_rows! EQU 1 for /f "tokens=1-4" %%a in ('findstr /r /x /c:"[0-9][0-9]* [0-9][0-9]* [0-9][0-9]* [0-9][0-9]*" "!ROUTERFW_PACKAGE_STATS!"') do (
+            set /a "pending=%%a-%%b-%%c" >nul
+            if "%~1"=="IMPORT" set /a "pending-=%%d" >nul
+            if !pending! GEQ 0 (
+                set "has_report=1"
+                set /a "total_found+=%%a,total_done+=%%b,total_skipped+=%%c,total_issues+=%%d,total_pending+=pending" >nul
+                if "%%a"=="0" if "!child_rc!"=="0" set /a empty+=1 >nul
+            )
+        )
+        del /q "!ROUTERFW_PACKAGE_STATS!" >nul 2>&1
+    )
+    if not defined has_report set /a missing+=1 >nul
+)
+set "scan_color=!C_GRY!"
+set "missing_color=!C_GRY!"
+set "issues_color=!C_GRY!"
+set "pending_color=!C_GRY!"
+if !scan_issues! GTR 0 set "scan_color=!C_KEY!"
+if !missing! GTR 0 set "missing_color=!C_KEY!"
+if !total_issues! GTR 0 set "issues_color=!C_KEY!"
+if !total_pending! GTR 0 set "pending_color=!C_KEY!"
+rem Сводка сканера продолжает журнал проверки, а не заменяет его на экране.
+if "%~1"=="IMPORT" if not defined ROUTERFW_NO_CLS if defined ESC <nul set /p "=!ESC![H!ESC![2J"
+echo.
+set "frame_info=!frame_title!"
+set "frame_title=!L_PKG_SUMMARY!"
+call :PRINT_MENU_FRAME
+echo.
+echo    !C_LBL!!L_PKG_PROFILES!!C_RST!
+echo      !L_APK_SCAN_ISSUES!: !scan_color!!scan_issues!/!count!!C_RST!
+if defined problem_profiles echo        !C_KEY!!problem_profiles:~1!!C_RST!
+echo      !L_PKG_EMPTY!: !C_GRY!!empty!!C_RST!    !L_PKG_MISSING!: !missing_color!!missing!!C_RST!
+echo.
+echo    !C_LBL!!L_PKG_PACKAGES!!C_RST!
+echo      !L_PKG_FOUND!: !total_found!    !done_label!: !C_OK!!total_done!!C_RST!
+if "%~1"=="IMPORT" echo      !L_PKG_SKIPPED!: !C_GRY!!total_skipped!!C_RST!
+echo      !issues_label!: !issues_color!!total_issues!!C_RST!    !L_PKG_PENDING!: !pending_color!!total_pending!!C_RST!
+echo.
+set "details_heading="
+for /L %%i in (1,1,!count!) do (
+    set "detail_file=!report_dir!\%%i.txt.details"
+    if exist "!detail_file!" (
+        if not defined details_heading (
+            echo    !C_LBL!!L_PKG_DETAILS!!C_RST!
+            set "details_heading=1"
+        )
+        set "detail_profile=!profile[%%i]:~0,-5!"
+        echo      !C_VAL!!detail_profile!!C_RST!
+        rem TYPE печатает UTF-8 имена архивов как данные, без разбора их как команд.
+        type "!detail_file!"
+        echo.
+        del /q "!detail_file!" >nul 2>&1
+    )
+)
+rd "!report_dir!" 2>nul
+endlocal
+exit /b 0
+
+:PACKAGE_SUMMARY_LABELS
+rem Старый языковой файл из ранее распакованного релиза не должен оставлять одни цифры.
+if /i "!SYS_LANG!"=="RU" (
+    if not defined L_APK_SCAN_ALL set "L_APK_SCAN_ALL=Сканировать все профили (без изменений)"
+    if not defined L_IMPORT_ALL set "L_IMPORT_ALL=Импортировать пакеты для всех профилей"
+    if not defined L_APK_SCAN_ISSUES set "L_APK_SCAN_ISSUES=Профилей с предупреждениями или ошибками"
+    if not defined L_PKG_SUMMARY set "L_PKG_SUMMARY=Итоги работы с пакетами"
+    if not defined L_PKG_EMPTY set "L_PKG_EMPTY=Профилей без пакетов"
+    if not defined L_PKG_MISSING set "L_PKG_MISSING=Профилей без отчёта"
+    if not defined L_PKG_FOUND set "L_PKG_FOUND=Найдено пакетов"
+    if not defined L_PKG_CHECKED set "L_PKG_CHECKED=Проверено"
+    if not defined L_PKG_IMPORTED set "L_PKG_IMPORTED=Импортировано"
+    if not defined L_PKG_SKIPPED set "L_PKG_SKIPPED=Пропущено"
+    if not defined L_PKG_PENDING set "L_PKG_PENDING=Не обработано"
+    if not defined L_PKG_WARNINGS set "L_PKG_WARNINGS=Предупреждений"
+    if not defined L_PKG_ERRORS set "L_PKG_ERRORS=Ошибок пакетов"
+    if not defined L_PKG_PROFILES set "L_PKG_PROFILES=Профили"
+    if not defined L_PKG_PACKAGES set "L_PKG_PACKAGES=Пакеты"
+    if not defined L_PKG_DETAILS set "L_PKG_DETAILS=По профилям"
+) else (
+    if not defined L_APK_SCAN_ALL set "L_APK_SCAN_ALL=Scan all profiles (read-only)"
+    if not defined L_IMPORT_ALL set "L_IMPORT_ALL=Import packages for all profiles"
+    if not defined L_APK_SCAN_ISSUES set "L_APK_SCAN_ISSUES=Profiles with warnings or errors"
+    if not defined L_PKG_SUMMARY set "L_PKG_SUMMARY=Package operation summary"
+    if not defined L_PKG_EMPTY set "L_PKG_EMPTY=Profiles without packages"
+    if not defined L_PKG_MISSING set "L_PKG_MISSING=Profiles without a report"
+    if not defined L_PKG_FOUND set "L_PKG_FOUND=Packages found"
+    if not defined L_PKG_CHECKED set "L_PKG_CHECKED=Checked"
+    if not defined L_PKG_IMPORTED set "L_PKG_IMPORTED=Imported"
+    if not defined L_PKG_SKIPPED set "L_PKG_SKIPPED=Skipped"
+    if not defined L_PKG_PENDING set "L_PKG_PENDING=Not processed"
+    if not defined L_PKG_WARNINGS set "L_PKG_WARNINGS=Warnings"
+    if not defined L_PKG_ERRORS set "L_PKG_ERRORS=Package errors"
+    if not defined L_PKG_PROFILES set "L_PKG_PROFILES=Profiles"
+    if not defined L_PKG_PACKAGES set "L_PKG_PACKAGES=Packages"
+    if not defined L_PKG_DETAILS set "L_PKG_DETAILS=By profile"
+)
+exit /b 0
+
+:PACKAGE_RESULTS_PAUSE
+set "_package_continue="
+set /p "_package_continue=   !C_LBL!!L_PRESS_ENTER! !C_RST!"
+exit /b 0
+
 :: IMPORT IPK SECTION
 :IMPORT_IPK
+call :PACKAGE_SUMMARY_LABELS
 call :SHOW_PROFILE_PICKER IMPORT
 set "i_choice="
 set /p "i_choice=   !C_LBL!!L_PROFILE_NUMBER!: !C_RST!"
 
 if "!i_choice!"=="0" goto MENU
+if /i "!i_choice!"=="A" if !count! GTR 0 (
+    call :RUN_PACKAGE_PROFILES IMPORT
+    call :PACKAGE_RESULTS_PAUSE
+    goto MENU
+)
 set "profile_input=!i_choice!"
 call :MATCH_PROFILE_INDEX
 if errorlevel 1 goto INVALID
 
 set "SEL_CONF=!profile[%profile_index%]!"
-set "SEL_ID=!profile[%profile_index%]:.conf=!"
+set "SEL_ID=!profile[%profile_index%]:~0,-5!"
 
 :: Извлекаем SRC_ARCH для строгой валидации
 set "P_ARCH="
 call :READ_PROFILE_ARCH "!SEL_CONF!" P_ARCH
+call :CLEAR_MENU_SCREEN
 
 echo.
 if exist "system/import_ipk.ps1" (
@@ -802,7 +995,7 @@ goto MENU
 ::  NEW CLEANUP WIZARD (GRANULAR CONTROL)
 :: =========================================================
 :CLEAN_MENU
-if not defined ROUTERFW_NO_CLS cls
+call :CLEAR_MENU_SCREEN
 set "frame_title=!L_CLEAN_TITLE!"
 set "frame_tail="
 set "frame_info="
@@ -835,8 +1028,14 @@ echo.
 set "clean_choice="
 set /p "clean_choice=   !C_LBL!!L_CHOICE!:!C_VAL! ⚡ !C_RST!"
 
-if "!clean_choice!"=="" goto CLEAN_MENU
-if "!clean_choice!"=="0" goto MENU
+if not defined clean_choice (
+    if defined CLI_CMD exit /b 0
+    goto CLEAN_MENU
+)
+if "!clean_choice!"=="0" (
+    if defined CLI_CMD exit /b 0
+    goto MENU
+)
 if "!clean_choice!"=="9" (
     echo.
     echo [WARN] !L_GLOBAL_PRUNE_SAFE!
@@ -905,6 +1104,13 @@ goto SELECT_PROFILE_FOR_CLEAN
 :CONFIRM_CLEAN
 if not defined TARGET_PROFILE_ID goto CLEAN_OUTPUT_ERROR
 if /i "!TARGET_PROFILE_ID!"=="ALL" if not "!CLEAN_TARGET_ALL!"=="1" goto CLEAN_OUTPUT_ERROR
+if not defined CLI_CMD (
+    call :CLEAR_MENU_SCREEN
+    set "frame_title=!L_CLEAN_HEADER!"
+    set "frame_tail="
+    set "frame_info="
+    call :PRINT_MENU_FRAME
+)
 echo.
 if "!CLEAN_TARGET_ALL!"=="1" if not defined ROUTERFW_NO_CLS color 0C
 echo !L_CLEAN_CONFIRM_SEL!: !CLEAN_DESC!
@@ -1097,6 +1303,17 @@ call :CLEAN_RUNTIME_TARGETS
 if errorlevel 1 goto CLEAN_RUNTIME_ERROR
 call :FULL_RESET_OUTPUT
 if errorlevel 1 goto CLEAN_OUTPUT_ERROR
+rem После сброса остаёмся в меню очистки. Обновляем M/OI/OS только в затронутых
+rem строках снимка, не меняя состав списка и номера профилей.
+if not defined CLI_CMD if not defined CLI_CLEAN_YES (
+    for /L %%i in (1,1,!count!) do for %%P in ("!profile[%%i]!") do (
+        if "!CLEAN_TARGET_ALL!"=="1" (
+            call :PRINT_PROFILE_ROW "%%~nxP" "%%~nP" %%i >nul
+        ) else if /i "%%~nP"=="!TARGET_PROFILE_ID!" (
+            call :PRINT_PROFILE_ROW "%%~nxP" "%%~nP" %%i >nul
+        )
+    )
+)
 echo !L_CLEAN_FULL_DONE!
 
 :CLEAN_RUNTIME_DONE
@@ -1105,7 +1322,7 @@ pause
 goto CLEAN_MENU
 
 :WIZARD
-if not defined ROUTERFW_NO_CLS cls
+call :CLEAR_MENU_SCREEN
 set "MENU_SEP============================================================"
 echo %C_KEY%!MENU_SEP!%C_RST%
 echo  !L_WIZ_START!
@@ -1205,7 +1422,7 @@ for /f "usebackq tokens=1-3 delims=|" %%A in (`powershell -NoProfile -NonInterac
     set "p_id=%%A"
     set "this_arch=%%B"
     set "state_flags=%%C"
-    for %%I in (!state_idx!) do set "expected_id=!profile[%%I]:.conf=!"
+    for %%I in (!state_idx!) do set "expected_id=!profile[%%I]:~0,-5!"
     if /i not "!p_id!"=="!expected_id!" (
         echo [STATE] Profile enumeration mismatch: !p_id! / !expected_id! 1>&2
         exit /b 1
@@ -1797,7 +2014,7 @@ if not defined SELECTED_CONF exit /b 1
 set "e_choice=1"
 for /L %%i in (1,1,%count%) do if "!profile[%%i]!"=="!SELECTED_CONF!" set "e_choice=%%i"
 set "SEL_CONF=!SELECTED_CONF!"
-set "SEL_ID=!SELECTED_CONF:.conf=!"
+set "SEL_ID=!SELECTED_CONF:~0,-5!"
 goto EDIT_OPEN
 
 :CLI_MENUCONFIG
@@ -1818,7 +2035,7 @@ if not "%BUILD_MODE%"=="SOURCE" (
 call :CLI_RESOLVE_PROFILE
 if not defined SELECTED_CONF exit /b 1
 set "SEL_CONF=!SELECTED_CONF!"
-set "SEL_ID=!SELECTED_CONF:.conf=!"
+set "SEL_ID=!SELECTED_CONF:~0,-5!"
 set "P_ARCH="
 call :READ_PROFILE_ARCH "!SEL_CONF!" P_ARCH
 if not exist "system/import_ipk.ps1" (
@@ -1894,6 +2111,7 @@ call :EXEC_MENUCONFIG "!profile[%profile_index%]!"
 goto MENU
 
 :EXEC_MENUCONFIG
+call :CLEAR_MENU_SCREEN
 set "CONF_FILE=%~1"
 set "PROFILE_ID=%~n1"
 set "TARGET_VAL="
@@ -1926,13 +2144,27 @@ if not exist "%WIN_OUT_PATH%" mkdir "%WIN_OUT_PATH%"
 :: === ПРОВЕРКА НА ПЕРЕЗАПИСЬ ===
 if exist "%WIN_OUT_PATH%\manual_config" (
     echo.
-    echo !L_K_WARN_EX! !WIN_OUT_PATH!\manual_config
-    echo.
-    echo    !L_K_WARN_L1!
-    echo    !L_K_WARN_L2!
-    echo.
+    rem Не меняем текстовый контракт CLI; меню использует общую рамку.
     set "overwrite=N"
-    set /p "overwrite=!L_K_CONT!: "
+    if defined CLI_CMD (
+        echo !L_K_WARN_EX! !WIN_OUT_PATH!\manual_config
+        echo.
+        echo    !L_K_WARN_L1!
+        echo    !L_K_WARN_L2!
+        echo.
+        set /p "overwrite=!L_K_CONT!: "
+    ) else (
+        set "frame_title=!L_K_TITLE!"
+        set "frame_tail="
+        set "frame_info=!C_LBL!!H_PROF!:!C_RST! !C_VAL!!PROFILE_ID!!C_RST!"
+        call :PRINT_MENU_FRAME
+        echo.
+        echo    !C_KEY!!L_K_WARN_EX!!C_RST! !C_VAL!!WIN_OUT_PATH!\manual_config!C_RST!
+        echo    !L_K_WARN_L1!
+        echo    !L_K_WARN_L2!
+        echo.
+        set /p "overwrite=   !C_LBL!!L_K_CONT!:!C_RST! "
+    )
     if /i not "!overwrite!"=="Y" (
         echo !L_K_CANCELLED!
         if not defined CLI_CMD pause
@@ -2131,16 +2363,29 @@ if not "!MENUCONFIG_RUN_STATUS!"=="0" (
 :: --- БЛОК ПОСТ-ОБРАБОТКИ КОНФИГУРАЦИИ ---
 if exist "%WIN_OUT_PATH%\manual_config" (
     echo.
-    echo %C_KEY%!L_SEPARATOR!%C_RST%
+    if defined CLI_CMD echo !C_KEY!!L_SEPARATOR!!C_RST!
 
     :: Получаем метку времени
     for /f "usebackq" %%a in (`powershell -NoProfile -Command "Get-Date -Format 'yyyyMMdd_HHmmss'"`) do set "ts=%%a"
 
-    :: Выводим информацию о целевом файле
-    echo !L_K_SYNC_TGT! %C_VAL%profiles\%CONF_FILE%%C_RST%
-    echo !L_K_ARCHIVE_BOTH! !WIN_OUT_PATH!
+    :: Показываем отдельно профиль и папку архива, чтобы выбор был однозначен.
     set "m_apply=N"
-    set /p "m_apply=!L_K_MOVE_ASK! "
+    if defined CLI_CMD (
+        echo !L_K_SYNC_TGT! %C_VAL%profiles\%CONF_FILE%%C_RST%
+        echo !L_K_ARCHIVE_BOTH! !WIN_OUT_PATH!
+        set /p "m_apply=!L_K_MOVE_ASK! "
+    ) else (
+        rem После контейнера очищаем видимую область, сохраняя историю терминала.
+        if not defined ROUTERFW_NO_CLS if defined ESC <nul set /p "=!ESC![H!ESC![2J"
+        set "frame_title=!L_K_TITLE!"
+        set "frame_tail="
+        set "frame_info=!C_LBL!!H_PROF!:!C_RST! !C_VAL!profiles\!CONF_FILE!!C_RST!"
+        call :PRINT_MENU_FRAME
+        echo.
+        echo    !L_K_ARCHIVE_BOTH! !C_VAL!!WIN_OUT_PATH!!C_RST!
+        echo.
+        set /p "m_apply=   !C_LBL!!L_K_MOVE_ASK!!C_RST! "
+    )
 
     set "archive_name=discarded_config_!ts!.bak"
     if /i "!m_apply!"=="Y" (
@@ -2507,6 +2752,11 @@ echo    !C_GRY!!L_LEGEND_TEXT!!C_RST!
 echo.
 exit /b 0
 
+:CLEAR_MENU_SCREEN
+rem Только переходы в меню; ошибки CLS при перенаправлении не печатаем.
+if not defined CLI_CMD if not defined ROUTERFW_NO_CLS cls 2>nul
+exit /b 0
+
 :PRINT_MENU_FRAME
 rem Общая рамка и строка режима у главного экрана и всех подменю.
 setlocal EnableDelayedExpansion
@@ -2524,7 +2774,7 @@ exit /b 0
 rem Только представление: не пересобираем список, не запускаем скрипты профиля и не меняем выбор.
 rem У CLI edit без номера та же таблица, но среда контейнеров может быть ещё не выбрана.
 setlocal EnableDelayedExpansion
-if not defined ROUTERFW_NO_CLS cls
+call :CLEAR_MENU_SCREEN
 set "picker_hint="
 set "picker_info="
 set "picker_all="
@@ -2567,6 +2817,8 @@ for /L %%i in (1,1,!count!) do (
 if !count! EQU 0 echo    !L_EMPTY!
 call :PRINT_PROFILE_LEGEND
 if defined picker_all echo    !C_LBL![!C_KEY!A!C_LBL!] !L_CLEAN_ALL_PROF!!C_RST!
+if "%~1"=="APK" if !count! GTR 0 echo    !C_LBL![!C_KEY!A!C_LBL!] !L_APK_SCAN_ALL!!C_RST!
+if "%~1"=="IMPORT" if !count! GTR 0 echo    !C_LBL![!C_KEY!A!C_LBL!] !L_IMPORT_ALL!!C_RST!
 echo    !C_LBL![!C_KEY!0!C_LBL!] !L_BACK!!C_RST!
 echo.
 endlocal
@@ -2716,4 +2968,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=ea7074ae9df7fd4a3d4e145c63f84a7c
+:: checksum:MD5=4218cb9fc147d1d3c9459a1797252856

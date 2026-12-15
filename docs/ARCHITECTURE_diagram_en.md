@@ -7,7 +7,7 @@
 
 # routerFW — Process Diagrams
 
-> Version: 4.71. English diagram set.
+> Version: 4.80. English diagram set.
 >
 > Text: [ARCHITECTURE_en.md](ARCHITECTURE_en.md) · RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md)
 
@@ -77,7 +77,11 @@ flowchart TD
     I_CHECK --> |no| MENU
     I_CHECK --> |yes| I_LIST[Import IPK/APK: list profiles]
     I_LIST --> I_ID{ID}
-    I_ID --> I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |0| MENU
+    I_ID --> |1..N| I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |A| I_ALL["Import all profiles, confirmations per profile"]
+    I_ALL --> PACKAGE_TOTALS["Profile and package summary"]
+    PACKAGE_TOTALS --> MENU
     I_RUN --> MENU
 
     CHOICE --> |W| W_RUN[create_profile.sh / .ps1\nwizard → new profiles/name.conf\n exit: 0]
@@ -97,6 +101,8 @@ flowchart TD
     S_CHECK2 --> |yes| S_LIST2[APK Scanner: list profiles]
     S_LIST2 --> S_ID2{ID}
     S_ID2 --> |0| MENU
+    S_ID2 --> |A| S_ALL2["All profiles: check only, no renames"]
+    S_ALL2 --> PACKAGE_TOTALS
     S_ID2 --> |1..N| S_RUN2[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\nvalidate & rename]
     S_RUN2 --> MENU
 
@@ -156,10 +162,10 @@ flowchart TD
     S_SCAN --> |no| S_EXIT_OK[exit 0 — silent]
     S_SCAN --> |yes| S_FOR[For each APK]
 
-    S_FOR --> S_DUMP[selected runtime run --rm alpine:latest\napk adbdump -- /input/file.apk]
-    S_DUMP --> S_PARSE{.PKGINFO\nparsed?}
-    S_PARSE --> |no| S_ERR["Parse failed\nexit 1"]
-    S_PARSE --> |yes| S_EXTRACT[Extract: name, version, release, arch]
+    S_FOR --> S_DUMP["Docker / Podman: apk adbdump\n/data · WSL .exe: stdin"]
+    S_DUMP --> S_PARSE{Metadata read successfully?}
+    S_PARSE --> |no| S_ERR["Cannot read metadata"]
+    S_PARSE --> |yes| S_EXTRACT["name, version, arch"]
 
     S_EXTRACT --> S_ARCH{Architecture check}
     S_ARCH --> |noarch/all| S_ARCH_UNIV["UNIVERSAL → OK"]
@@ -168,13 +174,15 @@ flowchart TD
 
     S_ARCH_UNIV & S_ARCH_OK & S_ARCH_WARN --> S_NAME{Filename\nvs metadata?}
     S_NAME --> |matches| S_NAME_OK["Name matches → OK"]
-    S_NAME --> |no| S_PROMPT["Rename?\nY/n"]
+    S_NAME --> |no| S_READ_ONLY{Check only?}
+    S_READ_ONLY --> |yes| S_SKIP
+    S_READ_ONLY --> |no| S_PROMPT["Rename?\nY/n"]
     S_PROMPT --> S_YES{Y?}
     S_YES --> |yes| S_REN[mv / Rename-Item\n✓ Renamed]
     S_YES --> |no| S_SKIP["Skipped\n→ warning"]
 
     S_NAME_OK & S_REN & S_SKIP & S_ARCH_WARN & S_ERR --> S_SUMMARY["Summary: N scanned\nM renamed, W warnings"]
-    S_SUMMARY --> S_EXIT{Any refusal\nor failed rename?}
+    S_SUMMARY --> S_EXIT{Warnings or errors?}
     S_EXIT --> |no| S_EXIT_OK
     S_EXIT --> |yes| S_EXIT_WARN[exit 1]
 ```
@@ -208,6 +216,9 @@ flowchart TD
     S_CHECK --> |yes| S_LIST["Profile list\nselect ID"]
     S_LIST --> S_ID{ID}
     S_ID --> |0| MENU
+    S_ID --> |A| S_ALL["All profiles: check only, no renames\n--check-only / -CheckOnly"]
+    S_ALL --> S_TOTALS["Profile and package summary"]
+    S_TOTALS --> MENU
     S_ID --> |1..N| S_RUN[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\ncustom_packages/<profile>/*.apk]
     S_RUN --> S_RESULT{"exit 0 or 1?\nshow summary"}
     S_RESULT --> MENU
@@ -329,4 +340,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=f3bcef0b76d97bc2ace7a402bb9698b2
+# checksum:MD5=d0d54090b8d62060b311bcd03cd4cd7e

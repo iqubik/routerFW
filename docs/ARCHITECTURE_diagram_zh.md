@@ -7,7 +7,7 @@
 
 # routerFW：流程图
 
-> 版本：4.71。简体中文图集。
+> 版本：4.80。简体中文图集。
 >
 > 文本说明：[简体中文架构](ARCHITECTURE_zh.md)；[俄文流程图](ARCHITECTURE_diagram_ru.md)。
 
@@ -77,7 +77,11 @@ flowchart TD
     I_CHECK --> |否| MENU
     I_CHECK --> |是| I_LIST[导入 IPK/APK：列出配置]
     I_LIST --> I_ID{ID}
-    I_ID --> I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |0| MENU
+    I_ID --> |1..N| I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |A| I_ALL["为所有配置导入软件包，逐个配置确认"]
+    I_ALL --> PACKAGE_TOTALS["汇总配置与软件包结果"]
+    PACKAGE_TOTALS --> MENU
     I_RUN --> MENU
 
     CHOICE --> |W| W_RUN[create_profile.sh / .ps1\n向导生成 profiles/name.conf\n0 退出]
@@ -97,6 +101,8 @@ flowchart TD
     S_CHECK2 --> |是| S_LIST2[APK 扫描器：列出配置]
     S_LIST2 --> S_ID2{ID}
     S_ID2 --> |0| MENU
+    S_ID2 --> |A| S_ALL2["所有配置：只读检查，不重命名"]
+    S_ALL2 --> PACKAGE_TOTALS
     S_ID2 --> |1..N| S_RUN2[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\n验证并重命名]
     S_RUN2 --> MENU
 
@@ -158,10 +164,10 @@ flowchart TD
     S_SCAN --> |否| S_EXIT_OK[静默退出，返回 0]
     S_SCAN --> |是| S_FOR[处理每个 APK]
 
-    S_FOR --> S_DUMP[选定运行时 run --rm alpine:latest\napk adbdump -- /input/file.apk]
-    S_DUMP --> S_PARSE{成功解析 .PKGINFO？}
-    S_PARSE --> |否| S_ERR["解析失败\nexit 1"]
-    S_PARSE --> |是| S_EXTRACT[提取名称、版本、发行号及架构]
+    S_FOR --> S_DUMP["Docker / Podman: apk adbdump\n/data · WSL .exe: stdin"]
+    S_DUMP --> S_PARSE{成功读取元数据？}
+    S_PARSE --> |否| S_ERR["无法读取元数据"]
+    S_PARSE --> |是| S_EXTRACT["name, version, arch"]
 
     S_EXTRACT --> S_ARCH{检查架构}
     S_ARCH --> |noarch/all| S_ARCH_UNIV["通用 → 正常"]
@@ -170,13 +176,15 @@ flowchart TD
 
     S_ARCH_UNIV & S_ARCH_OK & S_ARCH_WARN --> S_NAME{文件名与元数据一致？}
     S_NAME --> |一致| S_NAME_OK["名称匹配 → 正常"]
-    S_NAME --> |否| S_PROMPT["是否重命名？\nY/n"]
+    S_NAME --> |否| S_READ_ONLY{只读检查？}
+    S_READ_ONLY --> |是| S_SKIP
+    S_READ_ONLY --> |否| S_PROMPT["是否重命名？\nY/n"]
     S_PROMPT --> S_YES{Y?}
     S_YES --> |是| S_REN[mv / Rename-Item\n✓ 已重命名]
     S_YES --> |否| S_SKIP["已跳过\n→ 告警"]
 
     S_NAME_OK & S_REN & S_SKIP & S_ARCH_WARN & S_ERR --> S_SUMMARY["摘要：扫描 N 个\n重命名 M 个，告警 W 个"]
-    S_SUMMARY --> S_EXIT{有拒绝或失败的重命名？}
+    S_SUMMARY --> S_EXIT{有告警或错误？}
     S_EXIT --> |否| S_EXIT_OK
     S_EXIT --> |是| S_EXIT_WARN[exit 1]
 ```
@@ -210,6 +218,9 @@ flowchart TD
     S_CHECK --> |是| S_LIST["列表中选择配置编号"]
     S_LIST --> S_ID{ID}
     S_ID --> |0| MENU
+    S_ID --> |A| S_ALL["所有配置：只读检查，不重命名\n--check-only / -CheckOnly"]
+    S_ALL --> S_TOTALS["汇总配置与软件包结果"]
+    S_TOTALS --> MENU
     S_ID --> |1..N| S_RUN["apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\ncustom_packages/<profile>/*.apk"]
     S_RUN --> S_RESULT{"退出码为 0 或 1？\n显示摘要"}
     S_RESULT --> MENU
@@ -331,4 +342,4 @@ flowchart TD
 | X | custom_patches/<id> 非空 |
 | OI | firmware_output/imagebuilder/<id> 中存在文件 |
 | OS | firmware_output/sourcebuilder/<id> 中存在文件 |
-# checksum:MD5=a62f0f7b1c6fce7b49b741b589afff77
+# checksum:MD5=a93835d87aaac9cad9ae2dca870c9261

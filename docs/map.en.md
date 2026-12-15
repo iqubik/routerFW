@@ -7,7 +7,7 @@
 
 # routerFW project development map
 
-Based on CHANGELOG.md (release tags) and the current source tree. Map update date: 2026-11-11. Current version: 4.71.
+Based on CHANGELOG.md (release tags) and the current source tree. Map update date: 2026-11-11. Historical snapshot: 4.71; see `system/version.env` for the current version.
 
 ![Growth and evolution — eras and version branching](https://raw.githubusercontent.com/iqubik/routerFW/output/architecture-growth-dark.svg)
 
@@ -153,4 +153,4 @@ Based on CHANGELOG.md (release tags) and the current source tree. Map update dat
 - **Quality:** current CI runs Linux/Windows testers, Bash syntax, ShellCheck, localization, version, BOM, global-prune guard, packer determinism, and unpacker smoke. It does not run real firmware builds and the current workflow has no separate Docker/Podman container-build smoke jobs.
 
 The map may be updated as new tags, release notes, and CHANGELOG entries appear.
-# checksum:MD5=9ea72604c5c35444c880e7685fb8d22b
+# checksum:MD5=29fa5cd81af1f66711488f7f4abdb82e

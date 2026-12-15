@@ -40,7 +40,7 @@ make target/linux/install -j1 V=s 2>&1 | tee /tmp/image_build.log
 
 **解决办法：**减少配置中的软件包，使镜像不超出闪存容量。例如 8 MB 设备可以将 luci 换成 luci-light、wpad-openssl 换成 wpad-basic-mbedtls，删去 USB／存储功能和较大的 LuCI 应用，刷机后或启用 extroot 后再安装 DOH 等扩展包。有 ccache 时，重复源码试构建较快。基础固件只放必需组件；如果使用 extroot，不必把所有软件塞进镜像，挂载 extroot 后再用 opkg 安装即可。
 
-**如果产物中有其他设备的镜像（carambola 等）：**说明构建不限于你的配置。检查构建器版本（记录在 `system/version.env`，本指南更新时为 4.71），确认只选择了一个配置，并且配置只指向一台设备。正确的单配置构建只应包含该设备的 initramfs、factory 和 sysupgrade 镜像。
+**如果产物中有其他设备的镜像（carambola 等）：**说明构建不限于你的配置。检查构建器版本（记录在 `system/version.env`），确认只选择了一个配置，并且配置只指向一台设备。正确的单配置构建只应包含该设备的 initramfs、factory 和 sysupgrade 镜像。
 
 ---
 
@@ -71,4 +71,4 @@ make target/linux/install -j1 V=s 2>&1 | tee /tmp/image_build.log
 *   RAX3000M eMMC 安装及 overlay／U-Boot 问题：见[第 6 课](06-rax3000m-emmc-flash.zh.md)。
 
 返回[教程目录](index.zh.md)。
-# checksum:MD5=d352f4f4dd31f311472a372b14155b61
+# checksum:MD5=e341ece0cd3c997e1c620449644592bf

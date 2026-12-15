@@ -24,7 +24,10 @@ if not exist "!RF_CATALOG!" (
 )
 for /f "usebackq eol=# tokens=1,* delims==" %%K in ("!RF_CATALOG!") do set "%%K=%%L"
 :: Воркеры обновляют checksum на временных копиях, не изменяя исходники.
-echo =========================================
+set "RF_FRAME_TITLE=!Packer_Title! (v!PACKER_VER! Windows)"
+:: Не публикуем пакет с неработающим общим модулем интерфейса.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; . '.\system\lang\helper.ps1'; Show-RouterFwFrame $env:RF_FRAME_TITLE $env:RF_LANG"
+if errorlevel 1 goto PACK_FINISH
 if defined ROUTERFW_TEST_MODE goto PACK_CONFIRMED
 set "PACK_PROMPT=!Packer_Start!"
 powershell -NoProfile -Command "Write-Host -NoNewline ([string]$env:PACK_PROMPT + ' '); $r=[Console]::ReadLine(); if ($null -eq $r) { exit 2 }; $r=$r.Trim(); if ($r -eq '' -or $r -match '^(?i)y$') { exit 0 }; exit 1"
@@ -33,12 +36,8 @@ if errorlevel 1 (
     set "PACK_RC=0"
     goto PACK_FINISH
 )
-cls
 
 :PACK_CONFIRMED
-echo ========================================
-echo  !Packer_Title! (v%PACKER_VER% Windows)
-echo ========================================
 echo.
 
 :: === 1. Определяем список общих файлов ===
@@ -179,7 +178,7 @@ echo [PACKER] !Packer_Structure!
     echo :: =========================================================
     echo.
     echo call :RFUI_LOAD
-    echo echo %%Unpack_Check%%
+    echo powershell -NoProfile -Command "if ([Console]::IsOutputRedirected) { Write-Host $env:Unpack_Check } else { Write-Host ('┌' + ('─' * 58) + '┐') -ForegroundColor DarkGray; Write-Host ('  ' + $env:Unpack_Brand) -ForegroundColor Green; Write-Host ('└' + ('─' * 58) + '┘') -ForegroundColor DarkGray; Write-Host ('   ' + $env:Unpack_Check) -ForegroundColor Cyan }"
     echo.
     echo :: Проверка флага первоначальной настройки
     echo set "SKIP_DEFAULTS=0"
@@ -263,9 +262,9 @@ for /L %%i in (1,1,%IDX%) do (
     echo ^)
     echo.
     echo echo %%Unpack_Done%%
-    echo echo ===================================
+    echo echo ───────────────────────────────────
     echo echo %%Unpack_Run%% _Builder.bat
-    echo echo ===================================
+    echo echo ───────────────────────────────────
     echo exit /b 0
     echo.
     echo :RFUI_LOAD
@@ -324,11 +323,11 @@ if exist "%NEW_UNPACKER_FILE%" goto PACK_MOVE_LEFTOVER
 rd /s /q "%FULL_TEMP_DIR%"
 
 echo.
-echo ========================================
+echo ────────────────────────────────────────
 echo  !Packer_Updated! _unpacker.bat
 echo  !Packer_Archived!  !ZIP_NAME!
 echo  !Packer_Done! (v%PACKER_VER%)
-echo ========================================
+echo ────────────────────────────────────────
 echo.
 set "PACK_RC=0"
 goto PACK_FINISH
@@ -454,4 +453,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=6c56a4448a8dc6b6c72061899f1fbac0
+:: checksum:MD5=c7832ccd3c64a754474f33a639eedf27

@@ -17,7 +17,7 @@ import threading
 import time
 
 from system.lang.operator import (
-    add_locale_option, configure_redirected_utf8, language, locale_option, text, using_locale,
+    add_locale_option, configure_redirected_utf8, language, locale_option, print_frame, text, using_locale,
 )
 
 
@@ -68,10 +68,12 @@ class SummaryCapture:
         return self.legacy
 
 
-def parse_summary(lines: Iterable[str]) -> tuple[int, int] | None:
+def parse_summary(lines: Iterable[str], *, require_machine: bool = False) -> tuple[int, int] | None:
     summary = SummaryCapture()
     for line in lines:
         summary.add(line)
+    if require_machine and not summary.machine_count:
+        return None
     return summary.result()
 
 
@@ -298,10 +300,11 @@ def _run(argv: list[str] | None) -> int:
                         help=text("gate_help_color"))
     parser.add_argument("--verbose", action="store_true", help=text("gate_help_verbose"))
     parser.add_argument("--menu", action="store_true", help=text("gate_help_menu"))
+    parser.add_argument("--no-header", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.menu:
         try:
-            print(text("gate_menu_title"))
+            print_frame(text("gate_menu_title"), color=color_enabled(args.color))
             args.wsl_distro = input(text("gate_menu_distro", distro=args.wsl_distro) + " ").strip() or args.wsl_distro
             jobs = input(text("gate_menu_jobs", jobs=args.jobs) + " ").strip()
             if jobs:
@@ -317,6 +320,8 @@ def _run(argv: list[str] | None) -> int:
     WSL_DISTRO = args.wsl_distro
     ansi = color_enabled(args.color)
     artifacts = artifact_dir()
+    if not args.menu and not args.no_header and sys.stdout.isatty():
+        print_frame(text("gate_menu_title"), color=ansi)
     print(text("gate_logs", path=artifacts), flush=True)
     gate_started = time.perf_counter()
     suite_jobs = str(args.jobs)
@@ -463,11 +468,16 @@ def _run(argv: list[str] | None) -> int:
             handle.close()
 
     for name, source in native_logs.items():
-        if source.is_file() and name not in stream_errors and "return_code" not in locals():
+        # У тестера с машинной сводкой полный журнал обязателен: в компактном
+        # потоке нет деталей. Старые тестеры могли писать только в консоль.
+        required = summaries[name].machine_count > 0
+        if (required or source.is_file()) and name not in stream_errors and "return_code" not in locals():
             code, streamed = results[name]
             try:
+                if source.is_symlink() or not source.is_file():
+                    raise ValueError(f"{source.name}: {text('gate_stream_mismatch')}")
                 with source.open(encoding="utf-8", errors="replace") as native:
-                    disk = parse_summary(native)
+                    disk = parse_summary(native, require_machine=required)
                 if streamed is None or disk != streamed:
                     raise ValueError(text("gate_stream_mismatch"))
                 source.replace(log_paths[name])

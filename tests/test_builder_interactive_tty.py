@@ -39,6 +39,53 @@ HELPERS = "\n".join(function(name) for name in (
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "POSIX pseudo-terminal required")
 class MenuconfigTty(unittest.TestCase):
+    def test_menu_clear_is_terminal_only_and_preserves_scrollback(self):
+        import pty
+
+        code = function("clear_menu_screen") + '\nclear_menu_screen\nprintf "NEXT"\n'
+        base = dict(os.environ, TERM="xterm-256color")
+        for key in ("CLI_CMD", "ROUTERFW_NO_CLS"):
+            base.pop(key, None)
+        erase = b"\x1b[H\x1b[2J"
+        for overrides in ({}, {"ROUTERFW_NO_CLS": "1"}, {"CLI_CMD": "EDIT"}, {"TERM": "dumb"}):
+            with self.subTest(overrides=overrides):
+                master, slave = pty.openpty()
+                try:
+                    result = subprocess.run(["bash", "-c", code], env={**base, **overrides},
+                                            stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                                            timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    os.set_blocking(master, False)
+                    parts = []
+                    while True:
+                        try:
+                            part = os.read(master, 4096)
+                        except BlockingIOError:
+                            break
+                        if not part:
+                            break
+                        parts.append(part)
+                    self.assertEqual(b"".join(parts), (erase if not overrides else b"") + b"NEXT")
+                finally:
+                    os.close(slave)
+                    os.close(master)
+        # Вход в T очищает терминал вывода даже при вводе меню из pipe.
+        master, slave = pty.openpty()
+        try:
+            output_only = code.replace("\nclear_menu_screen\n", "\nclear_menu_screen output-tty\n")
+            child = subprocess.run(["bash", "-c", output_only], env=base,
+                                   input=b"", stdout=slave, stderr=subprocess.PIPE,
+                                   timeout=5, check=True)
+            self.assertEqual(child.stderr, b"")
+            os.set_blocking(master, False)
+            self.assertEqual(os.read(master, 4096), b"\x1b[H\x1b[0JNEXT")
+        finally:
+            os.close(slave)
+            os.close(master)
+        result = subprocess.run(["bash", "-c", code], env=base, input=b"",
+                                capture_output=True, timeout=5, check=True)
+        self.assertEqual(result.stdout, b"NEXT")
+
     def test_wsl_docker_bridge_forces_compose_ansi_when_output_is_piped(self):
         with tempfile.TemporaryDirectory(prefix="routerfw-compose-ansi-") as td:
             root = Path(td)

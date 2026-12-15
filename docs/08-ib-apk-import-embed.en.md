@@ -63,7 +63,7 @@ Result:    ERROR — unable to satisfy dependencies
 luci-i18n-podkop-ru-0.260124.35205.apk  →  luci-i18n-podkop-ru-0.7.14-r1.apk
 ```
 
-Previously this had to be done manually by extracting the version via `unzip -p ... .PKGINFO` or guessing. Now **APK Scanner** does it for you.
+The APK scanner reads the version from the package metadata, not from its filename.
 
 ---
 
@@ -71,7 +71,7 @@ Previously this had to be done manually by extracting the version via `unzip -p 
 
 **Scenario (from issue #44):** A user with a `radxa_rock_5t` device (arch `aarch64_generic`) tried to import packages with architecture `noarch`. The builder incorrectly flagged them as incompatible and rejected them.
 
-**What `noarch` and `all` mean:** These are **universal** architectures — packages without machine code (LuCI scripts, Lua files, configs). They work on **any** device.
+**What `noarch` and `all` mean:** These are **universal** architectures — packages without machine code (LuCI scripts, Lua files, configs).
 
 **Solution (introduced in v4.70):** The builder recognizes `noarch` and `all` as architecture-independent package labels. This does not guarantee that a package’s dependencies or ABI are compatible with every device.
 
@@ -79,7 +79,7 @@ Previously this had to be done manually by extracting the version via `unzip -p 
 
 ## 4. APK Scanner: Automatic Validation and Correction
 
-Introduced in **v4.70**, the builder includes an **APK Scanner** (the current release is 4.71) — a utility that checks and fixes your `.apk` files before the build.
+Introduced in **v4.70**, the builder includes an **APK Scanner** — a utility that checks and fixes your `.apk` files before the build.
 
 ### What It Does
 
@@ -88,21 +88,21 @@ Introduced in **v4.70**, the builder includes an **APK Scanner** (the current re
 
 1. **Extracts metadata** through the selected Docker or Podman runtime:
    ```bash
-   docker run --rm alpine:latest apk adbdump -- /package.apk
-   # or podman run --rm ...
+   docker run --rm -i --network none alpine:latest sh -c 'cat > /tmp/routerfw-scan.apk && exec apk adbdump /tmp/routerfw-scan.apk' < ./package.apk
    ```
-   This reads `.PKGINFO` inside the APK without unzip — the only reliable way to get the actual version and architecture.
+   Bash example: replace `./package.apk` with your file. For Podman, replace `docker` with `podman`. The scanner reads `name`, `version` and `arch` line by line from the output of `apk adbdump`.
 
-2. **Compares the filename** against internal metadata (`name-version-release.arch.apk`).
+2. **Compares the filename** against internal metadata (`<name>-<version>.apk`).
 
 3. **Validates the package architecture** against the profile's target architecture.
 
-4. **Offers to rename** if the name doesn't match (default: yes).
+4. **Offers to rename** a mismatched file when you select one profile. Press **Enter** to accept.
 
 ### When It Runs
 
 - **Automatically:** before Compose starts in IB mode, if `.apk` files are present in `custom_packages/`. The selected runtime is used.
 - **Manually:** via the **`[S] APK Scanner`** button in the builder's main menu.
+- **All profiles:** in the `[S]` profile picker, press `[A]` for a read-only scan. To import IPK/APK for all profiles, switch to Source Builder and choose `[I]` → `[A]`. Import retains the usual per-profile confirmations; an error in one profile does not stop the rest.
 
 ### Example Output
 
@@ -134,7 +134,7 @@ PACKAGE: luci-theme-argon-2.4.3-r20250722.apk
 
 ### Scanner Language
 
-The scanner uses the language specified in your profile (`SYS_LANG=RU` or `SYS_LANG=EN`). In manual mode, the language is detected automatically based on builder settings.
+When launched from the menu, the scanner uses the builder’s language: RU, EN, FA or ZH.
 
 ---
 
@@ -148,7 +148,7 @@ mkdir -p custom_packages/my_profile
 
 ### Step 2: Copy APK Files
 
-Place all the `.apk` files you need into this folder. Filenames don't matter — the scanner will fix them.
+Copy the `.apk` files you need into this folder.
 
 ### Step 3: Run the Builder
 
@@ -157,7 +157,7 @@ _Builder.bat     # Windows
 ./_Builder.sh    # Linux
 ```
 
-Select your profile and press **`B`** (Build). The scanner will automatically launch before the build starts.
+In **Image Builder** mode, enter the profile number and press **Enter**. If the profile folder contains `.apk` files, the scanner runs before the build.
 
 ### Step 4 (Optional): Validate Manually
 
@@ -168,16 +168,16 @@ If you want to validate packages without building — press **`S`** in the main 
 ## 6. Frequently Asked Questions (FAQ)
 
 **Q: Is renaming files mandatory?**  
-Yes, Image Builder compares the filename against internal metadata. The scanner does this for you automatically.
+If a filename differs from the metadata, use `[S]` and select one profile to confirm a rename. `[S]` → `[A]` only reports discrepancies.
 
 **Q: What if the scanner can't read metadata?**  
-A `Parse Fail` error means `apk adbdump` could not read `.PKGINFO`. Make sure the file is a valid APK (not a renamed `.ipk` or `.deb`) and that the selected runtime can access the `alpine:latest` image.
+If `apk adbdump` cannot read the metadata, check that the file is an OpenWrt APK, not a renamed `.ipk` or `.deb`. Make sure the selected runtime can access `alpine:latest`.
 
 **Q: Does `noarch` guarantee compatibility?**\
 `noarch`/`all` mean the package metadata is not tied to a specific CPU architecture. Dependencies, system APIs, ABI, and OpenWrt-version requirements must still be compatible.
 
 **Q: Can I disable the auto-scanner?**  
-The auto-scanner only runs in IB mode and only when `.apk` files are present. It doesn't slow down the build — validation takes 2-5 seconds per package.
+Automatic scans run only in IB mode when `.apk` files are present. The time needed depends on package count and availability of `alpine:latest`.
 
 **Q: Scanner says "Arch MISMATCH" for a package with my architecture**  
 This warns that the architecture differs: for example, the package targets `x86_64` but the profile uses `aarch64_generic`. Cancel the build and replace the APK with a compatible one. Continuing does not fix the architecture or exclude the package automatically.
@@ -190,26 +190,14 @@ This warns that the architecture differs: for example, the package targets `x86_
 ## 7. Under the Hood: How the Scanner Works
 
 ```
-┌──────────────┐  Docker/Podman run   ┌──────────────────┐
-│  custom_     │  alpine:latest       │  apk adbdump     │
-│  packages/   │ ──────────────────►  │  (reads .PKGINFO)│
-│  *.apk       │                      │  name, version,  │
-└──────────────┘                      │  release, arch   │
-                                      └────────┬─────────┘
-                                               │
-                                        returns JSON
-                                               │
-                                               ▼
-┌──────────────────────────────────────────────────────┐
-│  COMPARISON                                          │
-│  filename_name == metadata_name ✓                    │
-│  filename_version == metadata_version ✓              │
-│  filename_arch  == profile_arch   ✓ (or noarch)      │
-│                                                      │
-│  If mismatch → prompt to rename                     │
-│  If arch ≠ profile and ≠ noarch → warning            │
-│  exit 0 = all good, exit 1 = issues found            │
-└──────────────────────────────────────────────────────┘
+custom_packages/<profile>/*.apk
+  ↓ Docker / Podman · alpine:latest · apk adbdump
+  ├─ name + version → <name>-<version>.apk
+  │    ├─ [S] → 1…N : confirm before renaming
+  │    └─ [S] → [A] : read-only scan
+  └─ arch → SRC_ARCH (except all / noarch)
+exit 0 : no issues
+exit 1 : errors or warnings
 ```
 
 ---
@@ -222,4 +210,4 @@ This warns that the architecture differs: for example, the package targets `x86_
 *   **Troubleshooting and FAQ** — [Lesson 7](07-troubleshooting-faq.en.md).
 
 Back to [lessons index](index.en.md).
-# checksum:MD5=6e19cd4b8b40e9bf10467389cee5284f
+# checksum:MD5=22e1cdd722f6587d7eb88bb800a887cb

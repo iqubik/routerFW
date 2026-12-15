@@ -27,7 +27,11 @@ class PackerPublishTests(unittest.TestCase):
         self.work = Path(temp.name)
         lang = self.work / "system/lang"
         lang.mkdir(parents=True)
-        for name in ("helper.sh", *(f"release.{loc}.env" for loc in ("ru", "en", "fa", "zh"))):
+        self.helper = lang / ("helper.ps1" if WINDOWS else "helper.sh")
+        shutil.copyfile(ROOT / "system/lang" / self.helper.name, self.helper)
+        (lang.parent / "version.env").write_bytes(b"ROUTERFW_VERSION=fixture-mark\n")
+        for loc in ("ru", "en", "fa", "zh"):
+            name = f"release.{loc}.env"
             shutil.copyfile(ROOT / "system/lang" / name, lang / name)
         self.worker = self.work / "system/packer_worker.ps1"
         text = (ROOT / PACKER).read_text(encoding="utf-8")
@@ -73,6 +77,16 @@ class PackerPublishTests(unittest.TestCase):
     def test_cancel_does_not_invoke_check_all(self):
         result = self.invoke(PACKER, self.work, b"N\n")
         self.assertEqual(result.returncode, 0, result)
+        # The real native UI helper must load before the confirmation prompt.
+        self.assertIn(b"Builder fixture-mark [EN]", result.stdout)
+        self.assertIn(b"OpenWrt Packer", result.stdout)
+        self.assert_previous_kept()
+
+    def test_helper_load_failure_cannot_publish(self):
+        # A present but broken helper must not be packed as a successful release.
+        self.helper.write_bytes(b"throw 'fixture error'\n" if WINDOWS else b"return 13\n")
+        result = self.invoke(PACKER, self.work)
+        self.assertNotEqual(result.returncode, 0, result)
         self.assert_previous_kept()
 
     def test_archive_roundtrip_normalizes_only_the_copy(self):

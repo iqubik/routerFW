@@ -84,7 +84,7 @@ class TestgateTests(unittest.TestCase):
             "ROUTERFW_TEST_BASH": "chosen-bash", "ROUTERFW_PYTHON_EXE": "chosen-python",
             "ROUTERFW_TEST_POWERSHELL": "chosen-powershell",
             "C_VAL": "\x1b[92m", "L_CLEAN_HEADER": "menu", "RUNTIME_FORCE": "docker",
-            "ROUTERFW_RUNTIME": "docker", "VER_NUM": "4.71", "WINDOW_TITLE": "menu-title",
+            "ROUTERFW_RUNTIME": "docker", "VER_NUM": "4.80", "WINDOW_TITLE": "menu-title",
             "MODE_TITLE": "menu-mode", "SYS_LANG": "RU", "ROUTERFW_TEST_LOG": "wrong.log",
             "ROUTERFW_TEST_COMPOSE_PROVIDER": "standalone", "ROUTERFW_TEST_MODE": "1",
         }
@@ -231,6 +231,45 @@ class TestgateTests(unittest.TestCase):
         self.assertEqual(len(top), 5)
         self.assertEqual(top[0], "1.100 s | WSL | check with spaces")
         self.assertEqual(top[-1], "0.003 s | BAT | a")
+
+    def test_machine_summary_requires_matching_native_log_for_each_platform(self):
+        record = "[ROUTERFW_TEST_SUMMARY v1] pass=1 fail=0\n"
+        for bad_suite, bad_log in (
+            (None, None), ("bat", None), ("wsl", None),
+            ("wsl", record.replace("pass=1", "pass=2")),
+            ("bat", "=== Total: 1 OK, 0 FAIL ===\n"),
+            ("bat", record + record),
+        ):
+            with self.subTest(suite=bad_suite, log=bad_log), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                folder = root / "artifacts" / "testgate" / "fixture"
+                folder.mkdir(parents=True)
+
+                def fake_suite(command, env):
+                    if command[0] == "wsl.exe":
+                        suite, native = "wsl", folder / "tester.sh.native.md"
+                        self.assertEqual(command[-3], native.relative_to(root).as_posix())
+                    else:
+                        suite, native = "bat", folder / "tester.bat.native.md"
+                        self.assertEqual(env["ROUTERFW_TEST_LOG"], str(native))
+                    body = bad_log if suite == bad_suite else record
+                    if body is not None:
+                        native.write_text("full log\n" + body, encoding="utf-8")
+                    return Mock(stdout=iter(["compact log\n", record]), wait=lambda: 0)
+
+                with (patch.object(testgate, "ROOT", root),
+                      patch.object(testgate, "artifact_dir", return_value=folder),
+                      patch.object(testgate, "wsl_repo_path", return_value="/repo"),
+                      patch.object(testgate, "start_suite", side_effect=fake_suite),
+                      patch.object(testgate.sys, "stdout", io.StringIO()) as output):
+                    self.assertEqual(testgate.main(["--lang=EN", "--color=never"]),
+                                     int(bad_suite is not None), output.getvalue())
+                for suite, ext in (("bat", "bat"), ("wsl", "sh")):
+                    # При сбое оставляем оба свидетельства, а не затираем поток.
+                    log = (folder / f"tester.{ext}.md").read_text(encoding="utf-8")
+                    self.assertEqual(log, ("compact log\n" if suite == bad_suite else "full log\n") + record)
+                    native = folder / f"tester.{ext}.native.md"
+                    self.assertEqual(native.exists(), suite == bad_suite and bad_log is not None)
 
     def test_parallel_suite_limit_is_shared_with_bat_and_wsl(self):
         cases = [

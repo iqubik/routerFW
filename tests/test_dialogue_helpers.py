@@ -139,7 +139,7 @@ esac
                 )
                 output = (result.stdout + result.stderr).decode("utf-8", "replace")
                 self.assertEqual(result.returncode, 0, output)
-                self.assertIn(mirror_label, output)
+                self.assertIn(mirror_label, " ".join(output.split()))
                 self.assertIn(old.name, output)
                 self.assertEqual(old.read_bytes(), b"existing profile")
                 self.assertFalse((profiles / ".conf").exists())
@@ -150,10 +150,18 @@ esac
 
     def test_wizard_selection_uses_a_value_not_the_bash_exit_code(self):
         wizard = (ROOT / "system/create_profile.sh").read_text(encoding="utf-8")
-        function = "read_selection() {" + wizard.split("read_selection() {", 1)[1]
+        function = "wizard_viewport() {" + wizard.split("wizard_viewport() {", 1)[1]
         function = function.split("\nsource_details() {", 1)[0]
+        stub = """
+declare -A L=([PromptSelect]=Select [PromptBack]=Back [PromptExit]=Exit)
+hui() { printf '%s' "$1"; }
+wizard_items=(); wizard_details=()
+for ((i=1;i<=300;i++)); do wizard_items+=("Entry $i"); done
+read_wizard_page Ti Hi
+printf '\nselection=%s\n' "$WIZARD_SELECTION"
+"""
         result = subprocess.run(
-            ["bash", "-c", function + '\nread_selection 300; printf "\nselection=%s\n" "$WIZARD_SELECTION"'],
+            ["bash", "-c", function + stub],
             input=b"0256\n", capture_output=True, timeout=5,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

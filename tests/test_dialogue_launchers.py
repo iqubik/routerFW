@@ -124,6 +124,19 @@ exit 0
         self.assertIn("Cleanup cancelled. No data removed.", result.stdout)
         self.assertFalse(self.docker_log.exists())
 
+    def test_interactive_single_profile_cleanup_requires_yes_before_runtime(self):
+        self.configure_cleanup_engine()
+        for action, answer in (("c\n1", ""), ("m\nc\n2", "N")):
+            with self.subTest(action=action):
+                result = self.invoke(f"{action}\n1\n{answer}\n\n0\n\n")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Cleanup cancelled. No data removed.", result.stdout)
+                self.assertFalse(self.docker_log.exists(), result.stdout)
+        result = self.invoke("c\n1\n1\nYES\n\n0\n\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("volume rm build_fixture_imagebuilder-cache", self.docker_log.read_text().splitlines())
+        self.assertTrue((self.ib_output / "sample.bin").is_file())
+
     def test_reset_refuses_output_ancestor_symlink_before_touching_volumes(self):
         outside = self.root / "outside"
         original = self.root / "firmware_output"

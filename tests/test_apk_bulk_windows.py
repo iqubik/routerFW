@@ -40,11 +40,17 @@ class ApkBulkWindowsTests(unittest.TestCase):
         self.calls = self.root / "calls"
 
     def run_scanner(self, *, pkg_arch="aarch64_generic", target="aarch64_generic",
-                    runtime=None, rc=0, check_only=True, key=None):
+                    runtime=None, rc=0, check_only=True, key=None, menu_waits=False, tty_enter=False):
         env = dict(os.environ, HOME=str(self.root), XDG_CACHE_HOME=str(self.root), PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}",
                    ROUTERFW_CONTAINER_RUNTIME=str(runtime or self.runtime),
                    ROUTERFW_STUB_CALLS=str(self.calls), ROUTERFW_STUB_ARCH=pkg_arch,
+                   ROUTERFW_PACKAGE_STATS=str(self.root / "stats"),
                    ROUTERFW_STUB_RC=str(rc))
+        env.pop("ROUTERFW_APK_MENU_WAITS", None)
+        if menu_waits:
+            env["ROUTERFW_APK_MENU_WAITS"] = "1"
+        if not check_only:
+            env.pop("ROUTERFW_PACKAGE_STATS")
         args = [PS, "-NoProfile", "-File", str(SCANNER), "-ProfileID", "fake_profile",
                 "-Lang", "EN"]
         if target:
@@ -57,6 +63,8 @@ class ApkBulkWindowsTests(unittest.TestCase):
                                   capture_output=True, timeout=15, text=True)
         master, slave = pty.openpty()
         try:
+            if tty_enter:
+                os.write(master, b"\n")
             return subprocess.run(args, cwd=self.root, env=env, stdin=slave,
                                   capture_output=True, timeout=15, text=True)
         finally:
@@ -66,6 +74,7 @@ class ApkBulkWindowsTests(unittest.TestCase):
     def test_no_terminal_wait_or_network_even_on_success(self):
         result = self.run_scanner()
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertEqual((self.root / "stats").read_text().split(), ["1", "1", "0", "0"])
         self.assertNotIn("Press Enter", result.stdout)
         self.assertEqual(self.calls.read_text().splitlines(), [
             "run", "--rm", "--network", "none", "-v", f"{self.profile}:/data:ro",
@@ -77,6 +86,7 @@ class ApkBulkWindowsTests(unittest.TestCase):
         self.apk.rename(wrong)
         result = self.run_scanner()
         self.assertEqual(result.returncode, 1)
+        self.assertEqual((self.root / "stats").read_text().split(), ["1", "1", "0", "1"])
         self.assertIn(self.apk.stem, result.stdout)
         self.assertEqual(wrong.read_bytes(), b"fixture")
         self.assertFalse(self.apk.exists())
@@ -103,7 +113,10 @@ class ApkBulkWindowsTests(unittest.TestCase):
 
     def test_empty_profile_needs_no_runtime(self):
         self.apk.unlink()
-        self.assertEqual(self.run_scanner(runtime=self.root / "absent").returncode, 0)
+        result = self.run_scanner(runtime=self.root / "absent")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "")
+        self.assertEqual((self.root / "stats").read_text().split(), ["0", "0", "0", "0"])
         self.assertFalse(self.calls.exists())
 
     def test_single_profile_still_prompts_and_renames(self):
@@ -112,6 +125,16 @@ class ApkBulkWindowsTests(unittest.TestCase):
         result = self.run_scanner(check_only=False, key="y\n")
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         self.assertEqual(self.apk.read_bytes(), b"fixture")
+
+    def test_scanner_pause_belongs_to_the_menu_or_the_standalone_tool(self):
+        # У меню S своя пауза. Самостоятельный запуск с терминала ждёт Enter.
+        prompt = "Press Enter to close the scanner."
+        child = self.run_scanner(check_only=False, menu_waits=True)
+        self.assertEqual(child.returncode, 0, (child.stdout, child.stderr))
+        self.assertNotIn(prompt, child.stdout)
+        standalone = self.run_scanner(check_only=False, tty_enter=True)
+        self.assertEqual(standalone.returncode, 0, (standalone.stdout, standalone.stderr))
+        self.assertEqual(standalone.stdout.count(prompt), 1, standalone.stdout)
 
 
 if __name__ == "__main__":

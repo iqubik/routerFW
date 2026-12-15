@@ -82,10 +82,19 @@ class LauncherLocaleTests(unittest.TestCase):
             'PROFILE_NAME="fixture"\nTARGET_PROFILE="fixture"\nSRC_ARCH="test"\n',
             encoding="utf-8",
         )
+        # Проверяем выбор языка при обычном запуске уже созданного профиля.
+        defaults = self.root / "custom_files/fixture/etc/uci-defaults"
+        defaults.mkdir(parents=True)
+        (defaults / "99-permissions.sh").write_bytes(b"#!/bin/sh\nexit 0\n")
         for filename in ("_Builder.sh", "_Builder.bat", "system/version.env"):
             shutil.copy2(REPO / filename, self.root / filename)
         for lc in ("en", "ru"):
-            shutil.copy2(REPO / f"system/lang/{lc}.env", self.root / f"system/lang/{lc}.env")
+            source = (REPO / f"system/lang/{lc}.env").read_text(encoding="utf-8")
+            localized = "\n".join(
+                "L_DETECT_TITLE=FIXTURE_LOCALE_DETECTOR" if line.startswith("L_DETECT_TITLE=") else line
+                for line in source.splitlines()
+            )
+            (self.root / f"system/lang/{lc}.env").write_bytes((localized + "\n").encode())
         english = (self.root / "system/lang/en.env").read_text(encoding="utf-8")
         for code, marker in MARKERS.items():
             body = "\n".join(
@@ -137,6 +146,7 @@ class LauncherLocaleTests(unittest.TestCase):
                     self.assertIn(MARKERS[code], out)
                     self.assertNotIn(MARKERS["FA" if code == "ZH" else "ZH"], out)
                     self.assertIn("build-all", out)
+                    self.assertNotIn("FIXTURE_LOCALE_DETECTOR", out)
         for code in MARKERS:
             rc, out = self.invoke(platform, "--lang=" + code, "wizard")
             self.assertEqual(rc, 0, out[-1200:])
@@ -148,6 +158,9 @@ class LauncherLocaleTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "requires native CMD and PowerShell")
     def test_batch_forced_selection(self):
         self.check_forced_selection("bat")
+        rc, output = self.invoke("bat", "help")
+        self.assertEqual(rc, 0, output[-1200:])
+        self.assertIn("FIXTURE_LOCALE_DETECTOR", output)
 
     @unittest.skipIf(os.name == "nt", "POSIX locale precedence is tested on Linux")
     def test_bash_autodetect_uses_locale_precedence_and_exact_tags(self):
@@ -169,6 +182,7 @@ class LauncherLocaleTests(unittest.TestCase):
             with self.subTest(settings=settings):
                 rc, out = self.invoke("sh", "help", **settings)
                 self.assertEqual(rc, 0, out[-1200:])
+                self.assertIn("FIXTURE_LOCALE_DETECTOR", out)
                 for lang, marker in MARKERS.items():
                     self.assertEqual(marker in out, lang == code, out[-1200:])
         rc, out = self.invoke("sh", "--lang=EN", "help", lang="fa_IR.UTF-8")

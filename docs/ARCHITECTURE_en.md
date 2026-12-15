@@ -7,7 +7,7 @@
 
 # routerFW — Architecture & Process Flow
 
-> Version: 4.71. Last updated: 2026-11.
+> Version: 4.80. Last updated: 2026-11.
 
 ---
 
@@ -110,7 +110,10 @@ Main Menu
   ├─ [C]          Cleanup Wizard (cache, volumes, full reset)
   ├─ [W]          Create new profile wizard  →  system/create_profile.sh / .ps1  (exit: 0, same as main menu)
   ├─ [I]          Import .ipk/.apk packages  →  system/import_ipk.sh / .ps1 (APK support since v4.50)
+  │               [I] → [A]  Import all profiles, confirmations per profile
+  │                         → Profile and package summary
   ├─ [S]          APK Scanner — validate & rename .apk  →  system/apk_scanner.sh / .ps1 (since v4.70)
+  │               [S] → [A]  All profiles: check only, no renames
   ├─ [F]          Check All — update checksum:MD5 in all unpacker files
   ├─ [P]          Run _packer.bat / _packer.sh (resource packaging)
   └─ [0]          Quit
@@ -144,16 +147,17 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, since v4.70)
   │
   ├─ Parameters:  $1 = PROFILE_ID,  $2 = TARGET_ARCH,  env: APK_SCANNER_LANG=RU|EN|FA|ZH
   │        (PowerShell: -ProfileId, -TargetArch, -Lang)
+  │        [S] → [A]: --check-only (SH) / -CheckOnly (BAT) → Profile and package summary
   │
   ├─ [1] Search *.apk in custom_packages/<profile>/
   │        └─ No files → exit 0 (silent)
   │
   ├─ [2] For each APK:
-  │        selected runtime run --rm alpine:latest apk adbdump -- /input/<file>.apk
+  │        Docker / Podman: alpine:latest → apk adbdump
   │        │
-  │        ├─ Reads .PKGINFO from container (no unzip — the only reliable method)
-  │        ├─ Parses: Package (name), Version, Arch
-  │        └─ Parse error → exit 1 (invalid APK file)
+  │        ├─ Read-only /data mount; WSL with .exe: stdin → /tmp/routerfw-scan.apk
+  │        ├─ Read fields line by line: name, version, arch
+  │        └─ Read failure → next APK; final exit code 1
   │
   ├─ [3] Architecture validation:
   │        ├─ pkg_arch == "all" || "noarch"  →  UNIVERSAL (skip, OK)
@@ -161,8 +165,9 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, since v4.70)
   │        └─ pkg_arch ≠ target_arch        →  WARNING (non-blocking)
   │
   ├─ [4] Filename vs metadata comparison:
-  │        Expected format:  <name>-<version>-<release>.apk
+  │        Expected format:  <name>-<version>.apk
   │        ├─ Matches  →  "Name matches" (OK)
+  │        ├─ With [S] → [A], a filename mismatch produces a warning without a prompt
   │        └─ Mismatch → Prompt: "Rename? [Y/n]"
   │              ├─ Y  →  mv / Rename-Item  →  "✓ Renamed"
   │              └─ n  →  "Skipped" (warning)
@@ -426,4 +431,4 @@ On Linux and Windows, the test creates an isolated archive, runs the unpacker, a
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=c424cdf3adbd03b4af26115d38a5ec1c
+# checksum:MD5=b4534df7306957003faeb5d657aae666

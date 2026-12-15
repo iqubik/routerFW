@@ -14,6 +14,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PythonGateTests(unittest.TestCase):
+    def test_runner_suppresses_bytecode_in_itself_and_child_processes(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "tests"
+            folder.mkdir()
+            runner = folder / "run_unittest.py"
+            shutil.copyfile(ROOT / "tests/run_unittest.py", runner)
+            # Встроенный Python может выставлять ignore_environment. Проверяем
+            # реальный импорт с диска в дочернем процессе, а не только флаги.
+            (folder / "child_probe.py").write_text("value = 42\n", encoding="utf-8")
+            (folder / "test_sample.py").write_text(
+                "import os, subprocess, sys, unittest\n"
+                "class Probe(unittest.TestCase):\n"
+                "    def test_child(self):\n"
+                "        self.assertEqual(os.environ.get('PYTHONDONTWRITEBYTECODE'), '1')\n"
+                "        code = 'import sys; sys.path.insert(0, \"tests\"); import child_probe; print(child_probe.value)'\n"
+                "        output = subprocess.check_output([sys.executable, '-c', code])\n"
+                "        self.assertEqual(output.strip(), b'42')\n",
+                encoding="utf-8",
+            )
+            clean_env = dict(os.environ)
+            clean_env.pop("PYTHONDONTWRITEBYTECODE", None)
+            clean_env.pop("PYTHONPYCACHEPREFIX", None)
+            result = subprocess.run([sys.executable, str(runner)], cwd=work, env=clean_env,
+                                    capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(list(folder.rglob("*.pyc")))
+
     def test_isolated_discovery_counts_real_successes(self):
         for body, expected in (
             ("", 1),
@@ -98,6 +125,7 @@ class PythonGateTests(unittest.TestCase):
 
         # Управляем порядком завершения без sleep: после выхода CLI в Windows
         # очередь должна получить сразу два свободных слота, но не раньше.
+        self.assertEqual(len(gate.ISOLATED), len(set(gate.ISOLATED)))
         names = gate.ISOLATED[:8]
         self.assertIn("test_cli_surface", names)
         modules = {name: [name + ".Fixture.test_once"] for name in names}
@@ -129,6 +157,8 @@ class PythonGateTests(unittest.TestCase):
                       patch("concurrent.futures.wait", finish_one)):
                     output = list(gate.scheduled_results(SimpleNamespace(submit=submit), modules, jobs))
                 self.assertCountEqual(output, names)
+                if windows_pair:
+                    self.assertEqual(output[:3], ["test_cli_surface", "test_profile_pickers", "test_locale_launchers"])
                 self.assertEqual(batches[:2], [jobs - int(windows_pair), jobs])
                 self.assertFalse(active)
 

@@ -251,6 +251,153 @@ function Invoke-RestMethod { throw 'offline' }
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(fixture)],
             os.environ.copy())
 
+    def wizard_page_fixture(self):
+        self.copy_wizard()
+        shutil.copyfile(ROOT / "system/create_profile.sh", self.output / "system/create_profile.sh")
+        self.output.joinpath("releases.html").write_text(
+            '<a href="24.10.2/">stable</a>\n' +
+            "".join(f'<a href="24.09.{i:02d}/">old</a>\n' for i in range(40)),
+            encoding="utf-8")
+        self.output.joinpath("catalog.json").write_text(json.dumps({
+            "default_packages": ["base-files"] + [f"lab-package-{i:02d}" for i in range(1, 41)],
+            "profiles": {f"router_{i:03d}": {"titles": [{"title": f"Device {i:03d}"}],
+                                             "device_packages": []}
+                         for i in range(1, 301)},
+        }), encoding="utf-8")
+
+    def assert_wizard_pages(self, command, answers):
+        env = os.environ.copy()
+        env["SYS_LANG"] = "EN"
+        result = subprocess.run(command, cwd=self.output, input=answers,
+                                capture_output=True, timeout=30, env=env)
+        output = result.stdout.decode("utf-8", errors="replace")
+        self.assertEqual(result.returncode, 0, (output, result.stderr))
+        # Размер страницы может зависеть от ширины текста. Проверяем факт
+        # перелистывания и точное соответствие модели, а не случайную ёмкость.
+        self.assertRegex(output, r"OpenWrt FW (Windows|Linux) Builder")
+        self.assertIn("Profile wizard / Step 1:", output)
+        self.assertIn("ImmortalWrt (More packages, optimized)", output)
+        self.assertIn("┌", output)
+        release = re.split(r"Step [23]:[^\r\n]*[\r\n]+", output)[1]
+        release_row = next(line for line in release.splitlines() if re.search(r"\[1\] +24\.10\.2", line))
+        self.assertIn("[4]", release_row)
+        release_rows = [line for line in release.splitlines() if re.search(r"\[\d+\] +24\.", line)]
+        offsets = lambda line: [m.start() for m in re.finditer(r"24\.\d+\.\d+", line)]
+        self.assertGreaterEqual(len(release_rows), 3)
+        self.assertEqual(offsets(release_rows[0]), offsets(release_rows[2]), release)
+        self.assertLess(release_row.index("[2]"), 25, release_row)
+        self.assertIn("development.", release)
+        self.assertNotIn("...", release)
+        frames = re.split(r"Step 5:[^\r\n]*[\r\n]+", output)
+        self.assertEqual(len(frames), 5, output)
+        pages = [re.search(r"Page (\d+)/(\d+) +\| +Ahead: (\d+)", f) for f in frames[1:]]
+        self.assertTrue(all(pages), output)
+        self.assertEqual([int(p[1]) for p in pages[:3]], [1, 2, 1], output)
+        for page in pages:
+            self.assertEqual(int(page[2]) - int(page[1]), int(page[3]), output)
+        numbers = [re.findall(r"\[(\d+)\] +Device \d+", f) for f in frames[1:]]
+        self.assertEqual(numbers[0], numbers[2])
+        self.assertEqual(int(numbers[0][-1])+1, int(numbers[1][0]))
+        self.assertRegex(frames[1], r"(?m)\[1\] +Device 001 +\[2\] +Device 002")
+        self.assertIn("280", numbers[3])
+        self.assertIn("router_280", frames[4])
+        package_frames = re.split(r"Default packages:[\r\n]+", frames[4])
+        package_pages = [f for f in package_frames[1:] if re.search(r"Page \d+/\d+", f)]
+        self.assertEqual(len(package_pages), 2, output)
+        self.assertNotIn("lab-package-40", package_pages[0])
+        self.assertIn("lab-package-40", package_pages[1])
+        self.assertIn('TARGET_PROFILE="router_280"',
+                      (self.output / "profiles" / "paged.conf").read_text(encoding="utf-8"))
+
+    def wizard_pages_command(self, powershell):
+        if not powershell:
+            return [bash_executable(), "-c", """
+curl() {
+    case "$2" in
+      */releases/) cat releases.html;;
+      */targets/) echo '<a href="mediatek/">target</a>';;
+      */mediatek/) echo '<a href="filogic/">subtarget</a>';;
+      */filogic/) echo '<a href="openwrt-imagebuilder-demo.tar.zst">imagebuilder</a>';;
+      */profiles.json) cat catalog.json;;
+      *) return 99;;
+    esac
+}
+. ./system/create_profile.sh
+"""]
+        fixture = self.output / "wizard-pages.ps1"
+        fixture.write_text("""
+function Invoke-WebRequest($Uri, [switch]$UseBasicParsing) {
+    $html = switch -Wildcard ($Uri) {
+        '*/releases/' { Get-Content -Raw releases.html }
+        '*/targets/' { '<a href="mediatek/">target</a>' }
+        '*/mediatek/' { '<a href="filogic/">subtarget</a>' }
+        '*/filogic/' { '<a href="openwrt-imagebuilder-demo.tar.zst">imagebuilder</a>' }
+        default { throw "Unexpected URL: $Uri" }
+    }
+    return @{ Content=$html }
+}
+function Invoke-RestMethod { Get-Content -Raw catalog.json | ConvertFrom-Json }
+. ./system/create_profile.ps1
+""", encoding="utf-8-sig")
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(fixture)]
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell"),
+                         "Windows PowerShell wizard is exercised on Windows CI")
+    def test_powershell_paged_device_catalog(self):
+        self.wizard_page_fixture()
+        self.assert_wizard_pages(self.wizard_pages_command(True),
+                                 b"1\n1\n1\nn\np\n?280\n280\n?\nn\n0\n\npaged\n0\n")
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("jq"),
+                         "Bash wizard paging is exercised on Linux/WSL with jq")
+    def test_bash_paged_device_catalog(self):
+        self.wizard_page_fixture()
+        self.assert_wizard_pages(self.wizard_pages_command(False),
+                                 b"1\n1\n1\nn\np\n?280\n280\n?\nn\n0\n\npaged\n0\n")
+
+    @unittest.skipUnless(shutil.which("powershell" if os.name == "nt" else "jq"),
+                         "Requires Windows PowerShell or Linux jq")
+    def test_narrow_wizard_keeps_revision_and_overwrite_path(self):
+        self.wizard_page_fixture()
+        is_ps = os.name == "nt"
+        extension = "ps1" if is_ps else "sh"
+        script = self.output / "system" / f"create_profile.{extension}"
+        encoding = "utf-8-sig" if is_ps else "utf-8"
+        # Подменяем только датчик размеров в копии: 40×16, правый столбец зарезервирован.
+        sensor = ("function Get-WizardViewport { @{ Width=39; Height=16 } }" if is_ps else
+                  "wizard_viewport() { WIZARD_WIDTH=39; WIZARD_HEIGHT=16; }")
+        marker = "# --- ОСНОВНОЙ ЦИКЛ ---"
+        original = script.read_text(encoding=encoding)
+        self.assertEqual(original.count(marker), 1)
+        script.write_bytes(original.replace(marker, sensor).encode(encoding))
+        stem = "vendor_" + "long_device_name_" * 4
+        model = stem + "v1"
+        catalog = {"default_packages": ["base-files"], "profiles": {
+            stem + f"v{i}": {"title": "Shared model prefix", "device_packages": []}
+            for i in range(1, 21)}}
+        (self.output / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+        profile = self.output / "profiles" / f"{model}_24102_ow_full.conf"
+        profile.parent.mkdir(exist_ok=True)
+        profile.write_bytes(b"sentinel\n")
+        env = dict(os.environ, SYS_LANG="RU")
+        if not is_ps:
+            env["LC_ALL"] = "C"
+        result = subprocess.run(self.wizard_pages_command(is_ps), cwd=self.output,
+                                input=b"1\n1\n1\n?1\n1\n\n\nn\nz\n0\n", env=env,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        output = result.stdout.decode("utf-8")
+        pages = [s for s in re.split(r"(?m)^\s*OpenWrt FW ", output) if "Шаг 5:" in s]
+        self.assertEqual(len(pages), 3, output)
+        for page in pages:
+            self.assertLessEqual(len(page.splitlines()), 16, page)
+            self.assertIn("[N]", page)
+        self.assertIn(model, "".join(pages[1].splitlines()))
+        prompt = output.split("[!] Профиль уже существует:", 1)[1].split("Заменить существующий", 1)[0]
+        self.assertIn(f"profiles/{profile.name}", "".join(prompt.splitlines()))
+        self.assertEqual(profile.read_bytes(), b"sentinel\n")
+        self.assertEqual(list(profile.parent.iterdir()), [profile])
+
     def test_existing_profiles_default_to_prebuilt_off(self):
         profiles = sorted((ROOT / "profiles").glob("*.conf"))
         self.assertTrue(profiles)

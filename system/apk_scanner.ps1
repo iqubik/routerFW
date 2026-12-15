@@ -84,24 +84,27 @@ if ($ProfileID -ne "") {
 }
 
 # --- ЗАГОЛОВОК ---
-Write-Host "`n==========================================================" -ForegroundColor Cyan
-Write-Host "  $T_SCAN_TITLE v$ScriptVersion" -ForegroundColor Cyan
-Write-Host "==========================================================" -ForegroundColor Cyan
-$profDisp = if ($ProfileID) { $ProfileID } else { (Get-HelperText Helper_Global) }
-Write-Host "[$(Get-HelperText Helper_Target)]  " -NoNewline -ForegroundColor Cyan
-Write-Host "$(Get-HelperText Scan_Profile) " -NoNewline -ForegroundColor Gray
-Write-Host "$profDisp" -ForegroundColor White
-Write-Host "          " -NoNewline -ForegroundColor Cyan
-Write-Host "$(Get-HelperText Scan_Architecture) " -NoNewline -ForegroundColor Gray
-Write-Host "$(if ($TargetArch) { $TargetArch } else { Get-HelperText Scan_Undefined })" -ForegroundColor White
-Write-Host "[$(Get-HelperText Helper_Paths)]   " -NoNewline -ForegroundColor Cyan
-Write-Host "$(Get-HelperText Scan_Source) " -NoNewline -ForegroundColor Gray
-Write-Host "$apkDir" -ForegroundColor Gray
-Write-Host "==========================================================" -ForegroundColor Cyan
+if (-not $env:ROUTERFW_PACKAGE_STATS) {
+    Show-RouterFwFrame "$T_SCAN_TITLE v$ScriptVersion" $Lang
+    $profDisp = if ($ProfileID) { $ProfileID } else { Get-HelperText Helper_Global }
+    $archDisplay = if ($TargetArch) { $TargetArch } else { Get-HelperText Scan_Undefined }
+    $archTone = if ($TargetArch) { 'Green' } else { 'Yellow' }
+    Show-RouterFwField (Get-HelperText Scan_Profile) $profDisp
+    Show-RouterFwField (Get-HelperText Scan_Architecture) $archDisplay $archTone
+    Show-RouterFwField (Get-HelperText Scan_Source) $apkDir
+    Show-RouterFwRule
+}
 
 # --- ПРОВЕРКА ---
+$found = 0
+$scanned = 0
+$renamed = 0
+$warnings = 0
+$apkFiles = @()
+$pendingReason = ''
+try {
 if (-not (Test-Path -LiteralPath $apkDir -PathType Container)) {
-    Write-Host "[!] $(Get-HelperText Scan_MissingPath @($apkDir))" -ForegroundColor Yellow
+    if (-not $env:ROUTERFW_PACKAGE_STATS) { Write-Host "[!] $(Get-HelperText Scan_MissingPath @($apkDir))" -ForegroundColor Yellow }
     exit 0
 }
 
@@ -114,14 +117,21 @@ try {
     }
     throw
 }
-if ($apkFiles.Count -eq 0) {
-    Write-Host "[+] $T_NO_FILES" -ForegroundColor Green
+$found = $apkFiles.Count
+if ($found -eq 0) {
+    if (-not $env:ROUTERFW_PACKAGE_STATS) { Write-Host "[+] $T_NO_FILES" -ForegroundColor Green }
     exit 0
+}
+
+if ($env:ROUTERFW_PACKAGE_STATS) {
+    Write-Host ""
+    Show-RouterFwField (Get-HelperText Scan_Profile) $ProfileID
 }
 
 $ContainerRuntime = Resolve-ContainerRuntime
 if (-not $ContainerRuntime) {
-    Write-Host "[ERROR] $(Get-HelperText Scan_Runtime)" -ForegroundColor Red
+    $pendingReason = Get-HelperText Scan_Runtime
+    Write-Host "[ERROR] $pendingReason" -ForegroundColor Red
     exit 1
 }
 $ContainerRuntimeName = Split-Path -Leaf $ContainerRuntime
@@ -130,13 +140,10 @@ $IsPodmanRuntime = ($ContainerRuntimeName -match '^podman(\.exe)?$')
 Write-Host "[*] $T_SCANNING $apkDir ($(Get-HelperText Scan_Files @($apkFiles.Count)))" -ForegroundColor Cyan
 Write-Host ""
 
-$scanned  = 0
-$renamed  = 0
-$warnings = 0
-
 foreach ($apk in $apkFiles) {
     $apkName = $apk.Name
     $apkPath = $apk.FullName
+    $scanReasons = @()
     Write-Host "[$scanned] $apkName" -ForegroundColor Cyan
 
     # --- 1. Runtime adbdump ---
@@ -171,6 +178,7 @@ foreach ($apk in $apkFiles) {
     } catch {
         Write-Host "    [ERR] $T_PARSE_FAIL : $apkName" -ForegroundColor Red
         if ($CheckOnly) { Write-Host "    $($_.Exception.Message)" -ForegroundColor Red }
+        Write-RouterFwPackageResult Result_Error $apkName $_.Exception.Message
         $warnings++
         Write-Host ""
         $scanned++
@@ -188,6 +196,7 @@ foreach ($apk in $apkFiles) {
 
         if ($CheckOnly) {
             Write-Host "    $(Get-HelperText Scan_NeedsManual)" -ForegroundColor Yellow
+            $scanReasons += "${T_NAME_WARN}: $correctName"
             $warnings++
         } else {
             # На NTFS Test-Path находит и сам исходный файл при смене регистра.
@@ -226,25 +235,33 @@ foreach ($apk in $apkFiles) {
         } else {
             Write-Host "    [WARN] $T_ARCH_WARN" -ForegroundColor Yellow
             Write-Host "    [WARN] $(Get-HelperText Scan_ArchComparison @($T_ARCH_DETAIL, $pkgArch, $TargetArch))" -ForegroundColor Yellow
+            $scanReasons += "$T_ARCH_WARN ($pkgArch → $TargetArch)"
             $warnings++
         }
     } elseif ($CheckOnly) {
-        Write-Host "    [WARN] $(Get-HelperText Scan_MissingTargetArch) ($pkgArch)" -ForegroundColor Yellow
+        $missingArch = Get-HelperText Scan_MissingTargetArch
+        Write-Host "    [WARN] $missingArch ($pkgArch)" -ForegroundColor Yellow
+        $scanReasons += $missingArch
         $warnings++
     } else {
         Write-Host "    [INFO] $pkgArch ($(Get-HelperText Scan_Unchecked))" -ForegroundColor Gray
     }
 
+    if ($scanReasons.Count -gt 0) {
+        Write-RouterFwPackageResult Result_Warning $apkName ($scanReasons -join '; ')
+    } else {
+        Write-RouterFwPackageResult Result_Checked $apkName
+    }
     Write-Host ""
     $scanned++
 }
 
-Write-Host "==========================================================" -ForegroundColor Cyan
+Show-RouterFwRule
 Write-Host ($T_DONE -f $scanned, $renamed, $warnings) -ForegroundColor Cyan
-Write-Host "==========================================================" -ForegroundColor Cyan
+Show-RouterFwRule
 
-# Пауза
-if (-not $CheckOnly -and -not [Console]::IsInputRedirected) {
+# В пункте S паузу делает меню, даже если сканер завершится досрочно.
+if (-not $CheckOnly -and $env:ROUTERFW_APK_MENU_WAITS -ne '1' -and -not [Console]::IsInputRedirected) {
 
     $null = Read-Host "`n $(Get-HelperText Scan_Enter)"
 }
@@ -253,4 +270,13 @@ if ($warnings -gt 0) {
     exit 1
 }
 exit 0
-# checksum:MD5=81513f3f8e298a2ed5df9b5c85fca1d6
+} finally {
+    if ($env:ROUTERFW_PACKAGE_STATS) {
+        if (-not $pendingReason) { $pendingReason = Get-HelperText Result_Interrupted }
+        for ($i = $scanned; $i -lt $found; $i++) {
+            Write-RouterFwPackageResult Result_Pending $apkFiles[$i].Name $pendingReason
+        }
+    }
+    Write-RouterFwPackageStats $found $scanned 0 $warnings
+}
+# checksum:MD5=820a4cc68c9aaa5e998ea25801b9465e

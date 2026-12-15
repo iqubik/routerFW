@@ -68,7 +68,7 @@ Result:    ERROR — unable to satisfy dependencies
 luci-i18n-podkop-ru-0.260124.35205.apk  →  luci-i18n-podkop-ru-0.7.14-r1.apk
 ```
 
-此前只能用 `unzip -p ... .PKGINFO` 手工提取版本，或凭经验猜测。现在可由 **APK 扫描器**处理。
+APK 扫描器从软件包本身的元数据中读取版本，不依赖文件名。
 
 ---
 
@@ -86,7 +86,7 @@ luci-i18n-podkop-ru-0.260124.35205.apk  →  luci-i18n-podkop-ru-0.7.14-r1.apk
 <a name="4-apk-scanner-automatic-validation-and-correction"></a>
 ## 4. APK 扫描器：自动验证与修正
 
-从 **v4.70** 起，构建器提供 **APK 扫描器**（当前版本为 4.71），在构建前检查、修正 `.apk` 文件。
+从 **v4.70** 起，构建器提供 **APK 扫描器**，在构建前检查、修正 `.apk` 文件。
 
 <a name="what-it-does"></a>
 ### 它会做什么？
@@ -96,22 +96,22 @@ luci-i18n-podkop-ru-0.260124.35205.apk  →  luci-i18n-podkop-ru-0.7.14-r1.apk
 
 1. **提取元数据：**通过所选 Docker 或 Podman 运行环境执行：
    ```bash
-   docker run --rm alpine:latest apk adbdump -- /package.apk
-   # or podman run --rm ...
+   docker run --rm -i --network none alpine:latest sh -c 'cat > /tmp/routerfw-scan.apk && exec apk adbdump /tmp/routerfw-scan.apk' < ./package.apk
    ```
-   这会在不使用 unzip 的情况下读取 APK 内的 `.PKGINFO`，从而可靠地取得实际版本和架构。
+   这是 Bash 示例。请将 `./package.apk` 换成实际文件路径。使用 Podman 时，把 `docker` 换成 `podman`。扫描器逐行读取 `apk adbdump` 输出的 `name`、`version` 和 `arch` 字段。
 
-2. **比较文件名：**与内部元数据对照（`name-version-release.arch.apk`）。
+2. **比较文件名：**与内部元数据对照（`<name>-<version>.apk`）。
 
 3. **验证软件包架构：**将它和配置的目标架构比对。
 
-4. **提示重命名：**文件名不匹配时可选择修正，默认同意。
+4. **提示重命名：**选择单个配置时，若文件名不匹配，按 **Enter** 即可确认重命名。
 
 <a name="when-it-runs"></a>
 ### 何时运行？
 
 - **自动：**在 IB 模式下，若 `custom_packages/` 中存在 `.apk`，就在启动 Compose 前使用所选运行环境扫描。
 - **手动：**在构建器主菜单中选择 **`[S] APK 扫描器`**。
+- **所有配置：**在 `[S]` 的配置选择界面按 `[A]` 进行只读扫描。在 Source Builder 模式下，选择 `[I]` → `[A]` 为所有配置导入 IPK/APK。导入仍按配置分别确认；一个配置出错不会中断其他配置。
 
 <a name="example-output"></a>
 ### 示例输出
@@ -162,7 +162,7 @@ mkdir -p custom_packages/my_profile
 <a name="step-2-copy-apk-files"></a>
 ### 第 2 步：复制 APK 文件
 
-把所需的 `.apk` 放入该目录。文件名不匹配时，扫描器可以修正。
+将所需的 `.apk` 文件复制到该目录。
 
 <a name="step-3-run-the-builder"></a>
 ### 第 3 步：运行构建器
@@ -172,7 +172,7 @@ _Builder.bat     # Windows
 ./_Builder.sh    # Linux
 ```
 
-选择配置并按 **`B`**（构建）。构建开始前会自动启动扫描器。
+在 **Image Builder** 模式下，输入配置编号并按 **Enter**。如果该配置目录有 `.apk` 文件，扫描器会在构建前运行。
 
 <a name="step-4-optional-validate-manually"></a>
 ### 第 4 步（可选）：手动验证
@@ -185,16 +185,16 @@ _Builder.bat     # Windows
 ## 6. 常见问题
 
 **问：必须改文件名吗？**  
-是的，Image Builder 会比较文件名和内部元数据。扫描器可自动处理。
+如果文件名与元数据不符，请在 `[S]` 中选择单个配置并确认重命名。`[S]` → `[A]` 仅报告差异。
 
 **问：扫描器读不出元数据怎么办？**  
-`Parse Fail` 表示 `apk adbdump` 无法读取 `.PKGINFO`。请确认文件确实是有效的 APK，而不是改扩展名的 `.ipk` 或 `.deb`，并确认所选运行环境能访问 `alpine:latest` 镜像。
+如果 `apk adbdump` 无法读取元数据，请确认这是 OpenWrt 的 APK 文件，不是改了后缀的 `.ipk` 或 `.deb`，并检查所选运行环境能否访问 `alpine:latest` 镜像。
 
 **问：`noarch` 能保证兼容吗？**\
 不能。`noarch` 和 `all` 只表示包的元数据不限定 CPU 架构。依赖、系统 API、ABI 和 OpenWrt 版本要求仍须兼容。
 
 **问：可以关闭自动扫描吗？**  
-只有在 IB 模式且有 `.apk` 时才会自动扫描。每个包通常仅需 2–5 秒，不会明显拖慢构建。
+只有在 IB 模式下存在 `.apk` 文件时才会自动扫描。耗时取决于软件包数量以及 `alpine:latest` 镜像是否可用。
 
 **问：扫描器对看似同架构的包显示“Arch MISMATCH”，怎么办？**  
 这表示架构不匹配。例如，包面向 `x86_64`，但配置使用 `aarch64_generic`。建议取消构建并换成兼容的 APK。继续构建不会修正架构，也不会自动排除此包。
@@ -208,26 +208,14 @@ _Builder.bat     # Windows
 ## 7. 工作原理：扫描器内部流程
 
 ```
-┌──────────────┐  Docker/Podman run   ┌──────────────────┐
-│  custom_     │  alpine:latest       │  apk adbdump     │
-│  packages/   │ ──────────────────►  │  (reads .PKGINFO)│
-│  *.apk       │                      │  name, version,  │
-└──────────────┘                      │  release, arch   │
-                                      └────────┬─────────┘
-                                               │
-                                        returns JSON
-                                               │
-                                               ▼
-┌──────────────────────────────────────────────────────┐
-│  COMPARISON                                          │
-│  filename_name == metadata_name ✓                    │
-│  filename_version == metadata_version ✓              │
-│  filename_arch  == profile_arch   ✓ (or noarch)      │
-│                                                      │
-│  If mismatch → prompt to rename                     │
-│  If arch ≠ profile and ≠ noarch → warning            │
-│  exit 0 = all good, exit 1 = issues found            │
-└──────────────────────────────────────────────────────┘
+custom_packages/<profile>/*.apk
+  ↓ Docker / Podman · alpine:latest · apk adbdump
+  ├─ name + version → <name>-<version>.apk
+  │    ├─ [S] → 1…N : 确认后重命名
+  │    └─ [S] → [A] : 只读扫描
+  └─ arch → SRC_ARCH (all / noarch 除外)
+exit 0 : 没有问题
+exit 1 : 出现错误或警告
 ```
 
 ---
@@ -241,4 +229,4 @@ _Builder.bat     # Windows
 *   **故障排查与常见问题**：[第 7 课](07-troubleshooting-faq.zh.md)。
 
 返回[教程目录](index.zh.md)。
-# checksum:MD5=2d5ef0e7cd44bf488f14b5b0aaaea588
+# checksum:MD5=dcccb932e5a1291cb7754aea2276f9fa

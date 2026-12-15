@@ -267,5 +267,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='
 exit /b %ERRORLEVEL%
 
 :confirm_overwrite
-powershell -NoProfile -ExecutionPolicy Bypass -Command "while ($true) { [Console]::Write($env:L_CAPTURE_OVERWRITE + ': '); $reply = [Console]::ReadLine(); if ($null -eq $reply) { exit 1 }; $reply = $reply.Trim(); if ($reply -eq '' -or $reply -ieq 'Y') { exit 0 }; if ($reply -ieq 'N') { exit 1 }; [Console]::WriteLine($env:L_CAPTURE_YES_NO) }"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "if (-not [Console]::IsOutputRedirected) { . '.\system\lang\helper.ps1'; Show-RouterFwFrame 'diff.zip' $env:CAPTURE_LANG }; while ($true) { [Console]::Write($env:L_CAPTURE_OVERWRITE + ': '); $reply = [Console]::ReadLine(); if ($null -eq $reply) { exit 1 }; $reply = $reply.Trim(); if ($reply -eq '' -or $reply -ieq 'Y') { exit 0 }; if ($reply -ieq 'N') { exit 1 }; [Console]::WriteLine($env:L_CAPTURE_YES_NO) }"
 exit /b %ERRORLEVEL%

@@ -94,41 +94,53 @@ cleanup_import() {
 }
 
 import_error() {
-    printf '[ERR] %s\n' "$(hui Imp_WriteFailed "$1")" >&2
+    import_pending_reason=$(hui Imp_WriteFailed "$1")
+    printf '[ERR] %s\n' "$import_pending_reason" >&2
     exit 1
 }
 
-trap 'cleanup_import || exit 1' EXIT
+finish_import() {
+    local rc=$1
+    cleanup_import || rc=1
+    if [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]]; then
+        local file reason="${import_pending_reason:-$(hui Result_Interrupted)}"
+        for file in "${IPK_FILES[@]:IMPORTED_COUNT+SKIPPED_COUNT+INPUT_ERRORS}"; do
+            hui_package_result Result_Pending "${file##*/}" "$reason"
+            reason=$(hui Result_Interrupted)
+        done
+    fi
+    hui_package_stats "$FOUND" "$IMPORTED_COUNT" "$SKIPPED_COUNT" "$INPUT_ERRORS" || :
+    (( rc == $1 )) || exit "$rc"
+}
+
+trap 'finish_import "$?"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 OVERWRITE_ALL=false
 IMPORTED_COUNT=0
+FOUND=0
+IPK_FILES=()
+import_pending_reason=
+SKIPPED_COUNT=0
 # Ошибка входного IPK не мешает разобрать следующие архивы, но весь импорт
 # обязан завершиться с ошибкой. Сбой публикации останавливает цикл сразу.
 INPUT_ERRORS=0
 
-echo -e "\n${C_CYAN}==========================================================${C_RST}"
-echo -e "  $(hui Imp_Title "$SCRIPT_VERSION" "$TARGET_ARCH")"
-echo -e "${C_CYAN}==========================================================${C_RST}"
-
-PROFILE_DISP="${PROFILE_ID:-$(hui Helper_Global)}"
-echo -ne " [$(hui Helper_Context)] ${C_GRY}$(hui Imp_Profile) ${C_WHT}$PROFILE_DISP${C_RST}\n"
-
-echo -ne " [$(hui Helper_Target)]  ${C_GRY}$(hui Imp_Architecture) ${C_RST}"
-if [ -n "$TARGET_ARCH" ]; then
-    echo -e "${C_GRN}$TARGET_ARCH${C_RST}"
-else
-    echo -e "${C_RED}$(hui Imp_Undefined)${C_RST}"
+if [[ -z "${ROUTERFW_PACKAGE_STATS:-}" ]]; then
+    hui_ui_frame "$(hui Imp_Title "$SCRIPT_VERSION" "$TARGET_ARCH")" "$imp_lang"
+    PROFILE_DISP="${PROFILE_ID:-$(hui Helper_Global)}"
+    arch_tone=92; arch_label="$TARGET_ARCH"
+    if [[ -z "$TARGET_ARCH" ]]; then arch_tone=91; arch_label=$(hui Imp_Undefined); fi
+    hui_ui_field "$(hui Imp_Profile)" "$PROFILE_DISP"
+    hui_ui_field "$(hui Imp_Architecture)" "$arch_label" "$arch_tone"
+    hui_ui_field "$(hui Imp_Source)" "$IPK_DIR"
+    hui_ui_field "$(hui Imp_Output)" "$OUT_DIR"
+    hui_ui_rule
 fi
-
-echo -e " [$(hui Helper_Paths)]   ${C_GRY}$(hui Imp_Source) $IPK_DIR${C_RST}"
-echo -e "           ${C_GRY}$(hui Imp_Output) $OUT_DIR${C_RST}"
-echo -e "           ${C_GRY}$(hui Imp_Temp) tmp/${C_RST}"
-echo -e "${C_CYAN}==========================================================${C_RST}"
 
 # --- ПРОВЕРКИ ОКРУЖЕНИЯ ---
 if [ ! -d "$IPK_DIR" ]; then
-    echo -e "${C_YEL}[!] $(hui Imp_NoFolder "$IPK_DIR")${C_RST}"
+    [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]] || echo -e "${C_YEL}[!] $(hui Imp_NoFolder "$IPK_DIR")${C_RST}"
     exit 0
 fi
 
@@ -136,10 +148,16 @@ fi
 shopt -s nullglob
 IPK_FILES=("$IPK_DIR"/*.ipk "$IPK_DIR"/*.apk)
 shopt -u nullglob
+FOUND=${#IPK_FILES[@]}
 
-if [ ${#IPK_FILES[@]} -eq 0 ]; then
-    echo -e "${C_YEL}[!] $(hui Imp_NoFiles "$IPK_DIR")${C_RST}"
+if [ "$FOUND" -eq 0 ]; then
+    [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]] || echo -e "${C_YEL}[!] $(hui Imp_NoFiles "$IPK_DIR")${C_RST}"
     exit 0
+fi
+
+if [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]]; then
+    printf '\n'
+    hui_ui_field "$(hui Imp_Profile)" "$PROFILE_ID"
 fi
 
 mkdir -p -- "$OUT_DIR" tmp || import_error "$OUT_DIR"
@@ -149,7 +167,7 @@ tmp_dev=$(stat -c %d -- tmp) || import_error tmp
 [ "$out_dev" = "$tmp_dev" ] || import_error "$OUT_DIR"
 
 for IPK_PATH in "${IPK_FILES[@]}"; do
-    IPK_NAME=$(basename "$IPK_PATH")
+    IPK_NAME=${IPK_PATH##*/}
     echo -e "${C_CYAN}[+] $(hui Imp_Processing "$IPK_NAME")${C_RST}"
     
     IS_APK=false
@@ -172,70 +190,102 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
         # 2a. Распаковка APK v3 через выбранный контейнерный runtime.
         if [ -z "$CONTAINER_RUNTIME_BIN" ]; then
             CONTAINER_RUNTIME_BIN="$(resolve_container_runtime)" || {
-                echo -e "${C_RED}$(hui Imp_Runtime)${C_RST}"
+                import_pending_reason=$(hui Imp_Runtime)
+                echo -e "${C_RED}$import_pending_reason${C_RST}"
                 exit 1
             }
             CONTAINER_RUNTIME_NAME="$(basename "$CONTAINER_RUNTIME_BIN")"
         fi
         echo -e "    ${C_CYAN}[*] $(hui Imp_AdbDump "$CONTAINER_RUNTIME_BIN")${C_RST}"
         
-        APK_ABS_DIR=$(cd "$(dirname "$IPK_PATH")" && pwd)
-        APK_FILE=$(basename "$IPK_PATH")
-        
-        MOUNT_ARG="$APK_ABS_DIR:/data:ro"
-        if [[ "$CONTAINER_RUNTIME_NAME" == podman* ]]; then
-            MOUNT_ARG="$APK_ABS_DIR:/data:ro,z"
-        fi
-        ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -v "$MOUNT_ARG" alpine:latest apk adbdump "/data/$APK_FILE" 2>/dev/null) || ADBDUMP_OUT=""
-        
-        if [ -n "$ADBDUMP_OUT" ]; then
-            PKG_NAME=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  name: " | sed 's/.*name: //' | tr -d '\r')
-            PKG_VERSION=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  version: " | sed 's/.*version: //' | tr -d '\r')
-            PKG_ARCH=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  arch: " | sed 's/.*arch: //' | tr -d '\r')
-            
-            # Парсинг зависимостей
-            RAW_DEPS=$(echo "$ADBDUMP_OUT" | awk '
-              /^  depends:/ {in_deps=1; next}
-              in_deps {
-                if (match($0, /^    - /)) { sub(/^    - /, ""); print }
-                else if (match($0, /^  [a-z]/) || match($0, /^#/)) { in_deps=0 }
-              }
-            ')
-            for dep in $RAW_DEPS; do
-                if [[ "$dep" =~ ^(so|cmd|pc): ]]; then continue; fi
-                [ -z "$dep" ] && continue
-                [ -z "$PKG_DEPS" ] && PKG_DEPS="+$dep" || PKG_DEPS="$PKG_DEPS +$dep"
-            done
-            
-            # Извлечение скриптов
-            POSTINST_CONTENT=$(echo "$ADBDUMP_OUT" | awk '/^  post-install: \|/ {in_s=1; next} in_s {if (match($0, /^    /)) {sub(/^    /, ""); print} else if ($0 ~ /^[ \t]*$/) {print ""} else if (match($0, /^  [a-z]/)) {in_s=0}}')
-            PRERM_CONTENT=$(echo "$ADBDUMP_OUT" | awk '/^  pre-deinstall: \|/ {in_s=1; next} in_s {if (match($0, /^    /)) {sub(/^    /, ""); print} else if ($0 ~ /^[ \t]*$/) {print ""} else if (match($0, /^  [a-z]/)) {in_s=0}}')
-            
-            echo -e "    ${C_GRN}[+] $(hui Imp_Metadata)${C_RST}"
+        dump_rc=0
+        if [[ "$CONTAINER_RUNTIME_NAME" == *.exe ]]; then
+            # Docker/Podman из Windows не обязаны понимать WSL-путь /mnt/c.
+            # Как в APK-сканере: передаём байты архива, а не каталог хоста.
+            ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm -i --network none alpine:latest \
+                sh -c 'cat > /tmp/routerfw-import.apk && exec apk adbdump /tmp/routerfw-import.apk' \
+                < "$IPK_PATH" 2>"$TEMP_DIR/adbdump.err") || dump_rc=$?
         else
-            echo -e "    ${C_RED}[!] $(hui Imp_DockerFailed)${C_RST}"
+            APK_ABS_DIR=$(cd "$(dirname "$IPK_PATH")" && pwd) || import_error "$IPK_PATH"
+            MOUNT_ARG="$APK_ABS_DIR:/data:ro"
+            if [[ "$CONTAINER_RUNTIME_NAME" == podman* ]]; then
+                MOUNT_ARG="$APK_ABS_DIR:/data:ro,z"
+            fi
+            ADBDUMP_OUT=$("$CONTAINER_RUNTIME_BIN" run --rm --network none -v "$MOUNT_ARG" \
+                alpine:latest apk adbdump "/data/$IPK_NAME" </dev/null 2>"$TEMP_DIR/adbdump.err") || dump_rc=$?
         fi
+        # Частичный вывод при ненулевом коде не является метаданными. Ошибка
+        # одного APK не блокирует другие пакеты и не превращается в «нет подтверждения».
+        if ((dump_rc != 0)) || [[ -z "$ADBDUMP_OUT" ]]; then
+            reason=$(hui Scan_NoMetadataOutput)
+            if ((dump_rc != 0)); then
+                local_exit="exit=$dump_rc"
+                reason=$(hui Imp_DockerError "$local_exit")
+            fi
+            printf '[ERR] %s: %s\n' "$IPK_NAME" "$reason" >&2
+            if [[ -s "$TEMP_DIR/adbdump.err" ]]; then cat -- "$TEMP_DIR/adbdump.err" >&2; fi
+            hui_package_result Result_Error "$IPK_NAME" "$reason"
+            ((++INPUT_ERRORS))
+            continue
+        fi
+
+        ADBDUMP_OUT=${ADBDUMP_OUT//$'\r\n'/$'\n'}
+        ADBDUMP_OUT=${ADBDUMP_OUT%$'\r'}
+        PKG_NAME=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  name:" | sed -E 's/^  name:[[:space:]]*//; s/[[:space:]]+$//')
+        PKG_VERSION=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  version:" | sed -E 's/^  version:[[:space:]]*//; s/[[:space:]]+$//')
+        PKG_ARCH=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  arch:" | sed -E 's/^  arch:[[:space:]]*//; s/[[:space:]]+$//')
+        if [[ -z "$PKG_NAME" || -z "$PKG_VERSION" ]]; then
+            reason=$(hui Scan_IncompleteMetadata)
+            printf '[ERR] %s: %s\n' "$IPK_NAME" "$reason" >&2
+            hui_package_result Result_Error "$IPK_NAME" "$reason"
+            ((++INPUT_ERRORS))
+            continue
+        fi
+
+        # Парсинг зависимостей
+        RAW_DEPS=$(echo "$ADBDUMP_OUT" | awk '
+          /^  depends:/ {in_deps=1; next}
+          in_deps {
+            if (match($0, /^    - /)) { sub(/^    - /, ""); print }
+            else if (match($0, /^  [a-z]/) || match($0, /^#/)) { in_deps=0 }
+          }
+        ')
+        for dep in $RAW_DEPS; do
+            if [[ "$dep" =~ ^(so|cmd|pc): ]]; then continue; fi
+            [ -z "$dep" ] && continue
+            [ -z "$PKG_DEPS" ] && PKG_DEPS="+$dep" || PKG_DEPS="$PKG_DEPS +$dep"
+        done
+
+        # Извлечение скриптов
+        POSTINST_CONTENT=$(echo "$ADBDUMP_OUT" | awk '/^  post-install: \|/ {in_s=1; next} in_s {if (match($0, /^    /)) {sub(/^    /, ""); print} else if ($0 ~ /^[ \t]*$/) {print ""} else if (match($0, /^  [a-z]/)) {in_s=0}}')
+        PRERM_CONTENT=$(echo "$ADBDUMP_OUT" | awk '/^  pre-deinstall: \|/ {in_s=1; next} in_s {if (match($0, /^    /)) {sub(/^    /, ""); print} else if ($0 ~ /^[ \t]*$/) {print ""} else if (match($0, /^  [a-z]/)) {in_s=0}}')
+
+        echo -e "    ${C_GRN}[+] $(hui Imp_Metadata)${C_RST}"
     else
         # 2b. Распаковка IPK
         if ! tar -xf "$IPK_PATH" -C "$TEMP_DIR/unpack" 2>/dev/null; then
             printf '[ERR] %s\n' "$(hui Imp_BadData "$IPK_NAME")" >&2
+            hui_package_result Result_Error "$IPK_NAME" "$(hui Imp_BadData "$IPK_NAME")"
             ((++INPUT_ERRORS))
             continue
         fi
         if [ ! -f "$TEMP_DIR/unpack/data.tar.gz" ]; then
             printf '[ERR] %s: %s\n' "$IPK_NAME" "$(hui Imp_NoData)" >&2
+            hui_package_result Result_Error "$IPK_NAME" "$(hui Imp_NoData)"
             ((++INPUT_ERRORS))
             continue
         fi
         # Наличие data.tar.gz ещё не означает, что Makefile сможет его распаковать.
         if ! tar -tzf "$TEMP_DIR/unpack/data.tar.gz" >/dev/null 2>&1; then
             printf '[ERR] %s: %s\n' "$IPK_NAME" "$(hui Imp_BadData "$IPK_NAME")" >&2
+            hui_package_result Result_Error "$IPK_NAME" "$(hui Imp_BadData "$IPK_NAME")"
             ((++INPUT_ERRORS))
             continue
         fi
         if [ -f "$TEMP_DIR/unpack/control.tar.gz" ]; then
             if ! tar -xf "$TEMP_DIR/unpack/control.tar.gz" -C "$TEMP_DIR/control_data"; then
                 printf '[ERR] %s\n' "$(hui Imp_NoControl "$IPK_NAME")" >&2
+                hui_package_result Result_Error "$IPK_NAME" "$(hui Imp_NoControl "$IPK_NAME")"
                 ((++INPUT_ERRORS))
                 continue
             fi
@@ -286,8 +336,11 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
     # --- 5. ВАЛИДАЦИЯ АРХИТЕКТУРЫ ---
     if [ -z "$PKG_ARCH" ]; then
         printf '    %s: ' "$(hui Imp_UnknownArchitecture)"
-        read -r confirm || continue
-        [[ "$confirm" =~ ^[Yy]$ ]] || continue
+        if ! read -r confirm || [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+            hui_package_result Result_Skipped "$IPK_NAME" "$(hui Result_Declined)"
+            ((++SKIPPED_COUNT))
+            continue
+        fi
     elif [ "$PKG_ARCH" == "all" ] || [ "$PKG_ARCH" == "noarch" ]; then
         echo -e "    $(hui Imp_Universal "$PKG_ARCH") - ${C_GRN}OK${C_RST}"
     elif [ -n "$TARGET_ARCH" ]; then
@@ -300,13 +353,18 @@ for IPK_PATH in "${IPK_FILES[@]}"; do
             echo -e "    $(hui Imp_ProfileArch "$TARGET_ARCH")"
             echo -e "    ----------------------------------------------------------${C_RST}"
             echo -e "    ${C_GRY}[SKIP] $(hui Imp_Brick "$PKG_NAME")${C_RST}"
+            hui_package_result Result_Skipped "$IPK_NAME" "$(hui Imp_Mismatch) ($PKG_ARCH → $TARGET_ARCH)"
+            ((++SKIPPED_COUNT))
             continue
         fi
     else
         echo -e "    $(hui Imp_Unchecked "$PKG_ARCH")${C_RST}"
         printf '    %s: ' "$(hui Imp_Continue)"
-        read -r confirm
-        [[ ! "$confirm" =~ ^[Yy]$ ]] && continue
+        if ! read -r confirm || [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+            hui_package_result Result_Skipped "$IPK_NAME" "$(hui Result_Declined)"
+            ((++SKIPPED_COUNT))
+            continue
+        fi
     fi
 
     # --- 6. ОБРАБОТКА СКРИПТОВ ---
@@ -349,12 +407,15 @@ EOP
     elif [ -d "$TARGET_PKG_DIR" ]; then
         if [ "$OVERWRITE_ALL" = false ]; then
             printf '    %s %s\n' "$(hui Imp_Exists "$PKG_NAME")" "$(hui Imp_ExplainOverwrite)"
-            printf '    %s: ' "$(hui Imp_OverwritePrompt)"
+            printf '    %b%s:%b ' "$C_CYAN" "$(hui Imp_OverwritePrompt)" "$C_RST"
             read -r choice
             case "$choice" in
                 [Aa]) OVERWRITE_ALL=true ;;
                 [Yy]) ;;
-                *) echo "    $(hui Imp_Skipping)"; continue ;;
+                *) echo "    $(hui Imp_Skipping)"
+                   hui_package_result Result_Skipped "$IPK_NAME" "$(hui Result_Declined)"
+                   ((++SKIPPED_COUNT))
+                   continue ;;
             esac
         fi
         replace_existing=true
@@ -442,23 +503,24 @@ EOF
     mv -nT -- "$STAGE" "$TARGET_PKG_DIR" || import_error "$PKG_NAME"
     [ ! -e "$STAGE" ] || import_error "$PKG_NAME"
     PUBLISHED=true
-    cleanup_import || import_error "$PKG_NAME"
-    
-    ((IMPORTED_COUNT++))
+    # Ошибка очистки не отменяет состоявшуюся публикацию пакета.
+    ((++IMPORTED_COUNT))
+    hui_package_result Result_Imported "$IPK_NAME"
+    cleanup_import || exit 1
     echo -e "    ${C_GRN}[OK] $(hui Imp_Success)${C_RST}\n"
 done
 
 cleanup_import || exit 1
-echo -e "${C_CYAN}==========================================================${C_RST}"
+hui_ui_rule
 echo -e "  $(hui Imp_Done "$IMPORTED_COUNT")"
 [ -n "$PROFILE_ID" ] && echo -e "  $(hui Imp_Location "$OUT_DIR")"
-echo -e "${C_CYAN}==========================================================${C_RST}"
+hui_ui_rule
 
-# Вызов из конвейера не должен ждать дополнительного Enter.
-if [ -t 0 ]; then
+# Лаунчер сам держит итоговый экран; отдельный запуск ждёт Enter как раньше.
+if [[ -t 0 && ${ROUTERFW_IMPORT_MENU_WAITS:-0} != 1 ]]; then
     printf '\n %s ' "$(hui Imp_Enter)"
     read -r || :
 fi
 (( INPUT_ERRORS == 0 )) || exit 1
 exit 0
-# checksum:MD5=ee26db4924fa3355190ecfb1686ce8b0
+# checksum:MD5=5148b5fd23e3dd021b22976683f47dbd

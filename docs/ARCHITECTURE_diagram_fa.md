@@ -7,7 +7,7 @@
 
 # نمودارهای فرایند routerFW
 
-> نمودارهای فارسی بر مبنای نسخهٔ 4.71.
+> نمودارهای فارسی بر مبنای نسخهٔ 4.80.
 >
 > متن: [معماری فارسی](ARCHITECTURE_fa.md)؛ [نمودارهای روسی](ARCHITECTURE_diagram_ru.md).
 
@@ -77,7 +77,11 @@ flowchart TD
     I_CHECK --> |خیر| MENU
     I_CHECK --> |بله| I_LIST[ورود IPK/APK: فهرست پروفایل‌ها]
     I_LIST --> I_ID{ID}
-    I_ID --> I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |0| MENU
+    I_ID --> |1..N| I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |A| I_ALL["وارد کردن بسته‌ها برای همهٔ پروفایل‌ها با تأیید جداگانه برای هر پروفایل"]
+    I_ALL --> PACKAGE_TOTALS["خلاصهٔ پروفایل‌ها و بسته‌ها"]
+    PACKAGE_TOTALS --> MENU
     I_RUN --> MENU
 
     CHOICE --> |W| W_RUN[create_profile.sh / .ps1\nراهنما ← فایل جدید profiles/name.conf\n exit: 0]
@@ -97,6 +101,8 @@ flowchart TD
     S_CHECK2 --> |بله| S_LIST2[پویشگر APK: فهرست پروفایل‌ها]
     S_LIST2 --> S_ID2{ID}
     S_ID2 --> |0| MENU
+    S_ID2 --> |A| S_ALL2["همهٔ پروفایل‌ها: فقط بررسی، بدون تغییر نام"]
+    S_ALL2 --> PACKAGE_TOTALS
     S_ID2 --> |1..N| S_RUN2[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\nاعتبارسنجی و تغییر نام]
     S_RUN2 --> MENU
 
@@ -158,10 +164,10 @@ flowchart TD
     S_SCAN --> |خیر| S_EXIT_OK[exit 0 بدون پیام]
     S_SCAN --> |بله| S_FOR[برای هر APK]
 
-    S_FOR --> S_DUMP[محیط اجرای انتخابی: run --rm alpine:latest\napk adbdump -- /input/file.apk]
-    S_DUMP --> S_PARSE{.PKGINFO\nپردازش شد؟}
-    S_PARSE --> |خیر| S_ERR["پردازش ناموفق\nexit 1"]
-    S_PARSE --> |بله| S_EXTRACT[استخراج نام، نسخه، انتشار و معماری]
+    S_FOR --> S_DUMP["Docker / Podman: apk adbdump\n/data · WSL .exe: stdin"]
+    S_DUMP --> S_PARSE{آیا فراداده خوانده شد؟}
+    S_PARSE --> |خیر| S_ERR["خطا در خواندن فراداده"]
+    S_PARSE --> |بله| S_EXTRACT["name, version, arch"]
 
     S_EXTRACT --> S_ARCH{بررسی معماری}
     S_ARCH --> |noarch/all| S_ARCH_UNIV["همگانی ← تأیید"]
@@ -170,13 +176,15 @@ flowchart TD
 
     S_ARCH_UNIV & S_ARCH_OK & S_ARCH_WARN --> S_NAME{نام فایل با فراداده یکسان است؟}
     S_NAME --> |matches| S_NAME_OK["نام منطبق ← تأیید"]
-    S_NAME --> |خیر| S_PROMPT["تغییر نام؟\nY/n"]
+    S_NAME --> |خیر| S_READ_ONLY{فقط بررسی؟}
+    S_READ_ONLY --> |بله| S_SKIP
+    S_READ_ONLY --> |خیر| S_PROMPT["تغییر نام؟\nY/n"]
     S_PROMPT --> S_YES{Y?}
     S_YES --> |بله| S_REN[mv / Rename-Item\n✓ نام تغییر کرد]
     S_YES --> |خیر| S_SKIP["رد شد ← هشدار"]
 
     S_NAME_OK & S_REN & S_SKIP & S_ARCH_WARN & S_ERR --> S_SUMMARY["خلاصه: N پویش‌شده\nM تغییرنام، W هشدار"]
-    S_SUMMARY --> S_EXIT{تغییر نام رد شد یا شکست خورد؟}
+    S_SUMMARY --> S_EXIT{هشدار یا خطایی وجود دارد؟}
     S_EXIT --> |خیر| S_EXIT_OK
     S_EXIT --> |بله| S_EXIT_WARN[exit 1]
 ```
@@ -210,6 +218,9 @@ flowchart TD
     S_CHECK --> |بله| S_LIST["فهرست پروفایل‌ها برای انتخاب ID"]
     S_LIST --> S_ID{ID}
     S_ID --> |0| MENU
+    S_ID --> |A| S_ALL["همهٔ پروفایل‌ها: فقط بررسی، بدون تغییر نام\n--check-only / -CheckOnly"]
+    S_ALL --> S_TOTALS["خلاصهٔ پروفایل‌ها و بسته‌ها"]
+    S_TOTALS --> MENU
     S_ID --> |1..N| S_RUN[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\ncustom_packages/<profile>/*.apk]
     S_RUN --> S_RESULT{"exit 0 or 1?\nنمایش خلاصه"}
     S_RESULT --> MENU
@@ -331,4 +342,4 @@ flowchart TD
 | X | `custom_patches/<id>` خالی نیست. |
 | OI | `firmware_output/imagebuilder/<id>` فایل دارد. |
 | OS | `firmware_output/sourcebuilder/<id>` فایل دارد. |
-# checksum:MD5=bf12f112c74601513bb88e966aa81ce1
+# checksum:MD5=96297f9ac4974f05a0d89377bfa9cde4

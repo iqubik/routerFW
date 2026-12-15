@@ -74,3 +74,41 @@ def configure_redirected_utf8():
         for stream in (sys.stdin, sys.stdout, sys.stderr):
             if stream is not None and not stream.isatty():
                 stream.reconfigure(encoding="utf-8")
+
+
+def print_frame(title, *, color=None):
+    """Decorate interactive screens without touching machine-readable output."""
+    from shutil import get_terminal_size
+
+    if not sys.stdout.isatty():
+        print(title)
+        return
+    if color is None:
+        color = not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb" and (
+            os.name != "nt" or bool(os.environ.get("WT_SESSION") or os.environ.get("ANSICON"))
+        )
+
+    def paint(value, code):
+        return f"\x1b[{code}m{value}\x1b[0m" if color else value
+
+    version = ""
+    try:
+        version = next((line.partition("=")[2].strip()
+                        for line in (CATALOG_DIR.parent / "version.env").read_text(
+                            encoding="utf-8-sig").splitlines()
+                        if line.startswith("ROUTERFW_VERSION=")), "")
+    except OSError:
+        pass
+    platform = "Windows" if os.name == "nt" else "Linux"
+    brand = f"  OpenWrt FW {platform} Builder{' ' + version if version else ''} [{language()}]"
+    url = "https://github.com/iqubik/routerFW"
+    width = min(118, get_terminal_size((80, 24)).columns - 1)
+    if width >= len(brand):
+        rail = "─" * (width - 2)
+        print(paint(f"┌{rail}┐", 90))
+        tail = paint("    " + url, 36) if width >= len(brand) + len(url) + 4 else ""
+        print(paint(brand, 92) + tail)
+        print(paint(f"└{rail}┘", 90))
+    else:
+        print(paint("RouterFW", 92))
+    print(paint("   " + title, 36))

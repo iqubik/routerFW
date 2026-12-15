@@ -84,12 +84,6 @@ T_SKIPPED=$(hui Scan_Skipped)
 T_DONE=$(hui Scan_DoneSh)
 
 # --- ФУНКЦИИ ---
-log_header() {
-    echo -e "${C_CYAN}==========================================================${C_RST}"
-    echo -e "  $T_SCAN_TITLE v$SCRIPT_VERSION"
-    echo -e "${C_CYAN}==========================================================${C_RST}"
-}
-
 log_info() {
     echo -e "    ${C_GRY}[INFO]${C_RST} $1"
 }
@@ -113,29 +107,56 @@ else
     APK_DIR="custom_packages"
 fi
 
-log_header
-echo -e " [$(hui Helper_Target)]  ${C_GRY}$(hui Scan_Profile) ${C_WHT}${PROFILE_ID:-$(hui Helper_Global)}${C_RST}"
-echo -e "           ${C_GRY}$(hui Scan_Architecture) ${C_WHT}${TARGET_ARCH:-$(hui Scan_Undefined)}${C_RST}"
-echo -e " [$(hui Helper_Paths)]   ${C_GRY}$(hui Scan_Source) ${C_WHT}$APK_DIR${C_RST}"
-echo -e "${C_CYAN}==========================================================${C_RST}"
+if [[ -z "${ROUTERFW_PACKAGE_STATS:-}" ]]; then
+    hui_ui_frame "$T_SCAN_TITLE v$SCRIPT_VERSION" "$scan_lang"
+    arch_tone=92; arch_display="$TARGET_ARCH"
+    if [[ -z "$TARGET_ARCH" ]]; then arch_tone=93; arch_display=$(hui Scan_Undefined); fi
+    hui_ui_field "$(hui Scan_Profile)" "${PROFILE_ID:-$(hui Helper_Global)}"
+    hui_ui_field "$(hui Scan_Architecture)" "$arch_display" "$arch_tone"
+    hui_ui_field "$(hui Scan_Source)" "$APK_DIR"
+    hui_ui_rule
+fi
 
 # --- ПРОВЕРКА ---
+FOUND=0
+SCANNED=0
+RENAMED=0
+WARNINGS=0
+APK_FILES=()
+scan_pending_reason=
+finish_scan() {
+    local file
+    if [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]]; then
+        for file in "${APK_FILES[@]:SCANNED}"; do
+            hui_package_result Result_Pending "${file##*/}" "${scan_pending_reason:-$(hui Result_Interrupted)}"
+        done
+    fi
+    hui_package_stats "$FOUND" "$SCANNED" 0 "$WARNINGS" || :
+}
+trap finish_scan EXIT
 if [ ! -d "$APK_DIR" ]; then
-    echo -e "${C_YEL}[!] $(hui Scan_MissingPath "$APK_DIR")${C_RST}"
+    [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]] || echo -e "${C_YEL}[!] $(hui Scan_MissingPath "$APK_DIR")${C_RST}"
     exit 0
 fi
 
 shopt -s nullglob
 APK_FILES=("$APK_DIR"/*.apk)
 shopt -u nullglob
+FOUND=${#APK_FILES[@]}
 
-if [ ${#APK_FILES[@]} -eq 0 ]; then
-    echo -e "${C_GRN}[+] $T_NO_FILES${C_RST}"
+if [ "$FOUND" -eq 0 ]; then
+    [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]] || echo -e "${C_GRN}[+] $T_NO_FILES${C_RST}"
     exit 0
 fi
 
+if [[ -n "${ROUTERFW_PACKAGE_STATS:-}" ]]; then
+    printf '\n'
+    hui_ui_field "$(hui Scan_Profile)" "$PROFILE_ID"
+fi
+
 CONTAINER_RUNTIME_BIN="$(resolve_container_runtime)" || {
-    echo "[ERR] $(hui Scan_Runtime)"
+    scan_pending_reason=$(hui Scan_Runtime)
+    echo "[ERR] $scan_pending_reason"
     exit 1
 }
 CONTAINER_RUNTIME_NAME="$(basename "$CONTAINER_RUNTIME_BIN")"
@@ -143,12 +164,9 @@ CONTAINER_RUNTIME_NAME="$(basename "$CONTAINER_RUNTIME_BIN")"
 echo -e "${C_CYAN}[*] $T_SCANNING $APK_DIR ($(hui Scan_Files "${#APK_FILES[@]}"))${C_RST}"
 echo ""
 
-SCANNED=0
-RENAMED=0
-WARNINGS=0
-
 for APK_PATH in "${APK_FILES[@]}"; do
-    APK_NAME=$(basename "$APK_PATH")
+    APK_NAME=${APK_PATH##*/}
+    scan_reason=
     echo -e "${C_CYAN}[${SCANNED}] ${APK_NAME}${C_RST}"
 
     # --- 1. Runtime adbdump ---
@@ -176,18 +194,24 @@ for APK_PATH in "${APK_FILES[@]}"; do
 
     if [ -z "$ADBDUMP_OUT" ] || (( dump_rc != 0 )); then
         log_error "$T_PARSE_FAIL: $APK_NAME"
+        if ((dump_rc != 0)); then
+            hui_package_result Result_Error "$APK_NAME" "$T_PARSE_FAIL (exit $dump_rc)"
+        else
+            hui_package_result Result_Error "$APK_NAME" "$T_PARSE_FAIL"
+        fi
         ((WARNINGS++))
         echo ""
         ((SCANNED++))
         continue
     fi
 
-    PKG_NAME=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  name: " | sed 's/.*name: //' | tr -d '\r')
-    PKG_VERSION=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  version: " | sed 's/.*version: //' | tr -d '\r')
-    PKG_ARCH=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  arch: " | sed 's/.*arch: //' | tr -d '\r')
+    PKG_NAME=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  name:" | sed -E 's/^  name:[[:space:]]*//; s/[[:space:]]+$//')
+    PKG_VERSION=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  version:" | sed -E 's/^  version:[[:space:]]*//; s/[[:space:]]+$//')
+    PKG_ARCH=$(echo "$ADBDUMP_OUT" | grep -m 1 "^  arch:" | sed -E 's/^  arch:[[:space:]]*//; s/[[:space:]]+$//')
 
     if [ -z "$PKG_NAME" ] || [ -z "$PKG_VERSION" ]; then
         log_error "$T_PARSE_FAIL: $APK_NAME ($(hui Scan_Empty))"
+        hui_package_result Result_Error "$APK_NAME" "$(hui Scan_Empty)"
         ((WARNINGS++))
         echo ""
         ((SCANNED++))
@@ -196,6 +220,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
 
     if (( CHECK_ONLY )) && [ -z "$PKG_ARCH" ]; then
         log_error "$T_PARSE_FAIL: $APK_NAME ($(hui Scan_Architecture) $(hui Scan_Undefined))"
+        hui_package_result Result_Error "$APK_NAME" "$(hui Scan_IncompleteMetadata)"
         ((WARNINGS++))
         ((SCANNED++))
         echo ""
@@ -214,6 +239,7 @@ for APK_PATH in "${APK_FILES[@]}"; do
         CORRECT_PATH="$APK_DIR/$CORRECT_NAME"
 
         if (( CHECK_ONLY )); then
+            scan_reason="$T_NAME_WARN: $CORRECT_NAME"
             ((WARNINGS++))
         else
             printf '%s: ' "$(hui Scan_RenamePrompt "$APK_NAME" "$CORRECT_NAME")"
@@ -246,22 +272,29 @@ for APK_PATH in "${APK_FILES[@]}"; do
         else
             log_warn "$T_ARCH_WARN"
             log_warn "$(hui Scan_ArchComparison "$T_ARCH_WARN_DETAIL" "$PKG_ARCH" "$TARGET_ARCH")"
+            scan_reason="${scan_reason:+$scan_reason; }$T_ARCH_WARN ($PKG_ARCH → $TARGET_ARCH)"
             ((WARNINGS++))
         fi
     elif (( CHECK_ONLY )); then
         log_warn "$(hui Scan_ArchComparison "$(hui Scan_Unchecked)" "$PKG_ARCH" "$(hui Scan_Undefined)")"
+        scan_reason="${scan_reason:+$scan_reason; }$(hui Scan_MissingTargetArch)"
         ((WARNINGS++))
     else
         log_info "$PKG_ARCH ($(hui Scan_Unchecked))"
     fi
 
+    if [[ -n "$scan_reason" ]]; then
+        hui_package_result Result_Warning "$APK_NAME" "$scan_reason"
+    else
+        hui_package_result Result_Checked "$APK_NAME"
+    fi
     echo ""
     ((SCANNED++))
 done
 
-echo -e "${C_CYAN}==========================================================${C_RST}"
+hui_ui_rule
 printf "${T_DONE}\n" "$SCANNED" "$RENAMED" "$WARNINGS"
-echo -e "${C_CYAN}==========================================================${C_RST}"
+hui_ui_rule
 
 # В пункте S пауза единая в меню, в том числе при отсутствии APK или ошибке запуска.
 if (( ! CHECK_ONLY )) && [ -t 0 ] && [ "${ROUTERFW_APK_MENU_WAITS:-}" != 1 ]; then
@@ -273,4 +306,4 @@ if [ "$WARNINGS" -gt 0 ]; then
     exit 1
 fi
 exit 0
-# checksum:MD5=58ace975b9880634fa63d8dc917a8324
+# checksum:MD5=822e53af629e1d1c829f43595b2e9fef

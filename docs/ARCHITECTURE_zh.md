@@ -7,7 +7,7 @@
 
 # routerFW：架构与流程
 
-> 版本：4.71。原文最近更新时间：2026-11。
+> 版本：4.80。原文最近更新时间：2026-11。
 
 ---
 
@@ -110,7 +110,10 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
   ├─ [C]          清理向导（缓存、卷、完全重置）
   ├─ [W]          新配置向导 → system/create_profile.sh / .ps1（0 退出，与主菜单相同）
   ├─ [I]          导入 .ipk/.apk → system/import_ipk.sh / .ps1（v4.50 起支持 APK）
+  │               [I] → [A]  为所有配置导入软件包，逐个配置确认
+  │                         → 汇总配置与软件包结果
   ├─ [S]          APK 扫描器：验证和重命名 .apk → system/apk_scanner.sh / .ps1（自 v4.70）
+  │               [S] → [A]  所有配置：只读检查，不重命名
   ├─ [F]          检查全部：更新解包器中所有文件的 checksum:MD5
   ├─ [P]          运行 _packer.bat / _packer.sh（资源打包）
   └─ [0]          退出
@@ -144,16 +147,17 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, since v4.70)
   │
   ├─ 参数：$1 = PROFILE_ID，$2 = TARGET_ARCH，环境变量 APK_SCANNER_LANG=RU|EN|FA|ZH
   │        (PowerShell: -ProfileId, -TargetArch, -Lang)
+  │        [S] → [A]: --check-only (SH) / -CheckOnly (BAT) → 汇总配置与软件包结果
   │
   ├─ [1] 在 custom_packages/<profile>/ 中查找 *.apk
   │        └─ 无文件 → 静默退出，返回 0
   │
   ├─ [2] 对每个 APK 执行：
-  │        选定运行时 run --rm alpine:latest apk adbdump -- /input/<file>.apk
+  │        Docker / Podman: alpine:latest → apk adbdump
   │        │
-  │        ├─ 在容器中读取 .PKGINFO（不用 unzip；这是可靠的读取方法）
-  │        ├─ 解析：Package（名称）、Version、Arch
-  │        └─ 解析错误 → 返回 1（无效 APK）
+  │        ├─ 只读挂载 /data；WSL 通过 .exe 调用时：stdin → /tmp/routerfw-scan.apk
+  │        ├─ 逐行读取 name、version、arch
+  │        └─ 读取失败时继续下一个 APK；最终退出码为 1
   │
   ├─ [3] 架构验证：
   │        ├─ pkg_arch == "all" || "noarch"  → 通用（跳过，正常）
@@ -161,8 +165,9 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, since v4.70)
   │        └─ pkg_arch ≠ target_arch         → 告警（不阻止继续）
   │
   ├─ [4] 对比文件名与元数据：
-  │        期望格式：<name>-<version>-<release>.apk
+  │        期望格式：<name>-<version>.apk
   │        ├─ 相符 → 正常
+  │        ├─ [S] → [A] 模式下，文件名不匹配只告警，不询问
   │        └─ 不符 → 提示：是否重命名？[Y/n]
   │              ├─ Y → mv / Rename-Item → ✓ 已重命名
   │              └─ n → 跳过（告警）
@@ -426,4 +431,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. 完整流程图（Mermaid）
 
 见[简体中文流程图](ARCHITECTURE_diagram_zh.md)：**§1** 启动、**§2** 主菜单（全部选项）、**§3** 构建及收尾、**§4** 清理向导、**§5** Menuconfig 和图例。俄文版见[俄文流程图](ARCHITECTURE_diagram_ru.md)。
-# checksum:MD5=39d5aba8ab28a3f4369e70380ebc0b08
+# checksum:MD5=623a5e1aaabf72faeda0127e87319407

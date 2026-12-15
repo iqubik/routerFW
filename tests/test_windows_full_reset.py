@@ -148,7 +148,9 @@ class ResetBatch(FullResetFixture):
         content = (
             "@echo off\nsetlocal EnableDelayedExpansion\nchcp 65001 >nul\n"
             + prepare_rows + f"goto {entry}\n" + "\n".join(pieces) +
-            "\n:CLEAN_MENU\nexit /b 0\n:RUN_COMPOSE\nexit /b 0\n"
+            "\n:CLEAN_MENU\n"
+            + ("echo NEXT_PICKER\ncall :SHOW_PROFILE_PICKER CLEAN\n" if select_profile else "") +
+            "exit /b 0\n:RUN_COMPOSE\nexit /b 0\n"
             ":CLEAN_RUNTIME_PROJECT\n>> projects.txt echo !BUILD_MODE!:!CLEAN_PROFILE!\n"
             f"exit /b {runtime_status}\n"
         )
@@ -166,6 +168,24 @@ class ResetBatch(FullResetFixture):
             for prompt, response in answer
         ]
         return run_prompt(command, cwd=self.root, env=env, exchanges=exchanges, timeout=25)
+
+    def test_cli_partial_cleanup_returns_on_back_or_eof(self):
+        for relative in ("_Builder.bat", "system/lang/en.env", "system/version.env"):
+            dst = self.root / relative
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, dst)
+        for args in (["clean"], ["clean", "1"]):
+            for answer in (b"", b"0\r\n"):
+                with self.subTest(args=args, answer=answer):
+                    result = subprocess.run(
+                        ["cmd.exe", "/d", "/c", "call", "_Builder.bat", "--lang=EN", *args],
+                        cwd=self.root, env=dict(os.environ, ROUTERFW_TEST_MODE="1", ROUTERFW_NO_CLS="1"),
+                        input=answer, capture_output=True, timeout=12,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+                    self.assertIn(b"CLEANUP AND MAINTENANCE MENU", result.stdout)
+                    self.assertEqual(result.stdout.count(b"Choose what to clear:"), 1)
+                    self.assertTrue((self.outputs / "imagebuilder/fixture/sample.bin").is_file())
 
     def test_preview_cancel_and_confirm_one_profile(self):
         result = self.run_batch("SRC_ALL", "fixture", ((self.confirm_prompt(), ""),))
@@ -206,6 +226,21 @@ class ResetBatch(FullResetFixture):
         self.assertIn(b"[A] All profiles", result.stdout)
         self.assertFalse((self.root / "X").exists())
         self.assertTrue((self.outputs / "sourcebuilder/fixture/sample.bin").is_file())
+
+    def test_next_picker_after_full_reset_reflects_remaining_outputs(self):
+        # Не возвращаемся на главный экран: в BAT после очистки остаёмся в подменю.
+        (self.outputs / "sourcebuilder/fixture/manual_config").write_bytes(b"CONFIG_TEST=y\n")
+        for choice, target, old, new in (("SRC_ALL", "1", "M·· | OI OS", "··· | OI ··"),
+                                         ("IMG_ALL", "A", "··· | OI ··", "··· | ·· ··")):
+            with self.subTest(choice=choice):
+                result = self.run_batch(choice, "fixture",
+                                        ((self.profile_prompt(), target), (self.confirm_prompt(), "YES")),
+                                        select_profile=True)
+                output = result.stdout.decode("utf-8", "replace")
+                self.assertEqual(result.returncode, 0, output)
+                before, after = output.split("NEXT_PICKER")
+                self.assertIn(old, next(line for line in before.splitlines() if "[ 1] fixture " in line))
+                self.assertIn(new, next(line for line in after.splitlines() if "[ 1] fixture " in line))
 
     def test_runtime_failure_is_nonzero_and_preserves_output(self):
         result = self.run_batch("SRC_ALL", "1", (), cli=True, runtime_status=42)
@@ -288,11 +323,11 @@ class ResetRuntime(FullResetFixture):
         )
         if os.name == "nt":
             runner = self.root / f"{engine}.bat"
-            runner.write_bytes((f'@echo off\r\n"{sys.executable}" "%~dp0fake-runtime.py" %*\r\n'
+            runner.write_bytes((f'@echo off\r\n"{sys.executable}" -B "%~dp0fake-runtime.py" %*\r\n'
                                 'exit /b %errorlevel%\r\n').encode())
         else:
             runner = self.root / engine
-            runner.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}" "$@"\n')
+            runner.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B "{fake}" "$@"\n')
             runner.chmod(0o700)
         env = os.environ | {
             "CONTAINER_EXE": str(runner), "CLEAN_COMPOSE_PROJECT": project,

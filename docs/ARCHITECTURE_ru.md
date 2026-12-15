@@ -7,7 +7,7 @@
 
 # routerFW — Архитектура и поток процессов
 
-> Версия: 4.71. Обновлено: 2026-11.
+> Версия: 4.80. Обновлено: 2026-11.
 
 ---
 
@@ -108,7 +108,10 @@ Smoke-проверки действительно собирают образы 
   ├─ [C]         Мастер очистки (кэш, тома, полный сброс)
   ├─ [W]         Мастер создания нового профиля  →  system/create_profile.sh / .ps1  (выход: 0, как в главном меню)
   ├─ [I]         Импорт .ipk/.apk-пакетов        →  system/import_ipk.sh / .ps1 (поддержка APK с v4.50)
+  │               [I] → [A]  Импорт для всех профилей, подтверждения отдельно для каждого
+  │                         → Общая сводка по профилям и пакетам
   ├─ [S]         APK Scanner — валидация и переименование .apk  →  system/apk_scanner.sh / .ps1 (с v4.70)
+  │               [S] → [A]  Все профили: только проверка, без переименования
   ├─ [F]         Check All — обновить checksum:MD5 во всех файлах unpacker
   ├─ [P]         Вызвать _packer.bat / _packer.sh (упаковка ресурсов)
   └─ [0]         Выход
@@ -142,16 +145,17 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, с v4.70)
   │
   ├─ Параметры:  $1 = PROFILE_ID,  $2 = TARGET_ARCH,  env: APK_SCANNER_LANG=RU|EN|FA|ZH
   │        (PowerShell: -ProfileId, -TargetArch, -Lang)
+  │        [S] → [A]: --check-only (SH) / -CheckOnly (BAT) → Общая сводка по профилям и пакетам
   │
   ├─ [1] Поиск *.apk в custom_packages/<профиль>/
   │        └─ Нет файлов → выход 0 (тихо)
   │
   ├─ [2] Для каждого APK:
-  │        выбранный runtime run --rm alpine:latest apk adbdump -- /input/<file>.apk
+  │        Docker / Podman: alpine:latest → apk adbdump
   │        │
-  │        ├─ Читает .PKGINFO из контейнера (без unzip — единственный надёжный метод)
-  │        ├─ Парсит: Package (имя), Version, Arch
-  │        └─ Ошибка парсинга → exit 1 (некорректный APK-файл)
+  │        ├─ Файл в /data (только чтение); из WSL через .exe: stdin → /tmp/routerfw-scan.apk
+  │        ├─ Построчно: name, version, arch
+  │        └─ Ошибка чтения → следующий APK; итоговый код 1
   │
   ├─ [3] Валидация архитектуры:
   │        ├─ pkg_arch == "all" || "noarch"  →  УНИВЕРСАЛЬНАЯ (пропуск, OK)
@@ -159,8 +163,9 @@ system/apk_scanner.sh / system/apk_scanner.ps1  (v1.0, с v4.70)
   │        └─ pkg_arch ≠ target_arch        →  ПРЕДУПРЕЖДЕНИЕ (не блокировка)
   │
   ├─ [4] Сверка имени файла с метаданными:
-  │        Ожидаемый формат:  <name>-<version>-<release>.apk
+  │        Ожидаемый формат:  <name>-<version>.apk
   │        ├─ Совпадает  →  «Имя соответствует» (OK)
+  │        ├─ В режиме [S] → [A] несовпадение имени даёт предупреждение без запроса
   │        └─ Не совпадает → Prompt: «Переименовать? [Y/n]»
   │              ├─ Y  →  mv / Rename-Item  →  «✓ Переименован»
   │              └─ n  →  «Пропущено» (предупреждение)
@@ -425,4 +430,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. Полная карта процессов (Mermaid)
 
 См. [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md): **§1** Старт · **§2** Главное меню (все команды) · **§3** Сборка + пост-действия · **§4** Cleanup Wizard · **§5** Поток Menuconfig + легенда. EN-диаграммы: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md).
-# checksum:MD5=2b882ba88ce9584c7534f5c33d8cc59d
+# checksum:MD5=a43b421bb707a8110a9c8736310a4919

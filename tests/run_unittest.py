@@ -12,6 +12,8 @@ import unittest
 REPO = Path(__file__).resolve().parents[1]
 (REPO / "tmp").mkdir(parents=True, exist_ok=True)
 sys.dont_write_bytecode = True
+# -B действует только в текущем интерпретаторе. Передаём правило подпроцессам.
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 
 class TimedResult(unittest.TextTestResult):
@@ -43,18 +45,20 @@ class TimedResult(unittest.TextTestResult):
 
 # Только модули, где запуск идёт в личной временной директории, а общий
 # репозиторий доступен только на чтение. Не дробим class/module fixtures.
-# Тяжёлые модули идут первыми. Только локальные сценарии: acceptance здесь
-# подменяет сборку и сеть, а диалоги запускают заглушки в отдельных каталогах.
-# Реальные гонки очереди, таймауты передачи и неизвестные тесты идут отдельно.
+# Тяжёлые модули идут первыми: в двух нативных BAT-прогонах меню профилей
+# занимало 31–35 секунд и в конце очереди оставляло три слота без работы.
+# Сценарии с реальными гонками, таймаутами и собственными пулами остаются
+# последовательными. Каждый разрешённый модуль по-прежнему запускается целиком.
 ISOLATED = (
-    "test_cli_surface", "test_src_prebuilt", "test_locale_launchers",
-    "test_acceptance", "test_src_builder_ccache", "test_packer_publish",
-    "test_wizard_contract", "test_worktree_tree", "test_windows_full_reset",
-    "test_bat_checksum_io", "test_import_transaction", "test_single_build_log",
-    "test_profile_state", "test_dialogue_launchers", "test_dialogue_helpers",
-    "test_helper_locales", "test_menuconfig_persistence", "test_ib_artifact_export",
-    "test_profile_pickers", "test_cli_operator_locales",
-    "test_apk_case_windows", "test_ib_package_staging",
+    "test_cli_surface", "test_profile_pickers", "test_locale_launchers",
+    "test_src_prebuilt", "test_windows_full_reset", "test_wizard_contract",
+    "test_src_builder_ccache", "test_packer_publish", "test_import_transaction",
+    "test_acceptance", "test_worktree_tree", "test_profile_state",
+    "test_bat_checksum_io", "test_helper_locales", "test_single_build_log",
+    "test_dialogue_launchers", "test_menuconfig_persistence", "test_dialogue_helpers",
+    "test_ib_artifact_export", "test_cli_operator_locales", "test_checker_tree_locales",
+    "test_apk_case_windows", "test_ib_package_staging", "test_apk_interactive",
+    "test_package_source_zip", "test_ib_make_retry", "test_profile_zebra",
 )
 TEST_DIR = Path(__file__).resolve().parent
 

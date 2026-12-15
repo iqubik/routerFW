@@ -4,7 +4,7 @@
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
-VER_NUM="4.71"
+VER_NUM="4.80"
 if [ -f "system/version.env" ]; then
     loaded_ver=$(grep -E '^ROUTERFW_VERSION=' "system/version.env" | head -1 | cut -d'=' -f2- | tr -d '"'\''[:space:]\r')
     [ -n "$loaded_ver" ] && VER_NUM="$loaded_ver"
@@ -110,75 +110,75 @@ case "$FORCE_LANG" in RU|EN|FA|ZH) ;; *) FORCE_LANG="AUTO" ;; esac
 SYS_LANG="EN"
 ru_score=0
 
-# Предварительные переменные для лога детекции (будут перезаписаны в словаре, но нужны дефолты)
-L_CHK_ENV="Environment LANG"
-L_CHK_LOCALE="System Locale"
-L_CHK_TZ="Timezone Check"
-L_CHK_WSL="WSL: Windows UI lang"
+if [[ "$FORCE_LANG" == AUTO ]]; then
+    # Предварительные переменные для лога детекции (будут перезаписаны в словаре, но нужны дефолты)
+    L_CHK_ENV="Environment LANG"
+    L_CHK_LOCALE="System Locale"
+    L_CHK_TZ="Timezone Check"
+    L_CHK_WSL="WSL: Windows UI lang"
 
-# 1. Проверка переменной окружения LANG (4 балла)
-if [[ "$LANG" == *"ru"* ]]; then
-    ((ru_score+=4))
-    L_CHK_ENV_RES="${C_OK}RU${C_RST} [+4]"
-else
-    L_CHK_ENV_RES="${C_ERR}EN${C_RST}"
-fi
-
-# 2. Проверка команды locale (3 балла)
-if command -v locale >/dev/null 2>&1; then
-    if locale | grep -qi "ru_RU"; then
-        ((ru_score+=3))
-        L_CHK_LOCALE_RES="${C_OK}RU${C_RST} [+3]"
+    # 1. Проверка переменной окружения LANG (4 балла)
+    if [[ "$LANG" == *"ru"* ]]; then
+        ((ru_score+=4))
+        L_CHK_ENV_RES="${C_OK}RU${C_RST} [+4]"
     else
-        L_CHK_LOCALE_RES="${C_ERR}EN${C_RST}"
+        L_CHK_ENV_RES="${C_ERR}EN${C_RST}"
     fi
-fi
 
-# 3. Проверка временной зоны (2 балла)
-if [ -f /etc/timezone ]; then
-    if grep -qi "Moscow\|Europe/Russian" /etc/timezone; then
-        ((ru_score+=2))
-        L_CHK_TZ_RES="${C_OK}RU${C_RST} [+2]"
+    # 2. Проверка команды locale (3 балла)
+    if command -v locale >/dev/null 2>&1; then
+        if locale | grep -qi "ru_RU"; then
+            ((ru_score+=3))
+            L_CHK_LOCALE_RES="${C_OK}RU${C_RST} [+3]"
+        else
+            L_CHK_LOCALE_RES="${C_ERR}EN${C_RST}"
+        fi
     fi
-elif command -v timedatectl >/dev/null 2>&1; then
-    if timedatectl | grep -qi "Moscow"; then
-        ((ru_score+=2))
-        L_CHK_TZ_RES="${C_OK}RU${C_RST} [+2]"
+
+    # 3. Проверка временной зоны (2 балла)
+    if [ -f /etc/timezone ]; then
+        if grep -qi "Moscow\|Europe/Russian" /etc/timezone; then
+            ((ru_score+=2))
+            L_CHK_TZ_RES="${C_OK}RU${C_RST} [+2]"
+        fi
+    elif command -v timedatectl >/dev/null 2>&1; then
+        if timedatectl | grep -qi "Moscow"; then
+            ((ru_score+=2))
+            L_CHK_TZ_RES="${C_OK}RU${C_RST} [+2]"
+        fi
     fi
-fi
-[ -z "$L_CHK_TZ_RES" ] && L_CHK_TZ_RES="${C_ERR}EN${C_RST}"
+    [ -z "$L_CHK_TZ_RES" ] && L_CHK_TZ_RES="${C_ERR}EN${C_RST}"
 
-# 4. В WSL: системная локаль Windows (5 баллов) — Get-WinSystemLocale отражает язык системы, в отличие от CurrentUICulture (в WSL даёт en)
-_win_locale=""
-if [ $ru_score -lt 5 ] && grep -qi microsoft /proc/version 2>/dev/null; then
-    if command -v powershell.exe >/dev/null 2>&1; then
-        _win_locale=$(powershell.exe -NoProfile -NonInteractive -Command '(Get-WinSystemLocale).Name' </dev/null 2>/dev/null | tr -d '\r\n')
+    # 4. В WSL: системная локаль Windows (5 баллов) — Get-WinSystemLocale отражает язык системы, в отличие от CurrentUICulture (в WSL даёт en)
+    _win_locale=""
+    if [ $ru_score -lt 5 ] && grep -qi microsoft /proc/version 2>/dev/null; then
+        if command -v powershell.exe >/dev/null 2>&1; then
+            _win_locale=$(powershell.exe -NoProfile -NonInteractive -Command '(Get-WinSystemLocale).Name' </dev/null 2>/dev/null | tr -d '\r\n')
+        fi
+        if [[ "$_win_locale" == *"ru"* ]]; then
+            ((ru_score+=5))
+            L_CHK_WSL_RES="${C_OK}RU${C_RST} [+5]"
+        else
+            L_CHK_WSL_RES="${C_ERR}EN${C_RST}"
+        fi
     fi
-    if [[ "$_win_locale" == *"ru"* ]]; then
-        ((ru_score+=5))
-        L_CHK_WSL_RES="${C_OK}RU${C_RST} [+5]"
-    else
-        L_CHK_WSL_RES="${C_ERR}EN${C_RST}"
-    fi
-fi
 
-# Логика суждения
-if [ $ru_score -ge 5 ]; then SYS_LANG="RU"; fi
+    # Логика суждения
+    if [ $ru_score -ge 5 ]; then SYS_LANG="RU"; fi
 
-# Match whole locale tags, not substrings. Do not select Simplified
-# Chinese for zh-TW/HK/MO or Iranian Persian for Dari (fa-AF).
-locale_interface_language() {
-    local tag="${1,,}"
-    tag="${tag%%.*}"
-    tag="${tag%%@*}"
-    tag="${tag//_/-}"
-    case "$tag" in
-        fa|fa-ir) printf '%s' FA ;;
-        zh-cn|zh-sg|zh-hans|zh-hans-*) printf '%s' ZH ;;
-    esac
-}
+    # Match whole locale tags, not substrings. Do not select Simplified
+    # Chinese for zh-TW/HK/MO or Iranian Persian for Dari (fa-AF).
+    locale_interface_language() {
+        local tag="${1,,}"
+        tag="${tag%%.*}"
+        tag="${tag%%@*}"
+        tag="${tag//_/-}"
+        case "$tag" in
+            fa|fa-ir) printf '%s' FA ;;
+            zh-cn|zh-sg|zh-hans|zh-hans-*) printf '%s' ZH ;;
+        esac
+    }
 
-if [ "$FORCE_LANG" = AUTO ]; then
     _posix_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}"
     _extra_lang=$(locale_interface_language "$_posix_locale")
     case "${_posix_locale,,}" in
@@ -228,18 +228,17 @@ if [ -n "${CLI_RUNTIME_ERROR:-}" ]; then
 fi
 
 
-echo -e "${C_LBL}[INIT]${C_RST} $L_DETECT_TITLE"
-echo -e "  ${C_GRY}-${C_RST} ${L_CHK_ENV}${L_CHK_ENV_RES}"
-if [ -n "$L_CHK_LOCALE_RES" ]; then
-    echo -e "  ${C_GRY}-${C_RST} ${L_CHK_LOCALE}${L_CHK_LOCALE_RES}"
-fi
-echo -e "  ${C_GRY}-${C_RST} ${L_CHK_TZ}${L_CHK_TZ_RES}"
-if [ -n "$L_CHK_WSL_RES" ]; then
-    echo -e "  ${C_GRY}-${C_RST} ${L_CHK_WSL}${L_CHK_WSL_RES}"
-fi
-
-# Финальный вердикт языка
+# Явный выбор не запускает определение языка и не печатает его диагностику.
 if [ "$FORCE_LANG" == "AUTO" ]; then
+    echo -e "${C_LBL}[INIT]${C_RST} $L_DETECT_TITLE"
+    echo -e "  ${C_GRY}-${C_RST} ${L_CHK_ENV}${L_CHK_ENV_RES}"
+    if [ -n "$L_CHK_LOCALE_RES" ]; then
+        echo -e "  ${C_GRY}-${C_RST} ${L_CHK_LOCALE}${L_CHK_LOCALE_RES}"
+    fi
+    echo -e "  ${C_GRY}-${C_RST} ${L_CHK_TZ}${L_CHK_TZ_RES}"
+    if [ -n "$L_CHK_WSL_RES" ]; then
+        echo -e "  ${C_GRY}-${C_RST} ${L_CHK_WSL}${L_CHK_WSL_RES}"
+    fi
     echo -e "${C_LBL}[INIT]${C_RST} ${L_VERDICT} ${C_OK}${L_LANG_NAME}${C_RST} ($L_DETECT_SCORE ${ru_score}/10)"
 else
     echo -e "${C_LBL}[INIT]${C_RST} $L_DETECT_FORCED ${C_VAL}${SYS_LANG}${C_RST}"
@@ -267,6 +266,20 @@ RUNTIME_READY=0
 DOCKER_CONFIG_CREATED=0
 DOCKER_CONFIG_DIR=""
 DOCKER_WINDOWS_BRIDGE=0
+
+clear_menu_screen() {
+    # Стираем только видимую область, не историю терминала и не вывод CLI.
+    if [[ -z "${CLI_CMD:-}" && -z "${ROUTERFW_NO_CLS:-}" &&
+          -t 1 && ${TERM:-dumb} != dumb ]] && { [[ -t 0 ]] || [[ ${1:-} == output-tty ]]; }; then
+        if [[ ${1:-} == output-tty ]]; then
+            # Windows Terminal может сдвинуть экран в историю при ED 2.
+            # Ставим курсор в (1,1) и стираем от него до конца окна (ED 0).
+            printf '\033[H\033[0J'
+        else
+            printf '\033[H\033[2J'
+        fi
+    fi
+}
 
 is_wsl_environment() {
     grep -qi microsoft /proc/version 2>/dev/null
@@ -1663,11 +1676,20 @@ do_checksum_clear() {
 confirm_saved_menuconfig() {
     local profile="${1%.conf}"
     local existing="./firmware_output/sourcebuilder/$profile/manual_config"
+    clear_menu_screen
     [ -f "$existing" ] || return 0
     local answer
-    printf '%s %s\n' "${L_K_WARN_EX}" "$existing"
-    printf '  %s\n  %s\n' "$L_K_WARN_L1" "$L_K_WARN_L2"
-    printf '%s ' "${L_K_CONT}"
+    # CLI сохраняет прежний вывод; главное меню показывает диалог в общей рамке.
+    if [[ -z "${CLI_CMD:-}" ]]; then
+        print_menu_frame "$L_K_TITLE" "" "${C_LBL}${H_PROF}:${C_RST} ${C_VAL}${profile}${C_RST}"
+        printf '\n    %s%s%s %s%s%s\n' "$C_KEY" "$L_K_WARN_EX" "$C_RST" "$C_VAL" "$existing" "$C_RST"
+        printf '    %s\n    %s\n\n' "$L_K_WARN_L1" "$L_K_WARN_L2"
+        printf '    %s%s%s ' "$C_LBL" "$L_K_CONT" "$C_RST"
+    else
+        printf '%s %s\n' "${L_K_WARN_EX}" "$existing"
+        printf '  %s\n  %s\n' "$L_K_WARN_L1" "$L_K_WARN_L2"
+        printf '%s ' "${L_K_CONT}"
+    fi
     read -r answer || answer=
     if [[ "${answer^^}" != Y ]]; then
         printf '%s\n' "${L_K_CANCELLED}"
@@ -1921,14 +1943,20 @@ EOF
     rm -f -- "$out_path/_menuconfig_runner.sh"
     # --- БЛОК ПОСТ-ОБРАБОТКИ КОНФИГУРАЦИИ ---
     if [ -f "$out_path/manual_config" ]; then
-        echo -e "\n${C_KEY}${L_SEPARATOR}${C_RST}"
-        echo -e "${H_PROF}: ${C_VAL}${conf_file}${C_RST}"
-        
-        # Генерация метки времени
+        # Метку времени фиксируем до ответа пользователя, как и в BAT.
         ts=$(date +"%Y%m%d_%H%M%S")
-        
-        printf '%s %s\n' "${L_K_ARCHIVE_BOTH}" "$out_path"
-        printf '%s ' "$L_K_MOVE_ASK"
+        if [[ -z "${CLI_CMD:-}" ]]; then
+            clear_menu_screen
+            printf '\n'
+            print_menu_frame "$L_K_TITLE" "" "${C_LBL}${H_PROF}:${C_RST} ${C_VAL}profiles/${conf_file}${C_RST}"
+            printf '\n    %s %s%s%s\n\n' "$L_K_ARCHIVE_BOTH" "$C_VAL" "$out_path" "$C_RST"
+            printf '    %s%s%s ' "$C_LBL" "$L_K_MOVE_ASK" "$C_RST"
+        else
+            echo -e "\n${C_KEY}${L_SEPARATOR}${C_RST}"
+            echo -e "${H_PROF}: ${C_VAL}${conf_file}${C_RST}"
+            printf '%s %s\n' "${L_K_ARCHIVE_BOTH}" "$out_path"
+            printf '%s ' "$L_K_MOVE_ASK"
+        fi
         read -r m_apply || m_apply=
         
         local archive="$out_path/discarded_config_${ts}.bak"
@@ -2211,7 +2239,7 @@ cleanup_wizard() {
     local c_choice t_choice target_id target_label answer selected output_root
     local full_reset=0
     local -a options
-    [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
+clear_menu_screen
     print_menu_frame "$L_CLEAN_TITLE"
     printf '    %s%s:%s\n\n' "$C_LBL" "$L_CLEAN_TYPE" "$C_RST"
     if [ "$BUILD_MODE" == "SOURCE" ]; then
@@ -2273,6 +2301,8 @@ cleanup_wizard() {
             target_label="$target_id" ;;
     esac
 
+    clear_menu_screen
+    print_menu_frame "$L_CLEAN_HEADER"
     printf '\n%s: %s\n%s: %s\n' "$L_CLEAN_CONFIRM_SEL" "$selected" "$L_P_TARGET" "$target_label"
     if (( full_reset )); then
         if [ "$BUILD_MODE" == "SOURCE" ]; then
@@ -2291,14 +2321,14 @@ cleanup_wizard() {
     if [ "$target_id" == ALL ]; then
         printf '%s\n' "$L_CLEAN_CONFIRM_WARN"
     fi
-    if (( full_reset )) || [ "$target_id" == ALL ]; then
-        printf '%s: ' "$L_CONFIRM_YES"
-        read -r answer || answer=
-        if [[ "${answer^^}" != YES ]]; then
-            printf '%s\n' "$L_CLEAN_CANCELLED"
-            read -r -p "$L_PRESS_ENTER" || true
-            return 0
-        fi
+    # Даже для одного профиля очистка может остановить контейнеры и удалить том.
+    # Как в BAT, до явного YES ничего не трогаем. У полного вызова CLI свой путь.
+    printf '%s: ' "$L_CONFIRM_YES"
+    read -r answer || answer=
+    if [[ "${answer^^}" != YES ]]; then
+        printf '%s\n' "$L_CLEAN_CANCELLED"
+        read -r -p "$L_PRESS_ENTER" || true
+        return 0
     fi
     # Confirm and validate before stopping containers or deleting artifacts.
     if (( full_reset )) && ! validate_full_reset_output "${output_root##*/}" "$target_id"; then
@@ -2712,7 +2742,6 @@ dispatch_cli() {
             sel_conf="$SELECTED_CONF"
             sel_id="${sel_conf%.conf}"
             # Переход к блоку «открыть редактор» без вывода списка
-            clear
             echo -e "${C_VAL}[${L_ANALYSIS}]${C_RST} ${C_KEY}${sel_id}${C_RST}"
             echo -e "${C_GRY}${L_SEPARATOR}${C_RST}"
             if [ -d "custom_files/$sel_id" ] && [ "$(ls -A "custom_files/$sel_id" 2>/dev/null)" ]; then stat_files="${L_FOUND} ${L_ST_SUFFIX_FILES}"; else stat_files="${L_MISSING}"; fi
@@ -2830,7 +2859,8 @@ show_profile_picker() {
     # Только вывод. Берём уже проверенный список, чтобы номера совпадали с главным меню.
     # CLI edit не требует запуска движка: не показываем неподтверждённое имя среды.
     local title hint='' info='' i
-    [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
+    case "$1" in APK|IMPORT) package_summary_labels ;; esac
+    clear_menu_screen
     case "$1" in
         EDIT)       title=$L_EDIT_TITLE; hint=$L_SEL_PROF ;;
         APK)        title=$L_APK_SELECT_PROFILE ;;
@@ -2844,22 +2874,166 @@ show_profile_picker() {
     [[ -z "$hint" ]] || printf '    %s%s:%s\n' "$C_LBL" "$hint" "$C_RST"
     print_profile_columns
     for ((i=1; i<=count; i++)); do
-        print_menu_profile_row "$i" "${profiles[$i]%.conf}"
+        if [[ -n "$CLI_CMD" ]]; then
+            # У CLI-селектора нет главного экрана: читаем метаданные на месте.
+            print_menu_profile_row "$i" "${profiles[$i]%.conf}"
+        else
+            printf '%s\n' "${profile_rows[$i]}"
+        fi
     done
     ((count)) || printf '    %s\n' "$L_EMPTY"
     print_profile_legend
     if [[ "$1" == CLEAN && ${3:-0} == 1 ]]; then
         printf '    %s[%sA%s] %s%s\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_CLEAN_ALL_PROF" "$C_RST"
+    elif [[ "$1" == APK ]] && ((count > 0)); then
+        printf '    %s[%sA%s] %s%s\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_APK_SCAN_ALL" "$C_RST"
+    elif [[ "$1" == IMPORT ]] && ((count > 0)); then
+        printf '    %s[%sA%s] %s%s\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_IMPORT_ALL" "$C_RST"
     fi
     printf '    %s[%s0%s] %s%s\n\n' "$C_LBL" "$C_KEY" "$C_LBL" "$L_BACK" "$C_RST"
+}
+
+package_summary_labels() {
+    # Смешанная версия распаковки: если новых ключей нет, не теряем подписи.
+    if [[ "$SYS_LANG" == RU ]]; then
+        : "${L_APK_SCAN_ALL:=Сканировать все профили (без изменений)}"
+        : "${L_IMPORT_ALL:=Импортировать пакеты для всех профилей}"
+        : "${L_APK_SCAN_ISSUES:=Профилей с предупреждениями или ошибками}"
+        : "${L_PKG_SUMMARY:=Итоги работы с пакетами}"
+        : "${L_PKG_EMPTY:=Профилей без пакетов}"
+        : "${L_PKG_MISSING:=Профилей без отчёта}"
+        : "${L_PKG_FOUND:=Найдено пакетов}"
+        : "${L_PKG_CHECKED:=Проверено}"
+        : "${L_PKG_IMPORTED:=Импортировано}"
+        : "${L_PKG_SKIPPED:=Пропущено}"
+        : "${L_PKG_PENDING:=Не обработано}"
+        : "${L_PKG_WARNINGS:=Предупреждений}"
+        : "${L_PKG_ERRORS:=Ошибок пакетов}"
+        : "${L_PKG_PROFILES:=Профили}"
+        : "${L_PKG_PACKAGES:=Пакеты}"
+        : "${L_PKG_DETAILS:=По профилям}"
+    else
+        : "${L_APK_SCAN_ALL:=Scan all profiles (read-only)}"
+        : "${L_IMPORT_ALL:=Import packages for all profiles}"
+        : "${L_APK_SCAN_ISSUES:=Profiles with warnings or errors}"
+        : "${L_PKG_SUMMARY:=Package operation summary}"
+        : "${L_PKG_EMPTY:=Profiles without packages}"
+        : "${L_PKG_MISSING:=Profiles without a report}"
+        : "${L_PKG_FOUND:=Packages found}"
+        : "${L_PKG_CHECKED:=Checked}"
+        : "${L_PKG_IMPORTED:=Imported}"
+        : "${L_PKG_SKIPPED:=Skipped}"
+        : "${L_PKG_PENDING:=Not processed}"
+        : "${L_PKG_WARNINGS:=Warnings}"
+        : "${L_PKG_ERRORS:=Package errors}"
+        : "${L_PKG_PROFILES:=Profiles}"
+        : "${L_PKG_PACKAGES:=Packages}"
+        : "${L_PKG_DETAILS:=By profile}"
+    fi
+}
+
+run_package_profiles() {
+    # Берём тот же список, что показан на экране. У каждого профиля своя
+    # архитектура и свой импорт: согласие на замену не переходит к соседу.
+    package_summary_labels
+    local conf arch failures=0 tone="$C_GRY" title="$L_APK_SCAN_ALL" helper=system/apk_scanner.sh
+    local missing_tone="$C_GRY" issues_tone="$C_GRY" pending_tone="$C_GRY"
+    local runtime="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}"
+    local dir file row rc done_label="$L_PKG_CHECKED" issues_label="$L_PKG_WARNINGS"
+    local total_found=0 total_done=0 total_skipped=0 total_issues=0 total_pending=0 empty=0 missing=0
+    local found done skipped issues index=0 detail_count=0
+    local -a problem_profiles=()
+    if [[ "$1" == IMPORT ]]; then
+        title=$L_IMPORT_ALL
+        helper=system/import_ipk.sh
+        done_label=$L_PKG_IMPORTED
+        issues_label=$L_PKG_ERRORS
+    fi
+    clear_menu_screen
+    print_menu_frame "$title"
+    if [[ ! -f "$helper" ]]; then
+        printf '%s %s\n' "$L_R_ERR" "$helper" >&2
+        read -r -p "$L_PRESS_ENTER" || true
+        return 1
+    fi
+    if ! mkdir -p -- tmp || ! dir=$(mktemp -d "$PWD/tmp/package-summary.XXXXXXXX"); then
+        printf '%s: tmp\n' "$L_R_ERR" >&2
+        read -r -p "$L_PRESS_ENTER" || true
+        return 1
+    fi
+    for conf in "${profiles[@]}"; do
+        file="$dir/$((++index)).txt"
+        arch=$(source_profile_value SRC_ARCH "profiles/$conf")
+        [[ "$arch" != unknown ]] || arch=
+        rc=0
+        if [[ "$1" == IMPORT ]]; then
+            ROUTERFW_PACKAGE_STATS="$file" ROUTERFW_IMPORT_MENU_WAITS=1 ROUTERFW_CONTAINER_RUNTIME="$runtime" \
+                bash "$helper" "${conf%.conf}" "$arch" || rc=$?
+        else
+            ROUTERFW_PACKAGE_STATS="$file" APK_SCANNER_LANG="$SYS_LANG" ROUTERFW_CONTAINER_RUNTIME="$runtime" \
+                bash "$helper" "${conf%.conf}" "$arch" --check-only </dev/null || rc=$?
+        fi
+        if ((rc != 0)); then
+            ((++failures))
+            problem_profiles+=("${conf%.conf}")
+        fi
+        row=
+        [[ ! -f "$file" ]] || row=$(<"$file")
+        rm -f -- "$file"
+        # Нет отчёта или строка повреждена: не считаем такой профиль пустым.
+        if [[ ! "$row" =~ ^(0|[1-9][0-9]{0,7})\ (0|[1-9][0-9]{0,7})\ (0|[1-9][0-9]{0,7})\ (0|[1-9][0-9]{0,7})$ ]]; then
+            ((++missing))
+            continue
+        fi
+        found=${BASH_REMATCH[1]} done=${BASH_REMATCH[2]} skipped=${BASH_REMATCH[3]} issues=${BASH_REMATCH[4]}
+        local pending=$((found - done - skipped))
+        [[ "$1" != IMPORT ]] || ((pending-=issues))
+        if ((pending < 0)); then
+            ((++missing))
+            continue
+        fi
+        ((total_found+=found, total_done+=done, total_skipped+=skipped, total_issues+=issues, total_pending+=pending))
+        if ((found == 0 && rc == 0)); then ((++empty)); fi
+    done
+    ((failures == 0)) || tone="$C_KEY"
+    ((missing == 0)) || missing_tone="$C_KEY"
+    ((total_issues == 0)) || issues_tone="$C_KEY"
+    ((total_pending == 0)) || pending_tone="$C_KEY"
+    # Сводка сканера продолжает журнал проверки, а не заменяет его на экране.
+    if [[ "$1" == IMPORT ]]; then clear_menu_screen; fi
+    printf '\n'
+    print_menu_frame "$L_PKG_SUMMARY" "" "$title"
+    printf '\n    %s%s%s\n' "$C_LBL" "$L_PKG_PROFILES" "$C_RST"
+    printf '      %s: %s%d/%d%s\n' "$L_APK_SCAN_ISSUES" "$tone" "$failures" "$count" "$C_RST"
+    [[ ${#problem_profiles[@]} == 0 ]] || printf '        %s%s%s\n' "$C_KEY" "${problem_profiles[*]}" "$C_RST"
+    printf '      %s: %s%d%s    %s: %s%d%s\n' "$L_PKG_EMPTY" "$C_GRY" "$empty" "$C_RST" "$L_PKG_MISSING" "$missing_tone" "$missing" "$C_RST"
+    printf '\n    %s%s%s\n' "$C_LBL" "$L_PKG_PACKAGES" "$C_RST"
+    printf '      %s: %d    %s: %s%d%s\n' "$L_PKG_FOUND" "$total_found" "$done_label" "$C_OK" "$total_done" "$C_RST"
+    [[ "$1" != IMPORT ]] || printf '      %s: %s%d%s\n' "$L_PKG_SKIPPED" "$C_GRY" "$total_skipped" "$C_RST"
+    printf '      %s: %s%d%s    %s: %s%d%s\n\n' "$issues_label" "$issues_tone" "$total_issues" "$C_RST" "$L_PKG_PENDING" "$pending_tone" "$total_pending" "$C_RST"
+    index=0
+    for conf in "${profiles[@]}"; do
+        file="$dir/$((++index)).txt.details"
+        if [[ -s "$file" ]]; then
+            ((detail_count > 0)) || printf '    %s%s%s\n' "$C_LBL" "$L_PKG_DETAILS" "$C_RST"
+            ((++detail_count))
+            printf '      %s%s%s\n' "$C_VAL" "${conf%.conf}" "$C_RST"
+            cat -- "$file"
+            printf '\n'
+        fi
+        rm -f -- "$file"
+    done
+    rmdir -- "$dir"
+    read -r -p "   ${C_LBL}${L_PRESS_ENTER} ${C_RST}" || true
 }
 
 # Paint the entire menu row, including the spaces between columns. Reset only
 # the foreground inside a stripe, then reset all attributes at the row boundary.
 print_menu_profile_row() {
-    local row_bg='' row_fg="$C_RST" i
-    # Оба меню читают только метаданные. Как в state, пустая подпапка ещё не означает наличие файла.
+    local row_bg='' row_fg="$C_RST" row cache_row=0 i
+    # Как в state, пустая подпапка ещё не означает наличие файла.
     if (( $# == 2 )); then
+        [[ -n "${CLI_CMD:-}" ]] || cache_row=1
         local p_id=$2 arch st_f st_p st_s st_m st_h st_pt st_oi st_os
         arch=$(source_profile_value SRC_ARCH "profiles/$p_id.conf")
         [[ -n "$arch" ]] || arch="--------"
@@ -2875,14 +3049,17 @@ print_menu_profile_row() {
             marks[i]=${marks[i]//"$C_RST"/"$row_fg"}
         done
     fi
-    printf '%s    %s[%s%2d%s]%s %-50s %s%-28s%s %s[%s%s%s%s%s%s | %s %s]%s\n' \
+    printf -v row '%s    %s[%s%2d%s]%s %-50s %s%-28s%s %s[%s%s%s%s%s%s | %s %s]%s' \
         "$row_bg" "$C_GRY" "$C_KEY" "$1" "$C_GRY" "$row_fg" "$2" "$C_LBL" "$3" "$row_fg" \
         "$C_GRY" "${marks[@]}" "$C_RST"
+    # Снимок живёт до следующего показа главного экрана, как в BAT.
+    ((cache_row == 0)) || profile_rows[$1]=$row
+    printf '%s\n' "$row"
 }
 
 # === ГЛАВНОЕ МЕНЮ ===
 while true; do
-    [ -n "${ROUTERFW_NO_CLS:-}" ] || clear
+clear_menu_screen
     if [ "$BUILD_MODE" == "IMAGE" ]; then
         MODE_TITLE="$L_MODE_IMG"
         OPPOSITE_MODE="SOURCE"
@@ -2896,6 +3073,7 @@ while true; do
     fi
 
     profiles=()
+    profile_rows=()
     count=0
 
     if [ -z "$CLI_CMD" ]; then
@@ -2977,12 +3155,15 @@ while true; do
             if [ "$BUILD_MODE" == "SOURCE" ]; then continue; fi
             show_profile_picker APK
             read -r -p "    ${C_LBL}${L_APK_PROFILE_ID}: ${C_RST}" s_choice
-            if s_choice=$(profile_index "$s_choice"); then
+            if [[ "${s_choice^^}" == A ]] && ((count > 0)); then
+                run_package_profiles SCAN
+            elif s_choice=$(profile_index "$s_choice"); then
                 sel_conf="${profiles[$s_choice]}"
                 sel_id="${sel_conf%.conf}"
                 # Извлекаем SRC_ARCH из профиля
                 sel_arch=$(source_profile_value SRC_ARCH "profiles/$sel_conf")
                 echo ""
+                clear_menu_screen
                 export APK_SCANNER_LANG="$SYS_LANG"
                 ROUTERFW_APK_MENU_WAITS=1 ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash "system/apk_scanner.sh" "$sel_id" "$sel_arch" || true
                 read -r -p "$L_PRESS_ENTER" || true
@@ -2996,8 +3177,8 @@ while true; do
                 sel_conf="${profiles[$e_choice]}"
                 sel_id="${sel_conf%.conf}"
                 
-                # --- ANALYZER LOGIC ---
-                clear
+                clear_menu_screen
+                print_menu_frame "$L_EDIT_TITLE"
                 echo -e "${C_VAL}[${L_ANALYSIS}]${C_RST} ${C_KEY}${sel_id}${C_RST}"
                 echo -e "${C_GRY}${L_SEPARATOR}${C_RST}"
                 
@@ -3054,6 +3235,7 @@ while true; do
             fi 
             ;;
         A)
+            clear_menu_screen
             run_build_all 1
             ;;
         K)
@@ -3070,20 +3252,23 @@ while true; do
                 fi
             fi ;;
         F)
+            clear_menu_screen output-tty
             do_checksum_all
             echo ""
             read -p "$L_PRESS_ENTER"
             ;;
         P)
             if [ -f "_packer.sh" ]; then
+                clear_menu_screen
                 bash "_packer.sh"
+                if [[ -t 0 && -t 1 ]]; then read -r -p "$L_PRESS_ENTER" || true; fi
             fi
             ;;
         T)
             # Штатный Windows TestGate доступен из WSL только в рабочем дереве
             # на Windows-диске. Для Linux не подменяем его другим набором тестов.
             if [[ -f ./testgate.sh ]]; then
-                SYS_LANG="$SYS_LANG" bash ./testgate.sh </dev/null
+                testgate_cmd=(bash ./testgate.sh)
             elif [[ -f ./testgate.bat ]] && is_wsl_environment &&
                  command -v cmd.exe >/dev/null 2>&1 &&
                  [[ "$(wslpath -w "$PROJECT_DIR" 2>/dev/null)" == [A-Za-z]:\\* ]]; then
@@ -3091,11 +3276,22 @@ while true; do
                 if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
                     testgate_color=always
                 fi
-                cmd.exe /d /c call testgate.bat --lang "$SYS_LANG" --color "$testgate_color" </dev/null
+                testgate_cmd=(cmd.exe /d /c call testgate.bat --lang "$SYS_LANG" --color "$testgate_color" --no-header)
             else
                 echo -e "${C_ERR}${L_ERR_INPUT}${C_RST}"
                 sleep 1
                 continue
+            fi
+            # Шапку рисует меню, а не дочерний процесс: в WSL cmd.exe может
+            # не считать вывод терминалом. Дочерний ввод остаётся закрытым.
+            clear_menu_screen output-tty
+            print_menu_frame "TestGate"
+            if [[ ${testgate_cmd[0]} == cmd.exe ]]; then
+                # Ведём вывод через WSL, чтобы Windows-процесс не перерисовал
+                # консоль поверх только что очищенного экрана.
+                SYS_LANG="$SYS_LANG" "${testgate_cmd[@]}" </dev/null 2>&1 | cat
+            else
+                SYS_LANG="$SYS_LANG" "${testgate_cmd[@]}" </dev/null
             fi
             read -r -p "$L_PRESS_ENTER" || true
             ;;
@@ -3105,18 +3301,24 @@ while true; do
             if [ "$BUILD_MODE" == "SOURCE" ]; then
                 show_profile_picker IMPORT
                 read -r -p "    ${C_LBL}${L_PROFILE_NUMBER}: ${C_RST}" i_id
-                if i_id=$(profile_index "$i_id"); then
+                if [[ "${i_id^^}" == A ]] && ((count > 0)); then
+                    run_package_profiles IMPORT
+                elif i_id=$(profile_index "$i_id"); then
                     p_id="${profiles[$i_id]%.conf}"
                     # FIX: Добавили tr -d '\r' для защиты от Windows-символов
                     p_arch=$(source_profile_value SRC_ARCH "profiles/${profiles[$i_id]}")
-                    ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash system/import_ipk.sh "$p_id" "$p_arch"
+                    clear_menu_screen
+                    ROUTERFW_IMPORT_MENU_WAITS=1 ROUTERFW_CONTAINER_RUNTIME="${CONTAINER_CMD[0]:-$CONTAINER_RUNTIME}" bash system/import_ipk.sh "$p_id" "$p_arch"
+                    if [[ -t 0 && -t 1 ]]; then read -r -p "$L_PRESS_ENTER" || true; fi
                 fi
             fi ;;
         W)
+            clear_menu_screen
             [ -f "system/create_profile.sh" ] && bash "system/create_profile.sh" || echo "$L_ERR_WIZ"
             read -p "$L_PRESS_ENTER" ;;
         *)
             if choice_index=$(profile_index "$choice"); then
+                clear_menu_screen
                 # Фактический вызов функции сборки
                 build_routine "${profiles[$choice_index]}"
                 read -p "$L_DONE_MENU"
@@ -3127,4 +3329,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=d67261ce653eb96f58f61a54133f8b38
+# checksum:MD5=300fb59159cd5fb5388523344a5c53bd

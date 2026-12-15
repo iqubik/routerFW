@@ -6,6 +6,8 @@ AGENTS.md is now the canonical repository guidance. The GEMINI.md and .cursor/ru
 
 ## Current implementation notes (2026-12-05)
 
+- Interactive RouterFW entry points and child tools use the main Builder visual language: a gray frame, green product/version line, cyan section labels, and yellow keys. Use the UI helpers in system/lang/helper.sh, helper.ps1, or operator.py where they are available. Standalone unpackers must still start without extracted dependencies. Preserve prompts, defaults, cancellation, exit codes, and machine-readable output; do not clear build/test logs to draw a new frame.
+
 - Windows test and local maintenance tools use the repository's `tools/runtime/python313` embeddable CPython with `-B`. WSL/Linux use native Python with `-B`; the bundled interpreter is Windows-only.
 - Do not add repository-only tools or the Python runtime to `_packer.bat` or `_packer.sh`. `scripts/validate_build.py` is local audit tooling; IB/SB build snapshot capture/finalize code lives in the builder scripts.
 - IB and SB log phase timings in milliseconds and the five slowest phases by default; failures include the active phase and total elapsed time. IB covers SDK acquisition/verification, extraction/compatibility, package/repository prep, overlay, `make image`, and artifact export. SB also logs CCache counter deltas; `ROUTERFW_SRC_PROFILE=1` adds GNU Make timing for `target/linux/compile`, `target/linux/install` and `target/imagebuilder/install` without changing build goals. Build artifact validation warns on profile drift by default; `--strict-profile` makes that drift fail.
@@ -18,7 +20,7 @@ AGENTS.md is now the canonical repository guidance. The GEMINI.md and .cursor/ru
 
 # GEMINI.md — routerFW project context for AI agents
 
-**Current version:** 4.71 (source: `system/version.env`) · **Repository:** https://github.com/iqubik/routerFW · **License:** GPL-3.0
+**Current version:** 4.80 (source: `system/version.env`) · **Repository:** https://github.com/iqubik/routerFW · **License:** GPL-3.0
 
 This file is an onboarding index, not an authority over the implementation. Verify behavior in current root-level source files and current CI. Historical feature-introduction versions in this file are not current-version indicators.
 
@@ -543,7 +545,7 @@ alwaysApply: true
 
 # routerFW — OpenWrtFW Builder
 
-Cross-platform, text-first framework for building custom OpenWrt/ImmortalWrt firmware. Current repository version: **4.71**, read from `system/version.env` (`ROUTERFW_VERSION`). License: GPL-3.0. Author: iqubik. Remote: https://github.com/iqubik/routerFW.git, branch: `main`.
+Cross-platform, text-first framework for building custom OpenWrt/ImmortalWrt firmware. Current repository version: **4.80**, read from `system/version.env` (`ROUTERFW_VERSION`). License: GPL-3.0. Author: iqubik. Remote: https://github.com/iqubik/routerFW.git, branch: `main`.
 
 ## Source-of-truth order
 
@@ -744,6 +746,8 @@ alwaysApply: true
 - `pub.md` is a maintainer's replaceable RU/EN GitHub Release description draft, not a historical source or canonical release manifest. Prepare it only when requested by comparing the previous published Git tag with the intended current release tree, verifying against `CHANGELOG.md`. Do not publish or overwrite it automatically.
 
 ## Other generated/test artifacts
+
+- Run targeted Python tests with `python -B -m unittest discover -s tests -p 'test_*.py'` (use `python3` on Linux). Use uppercase `-B`, including with an isolated/embedded interpreter. For subprocesses launched by tests, preserve `PYTHONDONTWRITEBYTECODE=1`. Do not add `__pycache__/` or bytecode to diffs.
 
 - Do not treat `tester_log_*.md`, `tester_tmp_*`, or unpacked snapshots under `nl_test/` and `nw_test/` as canonical documentation or source.
 - Do not rewrite historical tester logs to match current versions.

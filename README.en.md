@@ -7,7 +7,7 @@
 # Language / Язык
 [🇷🇺 Русский язык](README.md) | [🇺🇸 English] | [فارسی](README.fa.md) | [简体中文](README.zh.md)
 
-# 🚀 OpenWrtFW Builder v4.71+ (Image + Source) + IPK/APK Injection
+# 🚀 OpenWrtFW Builder v4.80+ (Image + Source) + IPK/APK Injection
 
 Many have likely wanted to have a personal OpenWrt router binary with a full configuration and custom packages. Not just a backup, but a direct version rollback to a clean `.bin` file!
 
@@ -193,6 +193,8 @@ The **[C] CLEAN** button invokes the granular cleaning wizard:
 ---
 
 ### 🧙 Profile Wizard
+
+Long lists are paged to fit the terminal. Use `N` and `P` to turn pages; item numbers stay the same. `?number` shows the exact device ID.
 
 Forgot your router's architecture or afraid of syntax errors? Use the **[W] Profile Wizard** menu item.
 
@@ -439,4 +441,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=4e82079794cbbf9bfc4af4bfd04a6fa2
+# checksum:MD5=df024fbfa81f1d345ff38e87f9b06010

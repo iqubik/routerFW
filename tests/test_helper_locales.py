@@ -47,6 +47,55 @@ class HelperLocales(unittest.TestCase):
         self.assertEqual(catalogs[0]["Scan_DonePs"], {"{0}": 1, "{1}": 1, "{2}": 1})
         self.assertEqual(catalogs[0]["Imp_Title"], {"@1@": 1, "@2@": 1})
 
+    def exercise_legacy_results(self, powershell):
+        # A partial update may leave an older helper catalog alongside new scripts.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            script = "helper.ps1" if powershell else "helper.sh"
+            shutil.copyfile(LANG / script, root / script)
+            keys = ("Result_Checked Result_Imported Result_Skipped Result_Error Result_Warning "
+                    "Result_Pending Result_Declined Result_Interrupted")
+            expected = []
+            for locale in ("ru", "en", "fa", "zh"):
+                name = f"helper.{locale}.env"
+                lines = (LANG / name).read_text(encoding="utf-8").splitlines()
+                old = [line for line in lines if not line.startswith("Result_")]
+                old.append(f"Result_Checked=local-{locale}")
+                old.append("Result_Declined=")
+                (root / name).write_bytes(("\n".join(old) + "\n").encode())
+                # The actual catalog wins; only missing package labels get defaults.
+                base = "ru" if locale == "ru" else "en"
+                lines = (LANG / f"helper.{base}.env").read_text(encoding="utf-8").splitlines()
+                labels = dict(line.split("=", 1) for line in lines if line.startswith("Result_"))
+                labels["Result_Checked"] = f"local-{locale}"
+                expected.extend(labels[key] for key in keys.split())
+            if powershell:
+                cmd = [POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                       "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+                       ". ./helper.ps1; foreach ($lang in 'RU','EN','FA','ZH') { "
+                       "Initialize-HelperMessages $lang; "
+                       f"foreach ($k in '{keys}'.Split(' ')) {{ Get-HelperText $k }} }}; "
+                       "try { Get-HelperText Unrelated_Missing; exit 9 } "
+                       "catch { if ($_.Exception.Message -ne '[i18n:Unrelated_Missing]') {throw}; exit 0 }"]
+            else:
+                cmd = ["bash", "-c", 'source ./helper.sh; for lang in RU EN FA ZH; do '
+                       'hui_init "$lang" || exit 8; '
+                       f'for k in {keys}; do hui "$k" || exit 7; echo; done; done; '
+                       'if hui Unrelated_Missing >/dev/null; then exit 9; fi']
+            result = subprocess.run(cmd, cwd=root, capture_output=True, timeout=16)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.decode("utf-8").splitlines(), expected)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "native Bash probe")
+    def test_bash_legacy_package_results(self):
+        self.exercise_legacy_results(powershell=False)
+
+    @unittest.skipUnless(POWERSHELL, "PowerShell is not installed")
+    def test_powershell_legacy_package_results(self):
+        # Windows PowerShell 5.1 otherwise reads the embedded labels as ANSI.
+        self.assertTrue((LANG / "helper.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.exercise_legacy_results(powershell=True)
+
     @unittest.skipUnless(os.name != "nt" and shutil.which("bash"), "native Bash probe")
     def test_packed_checksum_footer_does_not_change_success_in_any_locale(self):
         for lc in ("C", "C.UTF-8"):
@@ -98,6 +147,9 @@ class HelperLocales(unittest.TestCase):
                         self.assertNotIn("Get-HelperText:", output + error)
                         self.assertNotIn("hui: command not found", output + error)
                         self.assertIn(expected, output, output + error)
+                        self.assertRegex(output, r"OpenWrt FW (Windows|Linux) Builder")
+                        self.assertIn(f"[{locale}]", output)
+                        self.assertIn("\N{BOX DRAWINGS LIGHT DOWN AND RIGHT}", output)
                         if helper != "create_profile":
                             self.assertIn(MISSING_PROFILE, output)
                         if helper == "import_ipk":

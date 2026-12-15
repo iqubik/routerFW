@@ -10,9 +10,11 @@
 C_CYAN='\033[0;36m'
 C_YEL='\033[1;33m'
 C_RED='\033[0;31m'
-C_GRN='\033[0;32m'
-C_GRY='\033[0;90m'
-C_MAG='\033[0;35m'
+C_GRN='\033[92m'
+C_KEY='\033[93m'
+C_STRIPE='\033[48;5;235m'
+C_FG_RESET='\033[39m'
+C_GRY='\033[90m'
 C_RST='\033[0m'
 
 # --- ЛОКАЛИЗАЦИЯ ---
@@ -46,6 +48,21 @@ for key in HeaderTitle StructureLabel PathLabel PromptSelect PromptBack PromptEx
 done
 [[ "${L[PathLabel]}" == *" " ]] || L[PathLabel]+=" "
 
+# Та же версия, что у главного лаунчера, читается без исполнения файла.
+WIZARD_VERSION=
+if [[ -f "${BASH_SOURCE[0]%/*}/version.env" ]]; then
+    WIZARD_VERSION=$(sed -n 's/^ROUTERFW_VERSION=//p' "${BASH_SOURCE[0]%/*}/version.env" | head -n 1)
+    WIZARD_VERSION="${WIZARD_VERSION%$'\r'}"
+fi
+
+# В LC_ALL=C Bash режет UTF-8 по байтам. Меняем локаль только для
+# отрисовки, не затрагивая сортировку устройств и обработку данных.
+WIZARD_UI_LOCALE="${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}"
+if [[ "$WIZARD_UI_LOCALE" != *[Uu][Tt][Ff]* ]] &&
+    (LC_ALL=C.UTF-8; ch=я; [[ ${#ch} -eq 1 ]]) 2>/dev/null; then
+    WIZARD_UI_LOCALE=C.UTF-8
+fi
+
 # --- ИНИЦИАЛИЗАЦИЯ ---
 PROFILES_DIR="./profiles"
 if [ "${1:-}" != --contract-test ]; then mkdir -p "$PROFILES_DIR"; fi
@@ -63,72 +80,305 @@ DEF_PKGS=""
 IB_URL=""
 LAST_STEP=1
 STEP=1
+# wizard_ask записывает ответ через read по имени переменной.
+input_name=''
+ovr=''
+final_act=''
 
 # --- ФУНКЦИИ ---
 
-out_part() {
-    local val="$1"; local def="$2"; local part_step="$3"
-    local display="${val:-$def}"
-    display=$(echo "$display" | tr '[:upper:]' '[:lower:]')
-    if [ "$STEP" -eq "$part_step" ]; then echo -ne "${C_MAG}[$display]${C_RST}"
-    elif [ -n "$val" ]; then echo -ne "${C_GRN}$display${C_RST}"
-    else echo -ne "${C_GRY}$display${C_RST}"; fi
-}
-
-show_header() {
-    clear
-    echo -e "${C_CYAN}==========================================================================${C_RST}"
-    echo -e "  ${L[HeaderTitle]} [$Lang]"
-    echo -e "  $1"
-    echo -e "${C_CYAN}==========================================================================${C_RST}"
-    # Визуализация структуры имени
-    echo -e "  ${C_GRY}${L[StructureLabel]}${C_RST}"
-    echo -ne "  "
-    out_part "$SOURCE" "source" 1; echo -ne "${C_GRY}-${C_RST}"
-    out_part "$TARGET" "target" 3; echo -ne "${C_GRY}-${C_RST}"
-    out_part "$SUBTARGET" "subtarget" 4; echo -ne "${C_GRY}-${C_RST}"
-    out_part "$MODEL_ID" "model" 5; echo -e "${C_GRY}-squashfs-sysupgrade.bin${C_RST}"
-
-    # Хлебные крошки
-    if [ -n "$SOURCE" ]; then
-        echo -ne "  ${C_GRY}${L[PathLabel]}${C_RST}"
-        local crumbs=("$SOURCE" "$RELEASE" "$TARGET" "$SUBTARGET" "$MODEL_NAME")
-        local first=1
-        for c in "${crumbs[@]}"; do
-            [ -z "$c" ] && continue
-            [ $first -eq 0 ] && echo -ne "${C_GRY} > ${C_RST}"
-            echo -ne "${C_GRN}$c${C_RST}"
-            first=0
-        done
-        echo ""
+# Служебные строки и подсказки занимают резерв. Не пишем в последний столбец:
+# часть терминалов переносит курсор при записи в правый край.
+wizard_viewport() {
+    local h w dimensions
+    WIZARD_WIDTH=79 WIZARD_HEIGHT=24
+    if [[ -t 1 ]] && dimensions=$(stty size 2>/dev/null <&3) &&
+        [[ "$dimensions" =~ ^([1-9][0-9]{0,4})[[:blank:]]+([1-9][0-9]{0,4})$ ]]; then
+        h=${BASH_REMATCH[1]} w=${BASH_REMATCH[2]}
+        WIZARD_WIDTH=$(( w > 1 ? w - 1 : 1 ))
+        WIZARD_HEIGHT=$h
     fi
-    echo -e "${C_GRY}--------------------------------------------------------------------------${C_RST}"
+} 3>&1
+
+wizard_cell() {
+    local LC_ALL="$WIZARD_UI_LOCALE" value="$1" width="$2" pad="$3" ch used=0 size i suffix=
+    value="${value//[[:cntrl:]]/ }"
+    WIZARD_CELL=
+    for ((i=0; i<${#value}; i++)); do
+        ch="${value:i:1}"; size=1
+        wizard_text_width "$ch"; size=$WIZARD_TEXT_WIDTH
+        if ((used + size > width)); then
+            if ((width >= 4)) && [[ "${4:-}" != exact ]]; then
+                suffix=...
+                while ((used > width - 3)); do
+                    ch="${WIZARD_CELL: -1}"; WIZARD_CELL="${WIZARD_CELL:0:${#WIZARD_CELL}-1}"
+                    wizard_text_width "$ch"; ((used-=WIZARD_TEXT_WIDTH))
+                done
+            fi
+            break
+        fi
+        WIZARD_CELL+="$ch"; ((used+=size))
+    done
+    WIZARD_CELL_CHARS=${#WIZARD_CELL}
+    WIZARD_CELL+="$suffix"; ((used+=${#suffix}))
+    if [[ "$pad" == true ]]; then
+        printf -v ch '%*s' "$((width-used))" ''
+        WIZARD_CELL+="$ch"
+    fi
 }
 
-# Use an output variable for a device index. Bash status codes wrap above 255.
-read_selection() {
-    local max=$1
-    local allow_back=${2:-true}
-    local input_val
+wizard_colors() {
+    [[ -t 1 && -n "$TERM" && "$TERM" != dumb && -z "${NO_COLOR+x}" ]]
+}
+
+wizard_write() {
+    if wizard_colors && [[ -n "${2:-}" ]]; then
+        printf '%b%s%b' "$2" "$1" "$C_RST"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+wizard_line() {
+    wizard_cell "$1" "$WIZARD_WIDTH" false
+    wizard_write "$WIZARD_CELL" "${2:-}"
+    printf '\n'
+}
+
+
+wizard_text_width() {
+    # Учитываем широкие символы консервативно; одноколоночные кириллицу и арабский не удваиваем.
+    local units="$1"
+    if [[ "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" == *[Uu][Tt][Ff]* ]]; then
+        units="${units//[!\ -~Ѐ-ԯ؀-ۿ]/xx}"
+    else
+        units="${units//[!\ -~]/xx}"
+    fi
+    WIZARD_TEXT_WIDTH=${#units}
+}
+
+wizard_wrap() {
+    local LC_ALL="$WIZARD_UI_LOCALE" text="$1" line='' word candidate
+    local -a words
+    WIZARD_WRAP=()
+    read -ra words <<< "$text"
+    for word in "${words[@]}"; do
+        candidate="${line:+$line }$word"
+        wizard_text_width "$candidate"
+        if ((WIZARD_TEXT_WIDTH <= WIZARD_WIDTH)); then line="$candidate"; continue; fi
+        [[ -z "$line" ]] || WIZARD_WRAP+=("$line")
+        # ID, имя файла при подтверждении и строки без пробелов переносим целиком.
+        line="$word"
+        while true; do
+            wizard_text_width "$line"
+            ((WIZARD_TEXT_WIDTH > WIZARD_WIDTH)) || break
+            wizard_cell "$line" "$WIZARD_WIDTH" false exact
+            ((WIZARD_CELL_CHARS)) || break # Окно уже одного широкого символа.
+            WIZARD_WRAP+=("$WIZARD_CELL")
+            line="${line:WIZARD_CELL_CHARS}"
+        done
+    done
+    [[ -z "$line" ]] || WIZARD_WRAP+=("$line")
+}
+
+wizard_frame() {
+    local title="$1" first="$2" path='' part rail='' boxed=no
+    local brand="  OpenWrt FW Linux Builder${WIZARD_VERSION:+ $WIZARD_VERSION} [$Lang]"
+    local link='https://github.com/iqubik/routerFW'
+    if [[ -z "${ROUTERFW_NO_CLS:-}" && -t 0 && -t 1 && ${TERM:-dumb} != dumb ]]; then
+        printf '\033[H\033[2J'
+    fi
+    if ((WIZARD_HEIGHT>=16 && WIZARD_WIDTH>=38)); then
+        boxed=yes
+        printf -v rail '%*s' "$((WIZARD_WIDTH < 118 ? WIZARD_WIDTH-2 : 116))" ''
+        rail="${rail// /─}"
+        wizard_write "┌$rail┐" "$C_GRY"; printf '\n'
+    fi
+    if ((WIZARD_HEIGHT>=10)); then
+        if ((${#brand}+${#link}+4<=WIZARD_WIDTH)); then
+            wizard_write "$brand    " "$C_GRN"
+            wizard_write "$link" "$C_CYAN"; printf '\n'
+        else wizard_line "$brand" "$C_GRN"; fi
+    fi
+    if [[ "$boxed" == yes ]]; then wizard_write "└$rail┘" "$C_GRY"; printf '\n'; fi
+    wizard_line "   ${L[HeaderTitle]} / $title" "$C_CYAN"
+    if [[ "$first" != true ]] && ((WIZARD_HEIGHT >= 16)); then
+        for part in "$SOURCE" "$RELEASE" "$TARGET" "$SUBTARGET" "$MODEL_NAME"; do
+            [[ -z "$part" ]] || path+="${path:+ > }$part"
+        done
+        [[ -z "$path" ]] || wizard_line "   $path" "$C_GRY"
+    fi
+}
+
+wizard_rule() {
+    local rule
+    printf -v rule '%*s' "$((WIZARD_WIDTH < 118 ? WIZARD_WIDTH : 118))" ''
+    wizard_write "${rule// /─}" "$C_GRY"; printf '\n'
+}
+
+wizard_actions() {
+    local rest tag pre
+    wizard_cell "$1" "$WIZARD_WIDTH" false
+    rest="$WIZARD_CELL"
+    while [[ "$rest" =~ (\[[a-zA-Z0-9/]+\]) ]]; do
+        tag="${BASH_REMATCH[1]}"; pre="${rest%%"$tag"*}"
+        wizard_write "${pre}[" "$C_CYAN"
+        wizard_write "${tag:1:${#tag}-2}" "$C_KEY"
+        wizard_write ']' "$C_CYAN"
+        rest="${rest#*"$tag"}"
+    done
+    wizard_write "$rest" "$C_CYAN"; printf '\n'
+}
+
+# Номера сквозные: листание и изменение ширины не меняют соответствие номер → профиль.
+read_wizard_page() {
+    local title="$1" hint="$2" view_only="${3:-false}" first="${4:-false}"
+    local value columns cell rows size total page stop longest=0 minimum natural limit fixed
+    local LC_ALL="$WIZARD_UI_LOCALE" longest_detail detail_rows detail_width frame_height status keys
+    local offset=0 count="${#wizard_items[@]}" error_line='' detail='' i c line number tag label grid indent cap stripe tail number_width id id_pad
     WIZARD_SELECTION=
+    for label in "${wizard_items[@]}"; do
+        wizard_text_width "$label"
+        if ((WIZARD_TEXT_WIDTH > longest)); then longest=$WIZARD_TEXT_WIDTH; fi
+    done
+    longest_detail=$longest
+    for label in "${wizard_details[@]}"; do
+        wizard_text_width "$label"
+        if ((WIZARD_TEXT_WIDTH > longest_detail)); then longest_detail=$WIZARD_TEXT_WIDTH; fi
+    done
+    number_width=$((${#count}>2 ? ${#count} : 2))
+    natural=$((longest+number_width+3))
+    minimum=14 limit=4
+    if ((${#wizard_details[@]})); then minimum=29 limit=3; fi
     while true; do
-        echo -ne "\n${C_YEL}${L[PromptSelect]} (1-$max)"
-        [ "$allow_back" == "true" ] && echo -ne ", [Z] ${L[PromptBack]}"
-        echo -ne ", [0] ${L[PromptExit]}: ${C_RST}"
-        read -r input_val || exit 1
-        input_val="${input_val#"${input_val%%[![:space:]]*}"}"
-        input_val="${input_val%"${input_val##*[![:space:]]}"}"
-        [ "$input_val" == "0" ] && exit 0
-        [ "$allow_back" == "true" ] && [[ "${input_val,,}" == z ]] && return 255
-        if [[ "$input_val" =~ ^[0-9]{1,9}$ ]]; then
-            local index_value=$((10#$input_val))
-            if (( index_value >= 1 && index_value <= max )); then
-                WIZARD_SELECTION="$index_value"
-                return 0
+        wizard_viewport
+        cap=40
+        if [[ "$first" == true ]]; then cap=$WIZARD_WIDTH; fi
+        cell=$((natural < cap ? natural : cap))
+        ((cell >= minimum)) || cell=$minimum
+        ((cell <= WIZARD_WIDTH)) || cell=$WIZARD_WIDTH
+        columns=$(((WIZARD_WIDTH+3)/(cell+3)))
+        ((columns <= limit)) || columns=$limit
+        if ((columns == 1)); then cell=$WIZARD_WIDTH; fi
+        wizard_wrap "$hint"
+        # Резервируем место под самый длинный ID до выбора ?номер.
+        # Узкое окно: сначала убираем декор, затем необязательную подсказку.
+        detail_width=$((WIZARD_WIDTH>1 ? WIZARD_WIDTH-1 : 1))
+        detail_rows=$(((longest_detail+detail_width-1)/detail_width))
+        ((detail_rows >= 2)) || detail_rows=2
+        fixed=$((5+detail_rows+(WIZARD_HEIGHT>=10)+(WIZARD_HEIGHT>=14)))
+        frame_height=$WIZARD_HEIGHT
+        if ((WIZARD_HEIGHT>=16)); then
+            if ((WIZARD_HEIGHT-fixed-5-${#WIZARD_WRAP[@]}>=3)); then ((fixed+=5))
+            else frame_height=15; fi
+        fi
+        if ((WIZARD_HEIGHT < 13 || WIZARD_HEIGHT-fixed-${#WIZARD_WRAP[@]}<3)); then WIZARD_WRAP=(); fi
+        ((fixed+=${#WIZARD_WRAP[@]}))
+        rows=$((WIZARD_HEIGHT > fixed ? WIZARD_HEIGHT - fixed : 1))
+        size=$((rows * columns))
+        total=$(((count + size - 1) / size)); ((total)) || total=1
+        page=$((offset / size)); ((page < total)) || page=$((total - 1))
+        offset=$((page * size))
+        stop=$((offset + size < count ? offset + size : count))
+        WIZARD_HEIGHT=$frame_height wizard_frame "$title" "$first"
+        for line in "${WIZARD_WRAP[@]}"; do wizard_line "$line" "$C_GRY"; done
+        if ((frame_height>=16)); then wizard_rule; fi
+        grid=$((columns*cell+3*(columns-1))); indent=
+        if ((WIZARD_WIDTH-grid>=3)); then indent='   '; fi
+        for ((i=offset; i<stop; i+=columns)); do
+            stripe=no
+            if (((i-offset)/columns%2)) && wizard_colors; then
+                stripe=yes; printf '%b' "$C_STRIPE"
+            fi
+            printf '%s' "$indent"
+            for ((c=0; c<columns && i+c<stop; c++)); do
+                id=$((i+c+1))
+                printf -v id_pad '%*s' "$((number_width + 1 - ${#id}))" ''
+                tag="[$id]$id_pad"
+                if ((c)); then printf '   '; fi
+                if ((cell <= ${#tag})); then
+                    wizard_cell "$tag" "$cell" false
+                    if [[ "$stripe" == yes ]]; then printf '%b%s%b' "$C_KEY" "$WIZARD_CELL" "$C_FG_RESET"
+                    else wizard_write "$WIZARD_CELL" "$C_KEY"; fi
+                else
+                    wizard_cell "${wizard_items[i+c]}" "$((cell-${#tag}))" true
+                    if [[ "$stripe" == yes ]]; then
+                        printf '%b[%b%s%b]%s%b%s' "$C_GRY" "$C_KEY" "$id" "$C_GRY" "$id_pad" "$C_FG_RESET" "$WIZARD_CELL"
+                    else
+                        wizard_write '[' "$C_GRY"
+                        wizard_write "$id" "$C_KEY"
+                        wizard_write "]$id_pad" "$C_GRY"
+                        printf '%s' "$WIZARD_CELL"
+                    fi
+                fi
+            done
+            if [[ "$stripe" == yes ]]; then
+                printf -v tail '%*s' "$(((columns-c)*(cell+3)))" ''
+                printf '%s%b' "$tail" "$C_RST"
+            fi
+            printf '\n'
+        done
+        if [[ -n "$detail" ]]; then
+            wizard_hint "$detail" "$C_CYAN"
+        fi
+        [[ -z "$error_line" ]] || wizard_line "$error_line" "$C_RED"
+        ((count)) || wizard_line "$(hui Wizard_PageEmpty)" "$C_YEL"
+        if ((frame_height>=16)); then wizard_rule; fi
+        if ((total>1)); then
+            status=$(hui Wizard_PageStatus "$((page+1))" "$total" "$((total-page-1))")
+            wizard_text_width "$status"
+            if ((WIZARD_TEXT_WIDTH > WIZARD_WIDTH)); then status="$((page+1))/$total (+$((total-page-1)))"; fi
+            wizard_line "$status" "$C_CYAN"
+            keys=$(hui Wizard_PageKeys)
+            wizard_text_width "$keys"
+            if ((WIZARD_TEXT_WIDTH > WIZARD_WIDTH)); then keys='[P] <  [N] >'; fi
+            wizard_actions "$keys"
+        fi
+        if [[ "$view_only" == true ]]; then wizard_actions "[Z/0] ${L[PromptBack]}"
+        elif [[ "$first" == true ]]; then wizard_actions "[0] ${L[PromptExit]}"
+        else wizard_actions "[Z] ${L[PromptBack]}  [0] ${L[PromptExit]}"; fi
+        if ((count && WIZARD_HEIGHT >= 14)) && [[ "$first" != true ]]; then wizard_line "$(hui Wizard_PageDetails)" "$C_GRY"; fi
+        wizard_cell "${L[PromptSelect]}" "$((WIZARD_WIDTH > 2 ? WIZARD_WIDTH - 2 : 1))" false
+        wizard_write "$WIZARD_CELL: " "$C_CYAN"
+        read -r value || exit 1
+        if [[ ! -t 0 ]]; then printf '\n'; fi
+        value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+        detail='' error_line=''
+        case "${value,,}" in
+            0) if [[ "$view_only" == true ]]; then return 255; fi; exit 0 ;;
+            z) if [[ "$first" != true ]]; then return 255; fi ;;
+            p) if ((page>0)); then offset=$((offset-size)); fi; continue ;;
+            n) if ((page+1<total)); then offset=$((offset+size)); fi; continue ;;
+        esac
+        if [[ "$value" =~ ^(\??)([0-9]{1,9})$ ]]; then
+            number=$((10#${BASH_REMATCH[2]}))
+            if ((number >= 1 && number <= count)); then
+                if [[ -z "${BASH_REMATCH[1]}" && "$view_only" != true ]]; then WIZARD_SELECTION=$number; return 0; fi
+                offset=$((number-1)); detail="${wizard_items[number-1]}"
+                if [[ -n "${wizard_details[number-1]:-}" ]]; then detail="${wizard_details[number-1]}"; fi
+                continue
             fi
         fi
-        echo -e "${C_RED}${L[ErrInput]}${C_RST}"
+        [[ -z "$value" ]] || error_line="${L[ErrInput]}"
     done
+}
+
+show_wizard_final_screen() {
+    wizard_viewport
+    wizard_frame "${1:-${L[Step6_Title]}}" false
+}
+
+wizard_hint() {
+    local line
+    wizard_wrap "$1"
+    for line in "${WIZARD_WRAP[@]}"; do wizard_line "$line" "${2:-$C_GRY}"; done
+}
+
+wizard_ask() {
+    wizard_hint "$1"
+    wizard_write '> ' "$C_YEL"
+    read -r "$2" || return 1
+    if [[ ! -t 0 ]]; then printf '\n'; fi
 }
 
 source_details() {
@@ -308,10 +558,9 @@ fi
 while true; do
     case $STEP in
         1) # Выбор источника
-            SOURCE=""; show_header "${L[Step1_Title]}" 1
-            printf '%s\n' "$(hui Wizard_ExplainSource)"
-            echo " 1. ${L[Step1_OW]}"; echo " 2. ${L[Step1_IW]}"
-            read_selection 2 false
+            SOURCE=""
+            wizard_items=("${L[Step1_OW]}" "${L[Step1_IW]}"); wizard_details=()
+            read_wizard_page "${L[Step1_Title]}" "$(hui Wizard_ExplainSource)" false true
             sel=$WIZARD_SELECTION
             [ $sel -eq 1 ] && SOURCE="OpenWrt" || SOURCE="ImmortalWrt"
             mapfile -t source_data < <(source_details "$SOURCE") || exit 2
@@ -319,30 +568,27 @@ while true; do
             LAST_STEP=1; ((STEP++))
             ;;
         2) # Выбор релиза
-            RELEASE=""; show_header "${L[Step2_Title]} ($SOURCE)" 2
-            printf '%s\n' "$(hui Wizard_ExplainRelease)"
-            echo -e "${L[Step2_Fetch]}"
+            RELEASE="" TARGET="" SUBTARGET="" MODEL_NAME=""
             html=$(curl -s "$BASE_URL/releases/")
             # Парсинг ссылок вида "23.05.0/" или "snapshots/"
             releases=($(echo "$html" | grep -oE 'href="([0-9]{2}\.[0-9]{2}\.[^"/]+/|snapshots/)"' | sed -E 's/href="([^"/]+)\/?"/\1/' | sort -rV | uniq))
-            for i in "${!releases[@]}"; do printf " %2d. %s\n" "$((i+1))" "${releases[$i]}"; done
-            if ! read_selection "${#releases[@]}"; then ((STEP--)); continue; fi
+            wizard_items=("${releases[@]}"); wizard_details=()
+            if ! read_wizard_page "${L[Step2_Title]}" "$(hui Wizard_ExplainRelease)"; then ((STEP--)); continue; fi
             idx=$WIZARD_SELECTION
             RELEASE="${releases[$((idx-1))]}"; LAST_STEP=2; ((STEP++))
             ;;
         3) # Выбор Target
-            TARGET=""; show_header "${L[Step3_Title]}" 3
-            printf '%s\n' "$(hui Wizard_ExplainTarget)"
+            TARGET="" SUBTARGET="" MODEL_NAME=""
             [ "$RELEASE" == "snapshots" ] && t_url="$BASE_URL/snapshots/targets/" || t_url="$BASE_URL/releases/$RELEASE/targets/"
             html=$(curl -s "$t_url")
             targets=($(echo "$html" | grep -oE 'href="([^"\./ ]+/)"' | sed 's/href="//;s/\/"//' | grep -vE 'backups|kmodindex|parent'))
-            for i in "${!targets[@]}"; do printf " %2d. %s\n" "$((i+1))" "${targets[$i]}"; done
-            if ! read_selection "${#targets[@]}"; then ((STEP--)); continue; fi
+            wizard_items=("${targets[@]}"); wizard_details=()
+            if ! read_wizard_page "${L[Step3_Title]}" "$(hui Wizard_ExplainTarget)"; then ((STEP--)); continue; fi
             idx=$WIZARD_SELECTION
             TARGET="${targets[$((idx-1))]}"; LAST_STEP=3; ((STEP++))
             ;;
         4) # Выбор Subtarget
-            SUBTARGET=""
+            SUBTARGET="" MODEL_NAME=""
             [ "$RELEASE" == "snapshots" ] && st_url="$BASE_URL/snapshots/targets/$TARGET/" || st_url="$BASE_URL/releases/$RELEASE/targets/$TARGET/"
             FINAL_BASE_URL="$st_url"
             html=$(curl -s "$st_url")
@@ -351,50 +597,43 @@ while true; do
                 [ "$LAST_STEP" -eq 5 ] && { ((STEP--)); continue; }
                 SUBTARGET="${subtargets[0]:-generic}"; LAST_STEP=4; ((STEP++)); continue
             else
-                show_header "${L[Step4_Title]}" 4
-                printf '%s\n' "$(hui Wizard_ExplainSubtarget)"
-                for i in "${!subtargets[@]}"; do printf " %2d. %s\n" "$((i+1))" "${subtargets[$i]}"; done
-                if ! read_selection "${#subtargets[@]}"; then ((STEP--)); continue; fi
+                wizard_items=("${subtargets[@]}"); wizard_details=()
+                if ! read_wizard_page "${L[Step4_Title]}" "$(hui Wizard_ExplainSubtarget)"; then ((STEP--)); continue; fi
                 idx=$WIZARD_SELECTION
                 SUBTARGET="${subtargets[$((idx-1))]}"; LAST_STEP=4; ((STEP++))
             fi
             ;;
         5) # Модель и Пакеты
-            MODEL_ID=""; MODEL_NAME=""; show_header "${L[Step5_Title]}" 5
-            printf '%s\n' "$(hui Wizard_ExplainModel)"
+            MODEL_ID=""; MODEL_NAME=""
             FINAL_URL="${FINAL_BASE_URL}${SUBTARGET}/"
             p_json=$(curl -s "${FINAL_URL}profiles.json") || p_json=
             # Ключи profiles — идентификаторы устройств. Пустой каталог
             # обрабатываем как ошибку загрузки, а не как меню «1–0».
-            profile_ids=()
+            profile_ids=(); wizard_items=(); wizard_details=()
             if [ -n "$p_json" ] && [ "$p_json" != "null" ]; then
-                profile_ids=($(echo "$p_json" | jq -r '.profiles | keys[]' | sort))
+                # Один раз извлекаем весь каталог, а не запускаем jq для каждого роутера.
+                while IFS=$'\t' read -r id title; do
+                    [[ -n "$id" ]] || continue
+                    profile_ids+=("$id"); wizard_details+=("$id"); wizard_items+=("${title:-$id}")
+                done < <(printf '%s' "$p_json" | jq -r '
+                    .profiles // {} | to_entries[] |
+                    [.key, (.value.titles[0].title // .value.title // .key)] | @tsv' | sort -t $'\t' -k1,1)
             fi
             if (( ${#profile_ids[@]} == 0 )); then
-                # Иначе единственный subtarget автоматически вернёт нас к тому же сбою.
+                # При единственном subtarget возвращаемся к выбору семейства.
                 LAST_STEP=5
                 echo -e "${C_RED}${L[Step5_Err]}${C_RST}"; sleep 2; ((STEP--)); continue
             fi
-            for i in "${!profile_ids[@]}"; do
-                id="${profile_ids[$i]}"
-                # Handle old 'title' vs new 'titles' array
-                title=$(echo "$p_json" | jq -r ".profiles[\"$id\"] | if .titles then .titles[0].title else .title end")
-                # Если всё еще null (бывает в битых JSON) - пишем ID
-                [ "$title" == "null" ] || [ -z "$title" ] && title="$id"
-                printf " %3d. %s (%s)\n" "$((i+1))" "$title" "$id"
-            done
-            
-            if ! read_selection "${#profile_ids[@]}"; then LAST_STEP=5; ((STEP--)); continue; fi
+            if ! read_wizard_page "${L[Step5_Title]}" "$(hui Wizard_ExplainModel)"; then
+                LAST_STEP=5; ((STEP--)); continue
+            fi
             idx=$WIZARD_SELECTION
-            
-            MODEL_ID="${profile_ids[$((idx-1))]}"
-            # Повторяем логику для сохранения имени модели
-            MODEL_NAME=$(echo "$p_json" | jq -r ".profiles[\"$MODEL_ID\"] | if .titles then .titles[0].title else .title end")
-            [ "$MODEL_NAME" == "null" ] && MODEL_NAME="$MODEL_ID"
+            MODEL_ID="${profile_ids[idx-1]}"
+            MODEL_NAME="${wizard_items[idx-1]}"
 
             # Пакеты (без изменений)
             DEF_PKGS=$(echo "$p_json" | jq -r '.default_packages | join(" ")')
-            device_pkgs=$(echo "$p_json" | jq -r ".profiles[\"$MODEL_ID\"].device_packages | join(\" \")")
+            device_pkgs=$(printf '%s' "$p_json" | jq -r --arg id "$MODEL_ID" '(.profiles[$id].device_packages // []) | join(" ")')
             pkgs_to_add=""; pkgs_to_remove=""
             for p in $device_pkgs; do if [[ $p == -* ]]; then pkgs_to_remove+=" ${p:1}"; else pkgs_to_add+=" $p"; fi; done
             final_list=""
@@ -403,15 +642,20 @@ while true; do
             LAST_STEP=5; ((STEP++))
             ;;
         6) # Финализация
-            show_header "${L[Step6_Title]}" 6
+            show_wizard_final_screen
             folder_html=$(curl -s "$FINAL_URL")
             ib_file=$(echo "$folder_html" | grep -oE '(openwrt|immortalwrt)-imagebuilder-[^"]+\.tar\.(xz|zst)' | head -n 1)
             if [ -n "$ib_file" ]; then
                 IB_URL="${FINAL_URL}${ib_file}"
                 if [ "$SOURCE" == "ImmortalWrt" ]; then
-                    echo -e "${C_YEL}${L[Step6_Mirror]}${C_RST}\n 1. PKU (mirrors.pku.edu.cn)\n 2. SJTU (mirrors.sjtug.sjtu.edu.cn)\n 3. $(hui Wizard_Official)\n 4. KyaruCloud (CDN)"
+                    show_wizard_final_screen "$(hui Wizard_FinishMirror)"
+                    wizard_hint "${L[Step6_Mirror]}"
+                    wizard_hint "[1] PKU (mirrors.pku.edu.cn)" "$C_CYAN"
+                    wizard_hint "[2] SJTU (mirrors.sjtug.sjtu.edu.cn)" "$C_CYAN"
+                    wizard_hint "[3] $(hui Wizard_Official)" "$C_CYAN"
+                    wizard_hint "[4] KyaruCloud (CDN)" "$C_CYAN"
                     while true; do
-                        read -r -p "$(hui Wizard_MirrorChoice): " m_sel || exit 1
+                        wizard_ask "$(hui Wizard_MirrorChoice)" m_sel || exit 1
                         [[ "${m_sel:-1}" =~ ^[1-4]$ ]] && break
                         printf '%s\n' "${L[ErrInput]}"
                     done
@@ -428,10 +672,17 @@ while true; do
                 ((STEP--)); continue
             fi
 
-            echo -e "${C_GRY}${L[Step6_DefPkgs]}\n$DEF_PKGS\n${C_RST}"
-            printf '%s\n' "$(hui Wizard_ExplainPackages)"
-            echo -ne "${C_YEL}${L[Step6_AddPkgs]}: ${C_RST}"
-            read -r input_pkgs || exit 1
+            read -ra default_packages <<< "$DEF_PKGS"
+            while true; do
+                show_wizard_final_screen "${L[Step6_DefPkgs]}"
+                wizard_hint "$(hui Wizard_FinishPackageCount "${#default_packages[@]}")"
+                wizard_line "$(hui Wizard_PagePackages)" "$C_GRY"
+                wizard_hint "$(hui Wizard_ExplainPackages)"
+                wizard_ask "${L[Step6_AddPkgs]}" input_pkgs || exit 1
+                [[ "$input_pkgs" == "?" ]] || break
+                wizard_items=("${default_packages[@]}"); wizard_details=()
+                read_wizard_page "${L[Step6_DefPkgs]}" "$(hui Wizard_PagePackages)" true || :
+            done
             [ "$(echo "$input_pkgs" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue; }
             
             # Объединяем всё в одну строку COMMON_LIST (как в образце)
@@ -448,17 +699,24 @@ while true; do
             def_name="${mod_clean}_${ver_clean}_${src_short}_full"
             allow_overwrite=no
 
+            name_error=
             while true; do
-                printf '\n%s\n' "$(hui Wizard_ExplainFilename)"
-                echo -ne "${C_GRY}${L[Step6_FileName]} [$def_name]: ${C_RST}"
-                read -r input_name || exit 1
-                [ "$(echo "$input_name" | tr '[:upper:]' '[:lower:]')" == "z" ] && { STEP=6; ((STEP--)); continue 2; }
-                profile_name=$(normalize_profile_name "$input_name" "$def_name") || continue
+                show_wizard_final_screen "$(hui Wizard_FinishName)"
+                wizard_hint "$(hui Wizard_ExplainFilename)"
+                wizard_hint "[$def_name]" "$C_CYAN"
+                [[ -z "$name_error" ]] || wizard_hint "$name_error" "$C_RED"
+                wizard_ask "${L[Step6_FileName]}" input_name || exit 1
+                [[ "${input_name,,}" != z ]] || { STEP=6; ((STEP--)); continue 2; }
+                name_error=
+                if ! profile_name=$(normalize_profile_name "$input_name" "$def_name" 2>&1); then
+                    name_error="$profile_name"; continue
+                fi
                 conf_path="$PROFILES_DIR/$profile_name.conf"
                 if [ -f "$conf_path" ]; then
-                    echo -e " ${C_YEL}${L[Step6_Exists]} $conf_path${C_RST}"
-                    printf '%s\n' "$(hui Wizard_OverwriteNote)"
-                    read -r -p " ${L[Step6_Overwrite]}: " ovr || exit 1
+                    show_wizard_final_screen "$(hui Wizard_FinishName)"
+                    wizard_hint "${L[Step6_Exists]} profiles/$profile_name.conf" "$C_YEL"
+                    wizard_hint "$(hui Wizard_OverwriteNote)"
+                    wizard_ask "${L[Step6_Overwrite]}" ovr || exit 1
                     [[ "${ovr,,}" == "y" ]] || continue
                     allow_overwrite=yes
                 fi
@@ -469,12 +727,12 @@ while true; do
 
             content=$(render_profile "$profile_name" "$MODEL_ID" "$SOURCE" "$RELEASE" "$FINAL_COMMON_LIST" "$IB_URL" "$REPO_URL" "$branch" "$TARGET" "$SUBTARGET" "$ARCH") || { echo "${C_RED}$(hui Wizard_RenderFailed)${C_RST}"; ((STEP--)); continue; }
             write_profile_safely "$conf_path" "$content" "$allow_overwrite" || { echo "${C_RED}$(hui Wizard_SaveFailed)${C_RST}"; continue; }
-            echo -e "\n${C_GRN}[OK] ${L[Step6_Saved]} $conf_path${C_RST}"
-            echo -e "\n${L[FinalAction]}"
-            read -r final_act || exit 0
+            show_wizard_final_screen "$(hui Wizard_FinishSaved)"
+            wizard_hint "[OK] ${L[Step6_Saved]} profiles/$profile_name.conf" "$C_GRN"
+            wizard_ask "${L[FinalAction]}" final_act || exit 0
             [[ "$(echo "$final_act" | xargs)" == "0" ]] && exit 0
             STEP=1
             ;;
     esac
 done
-# checksum:MD5=4dc7ac55fa20fb844292b3ddf0a9570a
+# checksum:MD5=2f621342ac08b3f6821c586b784de8b4

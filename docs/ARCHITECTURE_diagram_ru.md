@@ -7,7 +7,7 @@
 
 # routerFW — Диаграммы процессов
 
-> Версия 4.71. Набор диаграмм (русская страница).
+> Версия 4.80. Набор диаграмм (русская страница).
 >
 > Текст: [ARCHITECTURE_ru.md](ARCHITECTURE_ru.md) · EN diagrams: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md)
 
@@ -77,7 +77,11 @@ flowchart TD
     I_CHECK --> |нет| MENU
     I_CHECK --> |да| I_LIST[Импорт IPK/APK: список профилей]
     I_LIST --> I_ID{ID}
-    I_ID --> I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |0| MENU
+    I_ID --> |1..N| I_RUN[import_ipk: .sh p_id p_arch / .ps1 -ProfileID -TargetArch\ncustom_packages → src_packages]
+    I_ID --> |A| I_ALL["Импорт для всех профилей, подтверждения отдельно для каждого"]
+    I_ALL --> PACKAGE_TOTALS["Общая сводка по профилям и пакетам"]
+    PACKAGE_TOTALS --> MENU
     I_RUN --> MENU
 
     CHOICE --> |W| W_RUN[create_profile.sh / .ps1\nмастер → новый profiles/name.conf\n выход: 0]
@@ -97,6 +101,8 @@ flowchart TD
     S_CHECK2 --> |да| S_LIST2[APK Scanner: список профилей]
     S_LIST2 --> S_ID2{ID}
     S_ID2 --> |0| MENU
+    S_ID2 --> |A| S_ALL2["Все профили: только проверка, без переименования"]
+    S_ALL2 --> PACKAGE_TOTALS
     S_ID2 --> |1..N| S_RUN2[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\nвалидация и переименование]
     S_RUN2 --> MENU
 
@@ -158,10 +164,10 @@ flowchart TD
     S_SCAN --> |нет| S_EXIT_OK[exit 0 — тихо]
     S_SCAN --> |да| S_FOR[Для каждого APK]
 
-    S_FOR --> S_DUMP[selected runtime run --rm alpine:latest\napk adbdump -- /input/file.apk]
-    S_DUMP --> S_PARSE{.PKGINFO\nраспарсен?}
-    S_PARSE --> |нет| S_ERR["Ошибка парсинга\nexit 1"]
-    S_PARSE --> |да| S_EXTRACT[Извлечь: name, version, release, arch]
+    S_FOR --> S_DUMP["Docker / Podman: apk adbdump\n/data · WSL .exe: stdin"]
+    S_DUMP --> S_PARSE{Метаданные прочитаны?}
+    S_PARSE --> |нет| S_ERR["Ошибка чтения метаданных"]
+    S_PARSE --> |да| S_EXTRACT["name, version, arch"]
 
     S_EXTRACT --> S_ARCH{Проверка архитектуры}
     S_ARCH --> |noarch/all| S_ARCH_UNIV["УНИВЕРСАЛЬНАЯ → OK"]
@@ -170,13 +176,15 @@ flowchart TD
 
     S_ARCH_UNIV & S_ARCH_OK & S_ARCH_WARN --> S_NAME{Сверка имени\nfilename vs metadata?}
     S_NAME --> |совпадает| S_NAME_OK["Имя соответствует → OK"]
-    S_NAME --> |нет| S_PROMPT["Переименовать?\nY/n"]
+    S_NAME --> |нет| S_READ_ONLY{Только проверка?}
+    S_READ_ONLY --> |да| S_SKIP
+    S_READ_ONLY --> |нет| S_PROMPT["Переименовать?\nY/n"]
     S_PROMPT --> S_YES{Y?}
     S_YES --> |да| S_REN[mv / Rename-Item\n✓ Переименован]
     S_YES --> |нет| S_SKIP["Пропущено\n→ предупреждение"]
 
     S_NAME_OK & S_REN & S_SKIP & S_ARCH_WARN & S_ERR --> S_SUMMARY["Итог: проверено N\nпереименовано M, предупреждений W"]
-    S_SUMMARY --> S_EXIT{Есть отказы\nили отказ от rename?}
+    S_SUMMARY --> S_EXIT{Есть предупреждения или ошибки?}
     S_EXIT --> |нет| S_EXIT_OK
     S_EXIT --> |да| S_EXIT_WARN[exit 1]
 ```
@@ -210,6 +218,9 @@ flowchart TD
     S_CHECK --> |да| S_LIST["Список профилей\nвыбор ID"]
     S_LIST --> S_ID{ID}
     S_ID --> |0| MENU
+    S_ID --> |A| S_ALL["Все профили: только проверка, без переименования\n--check-only / -CheckOnly"]
+    S_ALL --> S_TOTALS["Общая сводка по профилям и пакетам"]
+    S_TOTALS --> MENU
     S_ID --> |1..N| S_RUN[apk_scanner: .sh p_id p_arch / .ps1 -ProfileID -TargetArch -Lang\ncustom_packages/<profile>/*.apk]
     S_RUN --> S_RESULT{"exit 0 или 1?\nпоказать итог"}
     S_RESULT --> MENU
@@ -331,4 +342,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=4bc03284ed6d76dbafb6741bd228ae54
+# checksum:MD5=fde9c454ff57fa74fc014e695828122c
