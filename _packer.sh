@@ -50,6 +50,7 @@ FILES=(
     "system/import_ipk.sh"
     "system/apk_scanner.sh"
     "system/version.env"
+    "system/check_update.sh"
     "system/lang/ru.env"
     "system/lang/en.env"
     "system/lang/fa.env"
@@ -70,6 +71,8 @@ FILES=(
     "scripts/show_pkgs.sh"
     "_Builder.sh"
 # --- Документация ---
+    "LICENSE"
+    "LICENSE.en"
     "README.md"
     "README.en.md"
     "docs/01-introduction.md"
@@ -263,15 +266,14 @@ decode_file() {
         fi
     fi
 
-    if ! mkdir -p "$(dirname "$target")" || ! mv -fT -- "$tmp" "$target"; then
+    # mktemp создаёт файл 0600. Задаём права поставки до атомарной замены.
+    local mode=644
+    [[ "$target" != *.sh ]] || mode=755
+    if ! chmod "$mode" "$tmp" || ! mkdir -p "$(dirname "$target")" || ! mv -fT -- "$tmp" "$target"; then
         rm -f -- "$tmp"
         return 1
     fi
 
-    # Если это скрипт - даем права на исполнение
-    if [[ "$target" == *.sh ]]; then
-        chmod +x "$target"
-    fi
 }
 
 EOF
@@ -300,6 +302,10 @@ process_file() {
         return 1
     fi
 
+    if [[ "$file" == LICENSE || "$file" == LICENSE.en ]]; then
+        # Текст лицензии сохраняем побайтно. Хеш payload всё равно проверяется.
+        cp -- "$file" "$staged" || return 1
+    else
     # Готовим отдельную копию для архива: сохраняем LF/CRLF исходника, но заменяем старый MD5-футер.
     # Старые версии mawk не поддерживают интервалы {32}; проверяем длину вместе со знаком =.
     if ! awk '
@@ -348,6 +354,8 @@ process_file() {
         rm -f "$staged"
         echo -e "${C_ERR}   [ERROR] $(hui Packer_HashAppendFailed) $file${C_RST}" >&2
         return 1
+    fi
+
     fi
 
     # Распаковщик проверяет целостность фактически встроенного payload.

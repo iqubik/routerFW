@@ -175,4 +175,4 @@ set ROUTERFW_SRC_PROFILE=1
 **总结：**你已使用 `make defconfig` 和源码编译走完 Source Builder 流程。它让 OpenWrt 构建系统自动解析配置依赖，但不能保证任意第三方软件包或修改都兼容。与只修改 `SRC_EXTRA_CONFIG` 相比，这是更完整的操作流程。
 
 下一节进阶课将介绍如何在源码构建中嵌入自己的文件，以及怎样处理构建文件和 Vermagic。
-# checksum:MD5=b029169c808fe871141064655ba1a016
+# checksum:MD5=04fe75fee678ef4a5fbb1ecc00457f6d

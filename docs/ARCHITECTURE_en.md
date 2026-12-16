@@ -431,4 +431,4 @@ On Linux and Windows, the test creates an isolated archive, runs the unpacker, a
 ## 13. Full Process Map (Mermaid)
 
 See [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md): **§1** Startup · **§2** Main menu (all choices) · **§3** Build routine + post-actions · **§4** Cleanup Wizard · **§5** Menuconfig flow + legend. RU diagrams: [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=abf5da4861870a387223134b0a33b68e
+# checksum:MD5=fd110a2c254569d587a25b3f2a667885

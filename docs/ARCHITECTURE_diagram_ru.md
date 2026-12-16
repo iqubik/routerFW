@@ -342,4 +342,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=9699abbc943a06cb5c2c887cff7559fd
+# checksum:MD5=1281aa6f6ac594190c5a3cbe0dd35350

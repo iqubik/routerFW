@@ -431,4 +431,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## ۱۳. نقشهٔ کامل فرایند (Mermaid)
 
 [نمودارهای معماری](ARCHITECTURE_diagram_fa.md): **۱** آغاز، **۲** همهٔ گزینه‌های منوی اصلی، **۳** روال ساخت و کارهای پس از آن، **۴** پاک‌سازی، **۵** جریان Menuconfig و راهنما. [نمودارهای روسی](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=5ff4bf76b50a0a2a8f91208ebf709cd8
+# checksum:MD5=71a9761942e457d82c9d9add92cada76

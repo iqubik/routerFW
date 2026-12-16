@@ -342,4 +342,4 @@ flowchart TD
 | X | custom_patches/<id> 非空 |
 | OI | firmware_output/imagebuilder/<id> 中存在文件 |
 | OS | firmware_output/sourcebuilder/<id> 中存在文件 |
-# checksum:MD5=aeb7c96a2981dfb18223b03c098a88b7
+# checksum:MD5=e6e12ba33fbe2bd1a246a8f0cc802b23

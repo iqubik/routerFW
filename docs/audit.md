@@ -122,4 +122,4 @@ Release 4.71 records 53 passing Windows tests. Argument preservation across `CAL
 - Checked relative links and checksum footers for modified files.
 
 **Not tested in this audit:** real firmware builds, local Windows runtime, Docker/Podman execution, and local ShellCheck. Builder source-code changes are outside this documentation slice.
-# checksum:MD5=5f053d8639a84ce7f51b1453ae36c8be
+# checksum:MD5=f9b6e7d55b046c1c546cfe113a894f0f

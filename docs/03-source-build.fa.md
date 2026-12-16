@@ -163,4 +163,4 @@ set ROUTERFW_SRC_PROFILE=1
 در [درس پیشرفتهٔ بعدی](04-adv-source-build.fa.md) شیوهٔ تعبیهٔ فایل‌های خودتان در ساخت از منبع و کار با فایل‌های ساخت و VerMagic را می‌بینیم.
 
 [فهرست درس‌ها](index.fa.md)
-# checksum:MD5=57bb1bf3b8aaf8a3578fc7c46bc78302
+# checksum:MD5=7c48b84c938f6246d48f23bb22adbc53

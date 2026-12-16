@@ -431,4 +431,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. 完整流程图（Mermaid）
 
 见[简体中文流程图](ARCHITECTURE_diagram_zh.md)：**§1** 启动、**§2** 主菜单（全部选项）、**§3** 构建及收尾、**§4** 清理向导、**§5** Menuconfig 和图例。俄文版见[俄文流程图](ARCHITECTURE_diagram_ru.md)。
-# checksum:MD5=c4e7754fcecfde10d61a9740d31f887e
+# checksum:MD5=184072dd37643eb61450683c04c564a1

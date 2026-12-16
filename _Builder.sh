@@ -250,6 +250,13 @@ echo ""
 PROJECT_DIR=$(pwd)  # Должно быть выше всего, что использует пути
 export DOCKER_BUILDKIT=1
 BUILD_MODE="IMAGE"
+UPDATE_CACHE=''
+if [[ -z "$effective_1" && -z ${ROUTERFW_NO_UPDATE:-} && -f system/check_update.sh ]]; then
+    UPDATE_CACHE=tmp/routerfw-update-sh-v2.txt
+    if [[ -z ${ROUTERFW_TEST_MODE:-} && -t 1 ]] && mkdir -p tmp 2>/dev/null; then
+        bash system/check_update.sh "$VER_NUM" "$UPDATE_CACHE" </dev/null >/dev/null 2>&1 &
+    fi
+fi
 echo -e "$L_INIT_ENV"
 
 CONTAINER_RUNTIME=""
@@ -2086,7 +2093,8 @@ extract_files_from_unpacker() {
     local unpacker=""
     [ -f "_unpacker.sh" ] && unpacker="_unpacker.sh"
     [ -z "$unpacker" ] && return 1
-    grep "BEGIN_B64_" "$unpacker" 2>/dev/null | sed 's/.*BEGIN_B64_ //' | tr -d '\r'
+    # Распаковщик сверяет MD5 лицензии отдельно, её содержимое не меняем.
+    awk '/^# BEGIN_B64_ / { sub(/^# BEGIN_B64_ /, ""); sub(/\r$/, ""); if ($0 != "LICENSE" && $0 != "LICENSE.en") print }' "$unpacker" 2>/dev/null
 }
 
 do_checksum_all() {
@@ -3610,7 +3618,30 @@ while true; do
     count=0
 
     if [ -z "$CLI_CMD" ]; then
-        print_menu_frame "OpenWrt FW Linux Builder ${VER_NUM}" "          ${C_LBL}https://github.com/iqubik/routerFW${C_RST}"
+        header_tail="    ${C_LBL}https://github.com/iqubik/routerFW${C_RST}"
+        if [[ -n $UPDATE_CACHE ]]; then
+            update_label="$C_GRY$L_UPDATE_CHECK$C_RST"
+            if [[ -f $UPDATE_CACHE ]]; then
+                update_label="$C_GRY$L_UPDATE_UNKNOWN$C_RST"
+                if IFS= read -r update_record < "$UPDATE_CACHE"; then
+                    case $update_record in
+                        "$VER_NUM current") update_label="$C_GRY$L_UPDATE_CURRENT$C_RST" ;;
+                        "$VER_NUM new "*|"$VER_NUM ahead "*)
+                            update_tag=${update_record#"$VER_NUM "}
+                            update_tag=${update_tag#* }
+                            if [[ $update_tag =~ ^[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?$ ]]; then
+                                if [[ $update_record == "$VER_NUM ahead "* ]]; then
+                                    update_label="$C_KEY$L_UPDATE_AHEAD$C_RST $C_GRY|$C_RST $L_UPDATE_LATEST $update_tag"
+                                else
+                                    update_label="$C_OK$L_UPDATE_AVAILABLE $update_tag$C_RST"
+                                fi
+                            fi ;;
+                    esac
+                fi
+            fi
+            header_tail+="  $update_label"
+        fi
+        print_menu_frame "OpenWrt FW Linux Builder ${VER_NUM}" "$header_tail"
         echo -e "    ${C_LBL}${L_PROFILES}:${C_RST}"
         print_profile_columns
     fi
@@ -3873,4 +3904,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=7d2c353f1ac86c96b9f22f96ca5071ea
+# checksum:MD5=e6ec21529ae3007c7cdfaff8b57d1075

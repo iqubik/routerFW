@@ -95,13 +95,20 @@ class PackerPublishTests(unittest.TestCase):
         profile = Path("profiles/demo.conf")
         (self.work / profile).parent.mkdir()
         (self.work / profile).write_bytes(b"fixture profile\n")
+        license_bytes = b"fixture legal notice\r\n\r\n"
+        for name in ("LICENSE", "LICENSE.en"):
+            (self.work / name).write_bytes(license_bytes)
+        (self.work / "sample.sh").write_bytes(b"#!/bin/bash\nexit 0\n")
         source = self.packer.read_text(encoding="utf-8")
         if WINDOWS:
             before = 'call :ADD_FILE "sample.txt"'
-            after = before + '\ncall :ADD_FILE "profiles/demo.conf"'
+            after = before + "".join(
+                f'\ncall :ADD_FILE "{name}"'
+                for name in ("profiles/demo.conf", "LICENSE", "LICENSE.en", "sample.sh")
+            )
         else:
             before = "FILES=(sample.txt)"
-            after = "FILES=(sample.txt profiles/demo.conf)"
+            after = "FILES=(sample.txt profiles/demo.conf LICENSE LICENSE.en sample.sh)"
         self.assertIn(before, source)
         self.packer.write_text(source.replace(before, after, 1), encoding="utf-8")
         result = self.invoke(PACKER, self.work, b"Y\n")
@@ -126,6 +133,11 @@ class PackerPublishTests(unittest.TestCase):
         installed = self.body + b"# checksum:MD5=" + digest
         sample = destination / "sample.txt"
         self.assertEqual(sample.read_bytes(), installed)
+        for name in ("LICENSE", "LICENSE.en"):
+            self.assertEqual((destination / name).read_bytes(), license_bytes)
+        if not WINDOWS:
+            self.assertEqual(sample.stat().st_mode & 0o777, 0o644)
+            self.assertEqual((destination / "sample.sh").stat().st_mode & 0o777, 0o755)
         self.assertTrue((destination / "profiles/personal.flag").is_file())
         self.assertTrue((destination / profile).read_bytes().startswith(b"fixture profile"))
         (destination / profile).write_bytes(b"local profile")

@@ -342,4 +342,4 @@ flowchart TD
 | X | `custom_patches/<id>` خالی نیست. |
 | OI | `firmware_output/imagebuilder/<id>` فایل دارد. |
 | OS | `firmware_output/sourcebuilder/<id>` فایل دارد. |
-# checksum:MD5=0b0539008a9cd0bc27b498d398068435
+# checksum:MD5=4facf5a3d6893d131623ea736c3dd638

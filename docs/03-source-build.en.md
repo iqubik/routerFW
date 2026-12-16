@@ -163,4 +163,4 @@ The audit compares effective overlay files with rootfs, installed packages with 
 **Summary:** You have completed a Source Builder workflow using `make defconfig` and a source compilation. It lets the OpenWrt build system resolve configuration dependencies, but it cannot guarantee compatibility of every third-party package or modification. This is a more complete workflow than simply editing `SRC_EXTRA_CONFIG`.
 
 In the next advanced lesson, we will show you how to embed your own files into SourceBuild and how to work with build files and VerMagic.
-# checksum:MD5=67289e99719f16c2bb77e61dba260780
+# checksum:MD5=cf1f40587b8aab0d96bbd68fbb3a8dc8

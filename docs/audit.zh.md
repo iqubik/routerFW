@@ -58,4 +58,4 @@
 - 已检查更改文件的相对链接和校验和页脚。
 
 **本审计未测试：** 真实固件构建、Windows 本地运行时、Docker/Podman 实际运行及本地 ShellCheck。构建器源码变更不属于本文范围。
-# checksum:MD5=e2577fcff4a7c1c1db0b2ecf0c89d016
+# checksum:MD5=ed071162f28e10c119db7256eb2a5511

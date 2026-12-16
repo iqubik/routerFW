@@ -208,6 +208,15 @@ echo.
 :: === КОНФИГУРАЦИЯ ===
 :: Режим по умолчанию: IMAGE
 set "BUILD_MODE=IMAGE"
+set "UPDATE_CACHE="
+if "!HAS_EFFECTIVE_ARGS!"=="0" if not defined ROUTERFW_NO_UPDATE if exist "system\check_update.ps1" (
+    set "UPDATE_CACHE=tmp\routerfw-update-bat-v2.txt"
+    if not defined ROUTERFW_TEST_MODE (
+        if not exist "tmp\" mkdir "tmp" >nul 2>nul
+        rem /B оставляет процесс в этой консоли. Не скрываем её вместе с PowerShell.
+        if exist "tmp\" start "" /b powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "system\check_update.ps1" -Current "!VER_NUM!" -Cache "!UPDATE_CACHE!" <nul >nul 2>nul
+    )
+)
 echo !L_INIT_ENV!
 
 set "ROUTERFW_RUNTIME=%RUNTIME_FORCE%"
@@ -399,6 +408,21 @@ if not "!p1!"=="" (
     if not defined CLI_CMD set "CLI_CMD=BUILD" & set "CLI_ARG1=!c1!" & set "CLI_ARG2=!c2!"
 )
 
+goto MENU
+
+:APPEND_UPDATE_STATUS
+set "update_label=!C_GRY!!L_UPDATE_CHECK!!C_RST!"
+if exist "!UPDATE_CACHE!" (
+    set "update_label=!C_GRY!!L_UPDATE_UNKNOWN!!C_RST!"
+    for /f "tokens=1,2,3" %%U in ('findstr /r /x /c:"[vV0-9][0-9.]* current" /c:"[vV0-9][0-9.]* new [0-9][0-9.]*" /c:"[vV0-9][0-9.]* ahead [0-9][0-9.]*" "!UPDATE_CACHE!" 2^>nul') do if "%%U"=="!VER_NUM!" (
+        if "%%V"=="current" set "update_label=!C_GRY!!L_UPDATE_CURRENT!!C_RST!"
+        if "%%V"=="new" set "update_label=!C_OK!!L_UPDATE_AVAILABLE! %%W!C_RST!"
+        if "%%V"=="ahead" set "update_label=!C_KEY!!L_UPDATE_AHEAD!!C_RST! !C_GRY!|!C_RST! !L_UPDATE_LATEST! %%W"
+    )
+)
+set "frame_tail=!frame_tail!  !update_label!"
+exit /b 0
+
 :MENU
 call :CLEAR_MENU_SCREEN
 :: Очистка массива профилей
@@ -421,7 +445,8 @@ if "%BUILD_MODE%"=="IMAGE" (
 :: 2. ОТРИСОВКА ЗАГОЛОВКА (в CLI не выводим)
 if not defined CLI_CMD (
     set "frame_title=OpenWrt FW Windows Builder !VER_NUM!"
-    set "frame_tail=          !C_LBL!https://github.com/iqubik/routerFW!C_RST!"
+    set "frame_tail=    !C_LBL!https://github.com/iqubik/routerFW!C_RST!"
+    if defined UPDATE_CACHE call :APPEND_UPDATE_STATUS
     set "frame_info="
     call :PRINT_MENU_FRAME
     echo    !C_LBL!!L_PROFILES!:!C_RST!
@@ -1579,7 +1604,8 @@ for /f "tokens=*" %%F in ('findstr "BEGIN_B64_" _unpacker.bat 2^>nul') do (
     set "line=%%F"
     set "line=!line:*BEGIN_B64_ =!"
     for /f "tokens=* delims= " %%a in ("!line!") do set "line=%%a"
-    if exist "!line!" (
+    rem Лицензия проверяется распаковщиком, но не должна меняться командой check-all.
+    if /i not "!line!"=="LICENSE" if /i not "!line!"=="LICENSE.en" if exist "!line!" (
         call :ADD_CHECKSUM_TO_FILE "!line!"
         if errorlevel 1 exit /b 1
         set /a CHK_N+=1
@@ -1641,7 +1667,7 @@ for /f "tokens=*" %%F in ('findstr "BEGIN_B64_" _unpacker.bat 2^>nul') do (
     set "line=%%F"
     set "line=!line:*BEGIN_B64_ =!"
     for /f "tokens=* delims= " %%a in ("!line!") do set "line=%%a"
-    if exist "!line!" (
+    if /i not "!line!"=="LICENSE" if /i not "!line!"=="LICENSE.en" if exist "!line!" (
         call :CLEAR_CHECKSUM_FROM_FILE "!line!"
         if errorlevel 1 exit /b 1
         set /a CHK_N+=1
@@ -3033,4 +3059,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=58dd59728c7b91b182c36b24fa8acbbf
+:: checksum:MD5=8a568ce97e1c1c1a865a2a170572a087
