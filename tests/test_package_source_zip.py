@@ -15,12 +15,12 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-SCRIPT = Path(__file__).resolve().parents[1] / "package_source_zip.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package_source_zip.py"
 import temp_support
 spec = importlib.util.spec_from_file_location("routerfw_package_source_zip", SCRIPT)
 assert spec and spec.loader
 mod = importlib.util.module_from_spec(spec)
-with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+with patch.object(sys, "path", [str(SCRIPT.parents[1]), *sys.path]):
     spec.loader.exec_module(mod)
 
 
@@ -327,7 +327,7 @@ class SourceZipTests(unittest.TestCase):
         self.assertIn("package_source_zip.py", text)
         self.assertIn("--root", text)
         self.assertIn("-b", text)
-        self.assertIn("scripts\\python_runtime.bat", text)
+        self.assertIn('call "%~dp0python_runtime.bat"', text)
 
 
 if __name__ == "__main__":

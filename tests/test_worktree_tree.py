@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[1]
 import temp_support
 from prompt_support import run_prompt
 SCRIPT = REPO / "scripts" / "write_worktree_tree.ps1"
-BATCH = REPO / "capture_worktree_diff.bat"
+BATCH = REPO / "scripts/capture_worktree_diff.bat"
 PUBLISH = REPO / "scripts" / "publish_worktree_diff.ps1"
 SHELL = None
 if sys.platform == "win32":
@@ -187,7 +187,7 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
     def test_enter_replaces_old_zip_and_only_the_fresh_zip_is_offered(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for relative in ("capture_worktree_diff.bat", "scripts/write_worktree_tree.ps1",
+            for relative in ("scripts/capture_worktree_diff.bat", "scripts/write_worktree_tree.ps1",
                              "scripts/publish_worktree_diff.ps1", "system/lang/en.env",
                              "system/lang/checker.en.env"):
                 item = root / relative
@@ -213,7 +213,7 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
                            (root / "system/lang/en.env").read_text(encoding="utf-8").splitlines()
                            if line.startswith("L_CAPTURE_"))
             result = run_prompt(
-                ["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
+                ["cmd.exe", "/d", "/c", r"scripts\capture_worktree_diff.bat"], cwd=root,
                 env=os.environ | {"SYS_LANG": "EN"},
                 exchanges=[((catalog["L_CAPTURE_OVERWRITE"] + ": ").encode(), b"\r\n")],
                 timeout=60,
@@ -243,7 +243,7 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
                 yield prompt, b"\r\n"
 
             missing = run_prompt(
-                ["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
+                ["cmd.exe", "/d", "/c", r"scripts\capture_worktree_diff.bat"], cwd=root,
                 env=os.environ | {"SYS_LANG": "EN"}, exchanges=replies(), timeout=60,
             )
             self.assertNotEqual(missing.returncode, 0, missing.stdout)
@@ -254,7 +254,7 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
             empty.unlink()
             binary.unlink()
             probe.write_text("before\n")
-            clean = subprocess.run(["cmd.exe", "/d", "/c", "capture_worktree_diff.bat"], cwd=root,
+            clean = subprocess.run(["cmd.exe", "/d", "/c", r"scripts\capture_worktree_diff.bat"], cwd=root,
                                    env=os.environ | {"SYS_LANG": "EN"}, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
             self.assertEqual(clean.returncode, 0, clean.stdout)

@@ -149,7 +149,7 @@ flowchart TD
 
 **示例：** `_Builder.bat build 1`、`_Builder.bat ib build 1`、`_Builder.bat src build 1`、`_Builder.bat ib build-all`、`_Builder.bat clean 2 3`、`_Builder.bat check 1`、`_Builder.bat check-all`、`_Builder.bat edit myrouter`、`_Builder.bat --help`。
 
-**CLI 测试脚本：** `tester.bat` / `tester.sh` 带参数运行构建器并核对退出码和输出。只做安全检查，不执行真实构建、清理或 menuconfig。日志由 `.gitignore` 排除。
+**CLI 测试脚本：** `scripts/tester.bat` / `scripts/tester.sh` 带参数运行构建器并核对退出码和输出。只做安全检查，不执行真实构建、清理或 menuconfig。日志由 `.gitignore` 排除。
 
 ---
 

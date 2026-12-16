@@ -80,15 +80,21 @@ class MenuconfigTty(unittest.TestCase):
 
         code = function("clear_menu_screen") + '\nclear_menu_screen\nprintf "NEXT"\n'
         base = dict(os.environ, TERM="xterm-256color")
-        for key in ("CLI_CMD", "ROUTERFW_NO_CLS", "WT_SESSION", "WSL_INTEROP"):
+        for key in ("CLI_CMD", "ROUTERFW_NO_CLS", "WT_SESSION", "WSL_INTEROP", "WSL_DISTRO_NAME", "DOCKER_WINDOWS_BRIDGE"):
             base.pop(key, None)
-        erase = b"\x1b[2J\x1b[H"
+        erase = subprocess.check_output(["clear", "-x"], env=base)
+        self.assertNotIn(b"\x1b[3J", erase)
+        full_erase = subprocess.check_output(["clear"], env=base)
         cases = (
-            ({}, True), ({"ROUTERFW_NO_CLS": "1"}, False), ({"CLI_CMD": "EDIT"}, False),
-            ({"TERM": "dumb"}, False), ({"TERM": "dumb", "WT_SESSION": "fixture"}, True),
-            ({"TERM": "", "WSL_INTEROP": "/run/WSL/fixture"}, True),
+            ({}, erase), ({"ROUTERFW_NO_CLS": "1"}, b""), ({"CLI_CMD": "EDIT"}, b""),
+            ({"TERM": "dumb"}, b""), ({"TERM": "dumb", "WT_SESSION": "fixture"}, full_erase),
+            ({"TERM": "", "WSL_INTEROP": "/run/WSL/fixture"}, full_erase),
+            ({"WSL_INTEROP": "/run/WSL/fixture"}, full_erase),
+            ({"WSL_DISTRO_NAME": "Debian"}, full_erase),
+            ({"DOCKER_WINDOWS_BRIDGE": "1"}, full_erase),
+            ({"TERM": "routerfw-no-terminfo"}, b"\x1b[H\x1b[2J\x1b[H"),
         )
-        for overrides, should_clear in cases:
+        for overrides, expected in cases:
             with self.subTest(overrides=overrides):
                 master, slave = pty.openpty()
                 try:
@@ -106,7 +112,7 @@ class MenuconfigTty(unittest.TestCase):
                         if not part:
                             break
                         parts.append(part)
-                    self.assertEqual(b"".join(parts), (erase if should_clear else b"") + b"NEXT")
+                    self.assertEqual(b"".join(parts), expected + b"NEXT")
                 finally:
                     os.close(slave)
                     os.close(master)
@@ -119,7 +125,7 @@ class MenuconfigTty(unittest.TestCase):
                                    timeout=5, check=True)
             self.assertEqual(child.stderr, b"")
             os.set_blocking(master, False)
-            self.assertEqual(os.read(master, 4096), b"\x1b[2J\x1b[HNEXT")
+            self.assertEqual(os.read(master, 4096), erase + b"NEXT")
         finally:
             os.close(slave)
             os.close(master)
@@ -142,15 +148,18 @@ class MenuconfigTty(unittest.TestCase):
                 "IMAGEBUILDER_URL=fixture\nSRC_BRANCH=fixture\n", encoding="ascii",
             )
             master, slave = pty.openpty()
-            env = dict(os.environ, ROUTERFW_TEST_MODE="1", TERM="xterm-256color")
+            env = dict(os.environ, ROUTERFW_TEST_MODE="1", TERM="xterm-256color",
+                       WT_SESSION="fixture")
             env.pop("ROUTERFW_NO_CLS", None)
+            # Even with a pipe for menu input, redraw the real output terminal.
             child = subprocess.Popen(
                 ["bash", "./_Builder.sh"], cwd=root, env=env,
-                stdin=slave, stdout=slave, stderr=slave,
+                stdin=subprocess.PIPE, stdout=slave, stderr=slave,
             )
             os.close(slave)
             try:
-                os.write(master, b"M\n0\nY\nx")
+                child.stdin.write(b"M\n0\nY\nx")
+                child.stdin.close()
                 from select import select
                 from time import monotonic
                 deadline = monotonic() + 12
@@ -167,9 +176,9 @@ class MenuconfigTty(unittest.TestCase):
                     chunks.append(chunk)
                 self.assertEqual(child.wait(timeout=2), 0)
                 data = b"".join(chunks)
-                self.assertEqual(data.count(b"\x1b[2J\x1b[H"), 2, data[-1500:])
-                self.assertNotIn(b"\x1b[3J", data)
-                renderings = data.split(b"\x1b[2J\x1b[H")
+                erase = subprocess.check_output(["clear"], env=env)
+                self.assertEqual(data.count(erase), 2, data[-1500:])
+                renderings = data.split(erase)
                 self.assertIn(b"[INIT]", renderings[0])
                 for rendered in renderings[1:]:
                     self.assertIn(b"OpenWrt FW Linux Builder", rendered)

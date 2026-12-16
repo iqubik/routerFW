@@ -27,7 +27,7 @@ rem
 setlocal enabledelayedexpansion
 rem Защита наследуется инструментами и дочерними Python-тестами.
 set "PYTHONDONTWRITEBYTECODE=1"
-cd /d "%~dp0"
+cd /d "%~dp0..\"
 chcp 65001 >nul
 
 set "BAT=_Builder.bat"
@@ -39,11 +39,11 @@ if "!ROUTERFW_TEST_COMPACT!"=="1" set "TESTER_COMPACT=1"
 set "ROUTERFW_TEST_COMPACT="
 set "ROUTERFW_NO_CLS=1"
 set "ROUTERFW_TEST_MODE=1"
-call "%~dp0scripts\python_runtime.bat"
-if not exist "%~dp0tmp" mkdir "%~dp0tmp" >nul 2>&1
-set "TMP=%~dp0tmp"
-set "TEMP=%~dp0tmp"
-set "LOG=%~dp0tmp\tester_log_win.md"
+call "%~dp0python_runtime.bat"
+if not exist "%~dp0..\tmp" mkdir "%~dp0..\tmp" >nul 2>&1
+set "TMP=%~dp0..\tmp"
+set "TEMP=%~dp0..\tmp"
+set "LOG=%~dp0..\tmp\tester_log_win.md"
 if defined ROUTERFW_TEST_LOG set "LOG=%ROUTERFW_TEST_LOG%"
 set "TASK_DIR="
 for /L %%I in (1,1,10) do if not defined TASK_DIR (
@@ -60,10 +60,10 @@ set "CLI_ROOT=!TASK_DIR!\cli"
 for %%D in (profiles system\lang custom_files\fixture\etc\uci-defaults custom_packages\fixture src_packages\fixture custom_patches\fixture firmware_output\imagebuilder\fixture firmware_output\sourcebuilder\fixture) do (
     mkdir "!CLI_ROOT!\%%D" >nul 2>&1 || goto cli_setup_failed
 )
-copy /y "%~dp0%BAT%" "!CLI_ROOT!\%BAT%" >nul || goto cli_setup_failed
-copy /y "%~dp0system\version.env" "!CLI_ROOT!\system\version.env" >nul || goto cli_setup_failed
+copy /y "%~dp0..\%BAT%" "!CLI_ROOT!\%BAT%" >nul || goto cli_setup_failed
+copy /y "%~dp0..\system\version.env" "!CLI_ROOT!\system\version.env" >nul || goto cli_setup_failed
 for %%L in (ru en fa zh) do (
-    copy /y "%~dp0system\lang\%%L.env" "!CLI_ROOT!\system\lang\%%L.env" >nul || goto cli_setup_failed
+    copy /y "%~dp0..\system\lang\%%L.env" "!CLI_ROOT!\system\lang\%%L.env" >nul || goto cli_setup_failed
 )
 (
     echo PROFILE_NAME="fixture"
@@ -203,9 +203,9 @@ call :run_ps 0 "BOM Signature" "$BOM_EXPECTED = @('system/create_profile.ps1', '
 rem Встроенный Python игнорирует PYTHONUTF8; ключ -X наследуют и процессы пула.
 call :run_ps 0 "Python Regression Suite" "$ErrorActionPreference='Stop'; $exe=$env:ROUTERFW_PYTHON_EXE; if(-not $exe -or -not (Test-Path -LiteralPath $exe)){throw 'ROUTERFW_TEST_PYTHON_INVALID'}; $env:ROUTERFW_TEST_COMPACT=$env:TESTER_COMPACT; & $exe -X utf8 -B tests/stream_test_output.py $env:LOG $exe -X utf8 -u -B tests/run_unittest.py; exit $LASTEXITCODE" live
 rem Real CALL sites and routing, with container execution replaced by the compose capture hook.
-call :run_ps 0 "Shell CALL Arguments" "$ErrorActionPreference='Stop'; $repo=(Get-Location).Path; $q=[char]34; $builder=[IO.File]::ReadAllText((Join-Path $repo '_Builder.bat')); $routing=[regex]::Match($builder,'(?ms)^:RUN_COMPOSE\r?\n.*?(?=^:SET_COMPOSE_FILE_ARGS\r?$)').Value; if(-not $routing){throw 'Compose routing not found'}; $cases=@(); foreach($file in (git ls-files -- '*.bat')){if($file -like '_unpacker*'){continue}; $n=0; foreach($line in [IO.File]::ReadAllLines((Join-Path $repo $file))){$n++; if($line -match '(?i)^\s*(rem\b|::)'){continue}; if($line -match '(?i)\bcall\s+:RUN_COMPOSE\b.*?/bin/(?:bash|sh)\s+-c\s+\x22(.*)\x22\s*$'){$cases+=@{Site=$file+':'+$n; Line=$line; Shell=$Matches[1]}}}}; if(-not $cases.Count){throw 'No inline shell CALL sites found'}; $root=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()); $tmp=Join-Path $root ('routerfw-shell-test-'+[guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory -Path $tmp); try{$count=0; foreach($case in $cases){foreach($runtime in @('docker','podman')){foreach($plugin in @('0','1')){$log=Join-Path $tmp 'compose.log'; $script=Join-Path $tmp 'test.bat'; Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue; $vars=@('PROFILE_ID=sample','PROJ_NAME=srcbuild_sample','SERVICE_NAME=builder-src-openwrt','COMPOSE_BASE_FILE=system/docker-compose-src.yaml',('CONTAINER_EXE='+$runtime),('COMPOSE_EXE='+$runtime+'-compose'),('COMPOSE_IS_PLUGIN='+$plugin),('ROUTERFW_TEST_COMPOSE_LOG='+$log)); $prefix=@('@echo off','setlocal EnableDelayedExpansion')+@($vars | ForEach-Object {'set '+$q+$_+$q}); $body=($prefix+@($case.Line,'exit /b',$routing)) -join [Environment]::NewLine; [IO.File]::WriteAllText($script,$body,[Text.UTF8Encoding]::new($false)); & $env:ComSpec /d /c ($q+$script+$q); if($LASTEXITCODE -ne 0){throw ('CALL failed: '+$case.Site)}; $actual=[IO.File]::ReadAllText($log).TrimEnd([char]13,[char]10); if($actual -notmatch '/bin/(?:bash|sh) -c \x22(.*)\x22$'){throw ('Shell command lost: '+$case.Site)}; $actualShell=$Matches[1]; $expected=$case.Shell -replace '\x25+',[string][char]37; if($actualShell -cne $expected){throw ('Shell command corrupted: '+$case.Site+' ('+$runtime+', plugin='+$plugin+')'+[Environment]::NewLine+'Expected: '+$expected+[Environment]::NewLine+'Actual: '+$actualShell)}; $count++}}}; Write-Host ('Shell CALL arguments: '+$count+' checks passed across '+$cases.Count+' call sites.')}finally{if(-not ([IO.Path]::GetFullPath($tmp)).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){throw 'Test cleanup path escaped the temporary directory'}; Remove-Item -LiteralPath $tmp -Recurse -Force}"
+call :run_ps 0 "Shell CALL Arguments" "$ErrorActionPreference='Stop'; $repo=(Get-Location).Path; $q=[char]34; $builder=[IO.File]::ReadAllText((Join-Path $repo '_Builder.bat')); $routing=[regex]::Match($builder,'(?ms)^:RUN_COMPOSE\r?\n.*?(?=^:SET_COMPOSE_FILE_ARGS\r?$)').Value; if(-not $routing){throw 'Compose routing not found'}; $cases=@(); foreach($file in (git ls-files -- '*.bat')){if($file -like '_unpacker*'){continue}; $batFile=Join-Path $repo $file; if(-not [IO.File]::Exists($batFile)){continue}; $n=0; foreach($line in [IO.File]::ReadAllLines($batFile)){$n++; if($line -match '(?i)^\s*(rem\b|::)'){continue}; if($line -match '(?i)\bcall\s+:RUN_COMPOSE\b.*?/bin/(?:bash|sh)\s+-c\s+\x22(.*)\x22\s*$'){$cases+=@{Site=$file+':'+$n; Line=$line; Shell=$Matches[1]}}}}; if(-not $cases.Count){throw 'No inline shell CALL sites found'}; $root=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()); $tmp=Join-Path $root ('routerfw-shell-test-'+[guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory -Path $tmp); try{$count=0; foreach($case in $cases){foreach($runtime in @('docker','podman')){foreach($plugin in @('0','1')){$log=Join-Path $tmp 'compose.log'; $script=Join-Path $tmp 'test.bat'; Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue; $vars=@('PROFILE_ID=sample','PROJ_NAME=srcbuild_sample','SERVICE_NAME=builder-src-openwrt','COMPOSE_BASE_FILE=system/docker-compose-src.yaml',('CONTAINER_EXE='+$runtime),('COMPOSE_EXE='+$runtime+'-compose'),('COMPOSE_IS_PLUGIN='+$plugin),('ROUTERFW_TEST_COMPOSE_LOG='+$log)); $prefix=@('@echo off','setlocal EnableDelayedExpansion')+@($vars | ForEach-Object {'set '+$q+$_+$q}); $body=($prefix+@($case.Line,'exit /b',$routing)) -join [Environment]::NewLine; [IO.File]::WriteAllText($script,$body,[Text.UTF8Encoding]::new($false)); & $env:ComSpec /d /c ($q+$script+$q); if($LASTEXITCODE -ne 0){throw ('CALL failed: '+$case.Site)}; $actual=[IO.File]::ReadAllText($log).TrimEnd([char]13,[char]10); if($actual -notmatch '/bin/(?:bash|sh) -c \x22(.*)\x22$'){throw ('Shell command lost: '+$case.Site)}; $actualShell=$Matches[1]; $expected=$case.Shell -replace '\x25+',[string][char]37; if($actualShell -cne $expected){throw ('Shell command corrupted: '+$case.Site+' ('+$runtime+', plugin='+$plugin+')'+[Environment]::NewLine+'Expected: '+$expected+[Environment]::NewLine+'Actual: '+$actualShell)}; $count++}}}; Write-Host ('Shell CALL arguments: '+$count+' checks passed across '+$cases.Count+' call sites.')}finally{if(-not ([IO.Path]::GetFullPath($tmp)).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){throw 'Test cleanup path escaped the temporary directory'}; Remove-Item -LiteralPath $tmp -Recurse -Force}"
 call :run_ps 0 "Version Sync" "$ver=((Get-Content system/version.env | Where-Object { $_ -match '^ROUTERFW_VERSION=' }) -replace '^ROUTERFW_VERSION=','').Trim(); $checks = @((Select-String -Path _Builder.sh -SimpleMatch ('VER_NUM=' + [char]34 + $ver + [char]34)), (Select-String -Path _Builder.bat -SimpleMatch ('set ' + [char]34 + 'VER_NUM=' + $ver + [char]34)), (Select-String -Path README.md -SimpleMatch ('v' + $ver + '+')), (Select-String -Path README.en.md -SimpleMatch ('v' + $ver + '+')), (Select-String -Path docs\\ARCHITECTURE_en.md -SimpleMatch ('Version: ' + $ver + '.')), (Select-String -Path docs\\ARCHITECTURE_ru.md -SimpleMatch ('Версия: ' + $ver + '.'))); if(($checks | Where-Object { $_ }).Count -eq 6){exit 0}else{exit 1}"
-call :run_ps 0 "No Global Docker Prune" "$paths = @('_Builder.sh','_Builder.bat','tester.sh','tester.bat') + (Get-ChildItem system -Filter *.sh | ForEach-Object FullName) + (Get-ChildItem system -Filter *.ps1 | ForEach-Object FullName); $pattern = ('(docker(\.exe)?|podman) (network|volume|system) pr' + 'une|run_container .* (network|volume|system) pr' + 'une|\$C_EXE .*system pr' + 'une|%%CONTAINER_EXE%% system pr' + 'une'); $matches = Select-String -Path $paths -Pattern $pattern; if($matches){$matches | ForEach-Object { $_.Path + ': ' + $_.Line }; exit 1} else {exit 0}"
+call :run_ps 0 "No Global Docker Prune" "$paths = @('_Builder.sh','_Builder.bat','scripts/tester.sh','scripts/tester.bat') + (Get-ChildItem system -Filter *.sh | ForEach-Object FullName) + (Get-ChildItem system -Filter *.ps1 | ForEach-Object FullName); $pattern = ('(docker(\.exe)?|podman) (network|volume|system) pr' + 'une|run_container .* (network|volume|system) pr' + 'une|\$C_EXE .*system pr' + 'une|%%CONTAINER_EXE%% system pr' + 'une'); $matches = Select-String -Path $paths -Pattern $pattern; if($matches){$matches | ForEach-Object { $_.Path + ': ' + $_.Line }; exit 1} else {exit 0}"
 rem Долгие независимые проверки работают в личных фикстурах или только читают проект.
 rem Python Regression Suite расходует свой бюджет целиком, с ней ничего не совмещаем.
 set "PARALLEL_PS=1"
@@ -219,8 +219,8 @@ call :run_ps 0 "Compose Wrapper Docker Standalone" "$ErrorActionPreference='Stop
 call :run_ps 0 "Compose Wrapper Podman Standalone" "$ErrorActionPreference='Stop'; Set-Location -LiteralPath $env:CLI_ROOT; $log = Join-Path $env:TEMP ('routerfw-compose-' + [guid]::NewGuid() + '.log'); try { $cmd = 'set ROUTERFW_TEST_MODE=1&& set ROUTERFW_NO_CLS=1&& set ROUTERFW_RUNTIME=podman&& set ROUTERFW_TEST_COMPOSE_PROVIDER=standalone&& set ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml&& set ROUTERFW_TEST_COMPOSE_ARGS=-p audit up builder-openwrt&& set ROUTERFW_TEST_COMPOSE_LOG=' + $log + '&& call _Builder.bat help >nul 2>&1'; cmd /v:on /c $cmd; if($LASTEXITCODE -ne 0){exit 1}; $line = Get-Content -LiteralPath $log -ErrorAction Stop | Select-Object -First 1; if($line -match '^podman-compose -f system/docker-compose\.yaml -f system/podman-compose\.yaml -p audit up builder-openwrt$'){exit 0}else{exit 1} } finally { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }"
 set "PARALLEL_PS="
 call :run_ps 0 "Build Window Title" "$text = Get-Content -LiteralPath '_Builder.bat' -Raw; if($text -match 'title RouterFW Builder v\x25VER_NUM\x25' -and $text -match 'set \x22CHILD_WINDOW_TITLE=\x25WINDOW_TITLE\x25\x22' -and $text -match 'if defined CHILD_WINDOW_TITLE title \x21CHILD_WINDOW_TITLE\x21'){exit 0}else{exit 1}"
-call :run_ps 0 "Worktree Diff Helper Diagnostics" "$ErrorActionPreference='Stop'; $t=Get-Content -LiteralPath 'capture_worktree_diff.bat' -Raw; if($t -notmatch 'Write-Host .*?-ForegroundColor Green'){throw 'Green artifact path output missing'}; if($t -notmatch 'Get-Content -LiteralPath .*?diff-check\.txt.*?-TotalCount 10'){throw 'Whitespace diagnostics preview missing'}; if($t -notmatch 'CHECK_COMMAND_ERROR'){throw 'Git command errors must remain visible'}; exit 0"
-call :run_ps 0 "Worktree Diff Helper ZIP Extension" "$ErrorActionPreference='Stop'; $helper=Get-Content -LiteralPath 'capture_worktree_diff.bat' -Raw; foreach($eol in @([string][char]10,([string][char]13+[char]10))){$fixture=($helper -replace '\r?\n',$eol); $m=[regex]::Match($fixture,'(?im)^\s*set \x22TEMP_ARCHIVE=(?<path>[^\x22\r\n]+)\x22\r?$'); if(-not $m.Success){exit 1}; if([IO.Path]::GetExtension($m.Groups['path'].Value) -ne '.zip'){exit 1}}; if($helper -notmatch '(?im)publish_worktree_diff\.ps1.*?-Temporary\s+\x22\x25TEMP_ARCHIVE\x25\x22'){exit 1}; if(-not(Test-Path -LiteralPath 'scripts/publish_worktree_diff.ps1')){exit 1}; exit 0"
+call :run_ps 0 "Worktree Diff Helper Diagnostics" "$ErrorActionPreference='Stop'; $t=Get-Content -LiteralPath 'scripts/capture_worktree_diff.bat' -Raw; if($t -notmatch 'Write-Host .*?-ForegroundColor Green'){throw 'Green artifact path output missing'}; if($t -notmatch 'Get-Content -LiteralPath .*?diff-check\.txt.*?-TotalCount 10'){throw 'Whitespace diagnostics preview missing'}; if($t -notmatch 'CHECK_COMMAND_ERROR'){throw 'Git command errors must remain visible'}; exit 0"
+call :run_ps 0 "Worktree Diff Helper ZIP Extension" "$ErrorActionPreference='Stop'; $helper=Get-Content -LiteralPath 'scripts/capture_worktree_diff.bat' -Raw; foreach($eol in @([string][char]10,([string][char]13+[char]10))){$fixture=($helper -replace '\r?\n',$eol); $m=[regex]::Match($fixture,'(?im)^\s*set \x22TEMP_ARCHIVE=(?<path>[^\x22\r\n]+)\x22\r?$'); if(-not $m.Success){exit 1}; if([IO.Path]::GetExtension($m.Groups['path'].Value) -ne '.zip'){exit 1}}; if($helper -notmatch '(?im)publish_worktree_diff\.ps1.*?-Temporary\s+\x22\x25TEMP_ARCHIVE\x25\x22'){exit 1}; if(-not(Test-Path -LiteralPath 'scripts/publish_worktree_diff.ps1')){exit 1}; exit 0"
 call :wait_all
 set "TEE_LINE=" & call :tee
 if exist "%TASK_DIR%\timings" (
@@ -296,7 +296,7 @@ if defined PARALLEL_PS if %TESTER_JOBS% GTR 1 (
   (
     echo !PS_WORKER_HEADER!
     echo !PS_WORKER_SCOPE!
-    echo cd /d "%~dp0"
+    echo cd /d "%~dp0..\"
     echo set "TEST_STARTED=%%TIME%%"
     echo powershell -NoProfile -Command "%%PS_TASK_CMD%%" ^> "!OUT_FILE!" 2^>^&1 ^<nul
     echo set "GOT=%%ERRORLEVEL%%"
@@ -428,7 +428,7 @@ exit /b 0
 if "%TASK_COUNT%"=="0" exit /b 0
 rem Ожидание готовности не зависит от консоли и не задерживает полную пачку до целой секунды.
 set /a "TASK_FIRST=TASK_SEQ-TASK_COUNT+1"
-powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0tests\wait_batch_jobs.ps1" -TaskDir "!TASK_DIR!" -First !TASK_FIRST! -Count !TASK_COUNT! >"!TEMP_OUT!" 2>&1
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0..\tests\wait_batch_jobs.ps1" -TaskDir "!TASK_DIR!" -First !TASK_FIRST! -Count !TASK_COUNT! >"!TEMP_OUT!" 2>&1
 if errorlevel 1 (
   set "TASK_WAIT_FAILED=1"
   set /a FAIL+=1

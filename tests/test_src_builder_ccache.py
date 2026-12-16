@@ -367,7 +367,7 @@ cd "$work"
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_windows_cli_workers_do_not_inherit_stdin(self):
-        tester = (ROOT / "tester.bat").read_text(encoding="utf-8")
+        tester = (ROOT / "scripts/tester.bat").read_text(encoding="utf-8")
         # Both normal and forced-status asynchronous workers have redirected stdin.
         self.assertEqual(tester.count('^<nul ^> "!OUT_FILE!"'), 2)
 

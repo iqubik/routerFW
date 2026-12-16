@@ -45,11 +45,11 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
 
 **IB/SB 文件权限：** 参见[第 9 课](09-file-permissions.zh.md)，了解共用的 `custom_files` 权限策略、安全例外及暂存验证。
 
-**本地检查和 CI：** GitHub Actions 执行同一套 `tester.bat` / `tester.sh`，YAML 不重复定义检查。托管系统标签固定为 `ubuntu-24.04` / `windows-2025`，对应镜像系列仍会更新。两套测试均检查 CLI，并对单个测试文件执行打包和解包。Bash 套件还执行语法检查及 ShellCheck（需安装 `shellcheck`）。
+**本地检查和 CI：** GitHub Actions 执行同一套 `scripts/tester.bat` / `scripts/tester.sh`，YAML 不重复定义检查。托管系统标签固定为 `ubuntu-24.04` / `windows-2025`，对应镜像系列仍会更新。两套测试均检查 CLI，并对单个测试文件执行打包和解包。Bash 套件还执行语法检查及 ShellCheck（需安装 `shellcheck`）。
 
-- Windows：`tester.bat` 运行完整 Windows 套件；`ROUTERFW_TEST_SKIP_PACKER=1` 明确跳过打包，因此不是完整运行。
-- Linux：`bash ./tester.sh` 不启动容器；`bash ./tester.sh --ci` 则运行全套检查，包括 Docker 和 Podman。
-- 单独的容器检查：`bash ./tester.sh "Docker Smoke"` 及 `bash ./tester.sh "Podman Smoke"`。对应的 CI 作业使用完全相同的命令。
+- Windows：`scripts/tester.bat` 运行完整 Windows 套件；`ROUTERFW_TEST_SKIP_PACKER=1` 明确跳过打包，因此不是完整运行。
+- Linux：`bash ./scripts/tester.sh` 不启动容器；`bash ./scripts/tester.sh --ci` 则运行全套检查，包括 Docker 和 Podman。
+- 单独的容器检查：`bash ./scripts/tester.sh "Docker Smoke"` 及 `bash ./scripts/tester.sh "Podman Smoke"`。对应的 CI 作业使用完全相同的命令。
 
 冒烟测试构建构建器镜像，并检查 IB/SRC 卷写入、用户权限及 glibc 兼容性。需要可用的容器运行时、Compose、Python 3 及网络；依赖缺失会使所选检查失败。每项测试使用独立 Compose 项目，仅清除属于该项目的容器、卷和输出。它们不生成固件，也不打开 Menuconfig。请在独立的新工作副本中复现干净检出的行为。日志为 `tmp/tester_log_win.md` / `tmp/tester_log_lin.md`；CI 即使失败也会上传。
 

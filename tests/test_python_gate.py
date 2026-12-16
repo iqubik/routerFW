@@ -207,7 +207,7 @@ class PythonGateTests(unittest.TestCase):
                                ROUTERFW_TEST_LOG=str(scratch / "harness.log"),
                                PATH=str(scratch) + os.pathsep + os.environ["PATH"])
                     result = subprocess.run(
-                        ["bash", "./tester.sh", *args, "Python Regression Suite", "Shell Syntax"],
+                        ["bash", "./scripts/tester.sh", *args, "Python Regression Suite", "Shell Syntax"],
                         cwd=ROOT, env=env, capture_output=True, timeout=20)
                     self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
                     self.assertNotIn(b"[OK] Python Regression Suite", result.stdout)

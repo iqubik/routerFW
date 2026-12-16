@@ -143,9 +143,9 @@ set ROUTERFW_SRC_PROFILE=1
 
 Для аудита нужен запущенный Docker. Команда проверяет его до сборки. В меню образ можно выбрать после публикации коллекции, а в CLI при нескольких кандидатах нужно указать `--image`.
 
-В Windows запустите `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat` или `scripts\acceptance.bat` без аргументов для меню. Добавьте `--help` для справки CLI. Для TestGate и упаковщика меню открывается через `testgate.bat --menu` и `package_source_zip.bat --menu`.
+В Windows запустите `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat` или `scripts\acceptance.bat` без аргументов для меню. Добавьте `--help` для справки CLI. Для TestGate и упаковщика меню открывается через `scripts/testgate.bat --menu` и `scripts/package_source_zip.bat --menu`.
 
-В Git-копии клавиша `T` в главном меню запускает TestGate, если он есть в корне. На Windows и в WSL он проверяет оба набора, не собирая прошивку. Полные журналы сохраняются в `artifacts/testgate/`; для подробностей прямо в консоли запустите `testgate.bat --verbose`. В выпускной комплект TestGate не входит.
+В Git-копии клавиша `T` в главном меню запускает TestGate, если его лаунчер есть в `scripts/`. На Windows и в WSL он проверяет оба набора, не собирая прошивку. Полные журналы сохраняются в `artifacts/testgate/`; для подробностей прямо в консоли запустите `scripts/testgate.bat --verbose`. В выпускной комплект TestGate не входит.
 
 Или передайте каталог сборки, образ и профиль через CLI:
 

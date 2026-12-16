@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Кэшируем родные слои Buildah прямо из сборок, которые проверяет tester.sh.
+# Кэшируем родные слои Buildah прямо из сборок, которые проверяет scripts/tester.sh.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -90,13 +90,13 @@ SH
 
 if ! start_cache; then
     echo '[WARN] Podman cache unavailable; using the ordinary smoke build.' >&2
-    bash ./tester.sh "Podman Smoke"
+    bash ./scripts/tester.sh "Podman Smoke"
     exit
 fi
 export CONTAINERS_REGISTRIES_CONF="$scratch/registries.conf"
 export ROUTERFW_PODMAN_REAL="$real_podman" ROUTERFW_PODMAN_CACHE_ADDR="$address"
 export ROUTERFW_PODMAN_SCRATCH="$scratch"
-PATH="$scratch/bin:$PATH" bash ./tester.sh "Podman Smoke"
+PATH="$scratch/bin:$PATH" bash ./scripts/tester.sh "Podman Smoke"
 if [ -n "${GITHUB_OUTPUT:-}" ] && [ -f "$scratch/ib.ok" ] && [ -f "$scratch/sb.ok" ]; then
     printf 'cache-ready=true\n' >> "$GITHUB_OUTPUT"
 fi

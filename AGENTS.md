@@ -61,8 +61,8 @@ Do not describe both legacy images as the same Ubuntu version.
 | `scripts/` | Router-side utilities and Source Builder hook template. |
 | `docs/` | Eight RU/EN lessons, architecture descriptions and diagrams, development map, audit. |
 | `.cursor/rules/` | Agent rules for project, build system, Batch, Bash, profiles, Docker/Podman, docs, and restricted files. |
-| `tester.sh` / `tester.bat` | CLI and project-health regression harnesses. |
-| `capture_worktree_diff.bat` | Maintainer helper: creates a diagnostic `diff.zip` from tracked and untracked worktree changes; not part of runtime distributions. |
+| `scripts/tester.sh` / `scripts/tester.bat` | CLI and project-health regression harnesses. |
+| `scripts/capture_worktree_diff.bat` | Maintainer helper: creates a diagnostic `diff.zip` from tracked and untracked worktree changes; not part of runtime distributions. |
 | `.github/workflows/tests.yml` | Current Linux and Windows CI. |
 | `_packer.sh` / `_packer.bat` | Generates self-extracting distribution. |
 | `_unpacker.sh` / `_unpacker.bat` | Generated Base64 payloads; never inspect or hand-edit. |
@@ -125,10 +125,10 @@ Image Builder currently disables APK signature checking in its build invocation 
 ## 8. Current CI coverage
 
 Read `.github/workflows/tests.yml` before describing CI. Its jobs call the same locally runnable test harnesses:
-- Linux: `bash ./tester.sh` (syntax, ShellCheck, CLI, packaging/unpacking, corruption, Source Builder storage and Git/feeds regressions). Requires installed ShellCheck. CI runner OS labels are pinned to `ubuntu-24.04` / `windows-2025` (not immutable package versions); do not silently revert to `*-latest`.
-- `testgate.bat` runs BAT and WSL suites concurrently; `--jobs` or `ROUTERFW_TEST_JOBS` sets each suite's budget (default 4). The Python runner parallelizes only an explicit allowlist of modules with isolated fixtures and checks exact test IDs before running them. Use `testgate.bat --jobs 1` for serial Python diagnosis. A fresh console opened by double-click waits for Enter after printing the result; terminal, redirected, and CI runs do not wait. Default console output is compact; use `--verbose` for live details. Native logs remain complete; a missing CLI worker completion marker fails with a bounded wait and keeps the scratch diagnostics.
-- Windows: `tester.bat` (native Windows CLI and packer/unpacker regression suite). Windows Python CLI/CCache fixtures prefer Git for Windows Bash, then other candidates (including installed WSL). Selection checks Bash syntax, reading the repository script, and mktemp/sed file operations, with POSIX TMPDIR=/tmp. A missing or incompatible interpreter fails the regression explicitly rather than silently skipping.
-- Docker and Podman: individual CI jobs call `bash ./tester.sh "Docker Smoke"` and `bash ./tester.sh "Podman Smoke"`; full local parity via `bash ./tester.sh --ci` when runtimes and dependencies are installed.
+- Linux: `bash ./scripts/tester.sh` (syntax, ShellCheck, CLI, packaging/unpacking, corruption, Source Builder storage and Git/feeds regressions). Requires installed ShellCheck. CI runner OS labels are pinned to `ubuntu-24.04` / `windows-2025` (not immutable package versions); do not silently revert to `*-latest`.
+- `scripts/testgate.bat` runs BAT and WSL suites concurrently; `--jobs` or `ROUTERFW_TEST_JOBS` sets each suite's budget (default 4). The Python runner parallelizes only an explicit allowlist of modules with isolated fixtures and checks exact test IDs before running them. Use `scripts/testgate.bat --jobs 1` for serial Python diagnosis. A fresh console opened by double-click waits for Enter after printing the result; terminal, redirected, and CI runs do not wait. Default console output is compact; use `--verbose` for live details. Native logs remain complete; a missing CLI worker completion marker fails with a bounded wait and keeps the scratch diagnostics.
+- Windows: `scripts/tester.bat` (native Windows CLI and packer/unpacker regression suite). Windows Python CLI/CCache fixtures prefer Git for Windows Bash, then other candidates (including installed WSL). Selection checks Bash syntax, reading the repository script, and mktemp/sed file operations, with POSIX TMPDIR=/tmp. A missing or incompatible interpreter fails the regression explicitly rather than silently skipping.
+- Docker and Podman: individual CI jobs call `bash ./scripts/tester.sh "Docker Smoke"` and `bash ./scripts/tester.sh "Podman Smoke"`; full local parity via `bash ./scripts/tester.sh --ci` when runtimes and dependencies are installed.
 - Real container smoke does **not** compile device firmware. Passing the local harness does not establish an unrun remote CI result.
 
 Release 4.71 fixed Windows `CALL` argument preservation for Menuconfig and profile-editor shell launch; the Batch regression suite covers 16 Docker/Podman × Compose plugin/standalone combinations. Preserve this coverage.
@@ -158,7 +158,7 @@ Keep RU/EN document pairs synchronized. Both packers must ship every page linked
 - Inspect the relevant baseline and history before implementation. After implementation, run applicable tests, independently review the actual diff, and validate the final archive. Preserve safety behavior; never weaken tests to make them pass.
 - Do not modify source unless the user explicitly authorizes implementation.
 
-For Windows feedback bundles, run `capture_worktree_diff.bat` from the repository root. It creates `diff.zip` with a binary-capable patch, Git status, HEAD/branch metadata, statistics, whitespace diagnostics, and warnings. It does not change the real Git index. Git-ignored files and nested submodule contents are not included; review the bundle for secrets and private profile values before sharing. The helper is maintainer-only and must not be added to either runtime packer. For whole-source review, use `package_source_zip.bat` and optional Python 3.10+. It writes `routerFW_source.zip` plus a metadata-only `SOURCE_TREE_INDEX.txt` inside it: relative paths, including non-private build artefacts but omitting .git metadata, recognised private names, unshared custom paths and local checker data; excluded file bytes are not shared. Enumeration is limited and fails on truncation; the sender must review the archive before sharing and may use `package_source_zip.bat --no-tree` to omit the path list entirely. The prompt is `[Y/n]` (Enter=yes), and each exported overlay for user delivery should have a unique filename. Do not package either helper into self-extracting releases.
+For Windows feedback bundles, run `scripts/capture_worktree_diff.bat` from the repository root. It creates `diff.zip` with a binary-capable patch, Git status, HEAD/branch metadata, statistics, whitespace diagnostics, and warnings. It does not change the real Git index. Git-ignored files and nested submodule contents are not included; review the bundle for secrets and private profile values before sharing. The helper is maintainer-only and must not be added to either runtime packer. For whole-source review, use `scripts/package_source_zip.bat` and optional Python 3.10+. It writes `routerFW_source.zip` plus a metadata-only `SOURCE_TREE_INDEX.txt` inside it: relative paths, including non-private build artefacts but omitting .git metadata, recognised private names, unshared custom paths and local checker data; excluded file bytes are not shared. Enumeration is limited and fails on truncation; the sender must review the archive before sharing and may use `scripts/package_source_zip.bat --no-tree` to omit the path list entirely. The prompt is `[Y/n]` (Enter=yes), and each exported overlay for user delivery should have a unique filename. Do not package either helper into self-extracting releases.
 
 **Source Builder overlay lifecycle:** `system/src_builder.sh` uses SHA256 ownership manifests (`.routerfw_patch_owned_v1`, `.routerfw_files_owned_v1`) to prune only unchanged routerFW-created untracked files. The order is Git/feeds → managed patch and firmware overlays → hooks/Vermagic guard and ownership capture → `.config`/`make`; the firmware overlay runs before hooks and never uses destructive `rsync --delete`. Unknown or locally modified files must not be removed automatically; hooks changing outside `files/` remain outside automatic lifecycle management. Test via `bash tests/test_src_builder_lifecycle.sh`.
 
@@ -178,7 +178,7 @@ alwaysApply: false
 ## Style
 
 - Header: `@echo off` then `rem file: <name>`
-- `setlocal enabledelayedexpansion` for variable expansion in blocks, unless preserving arbitrary external path values (for example, `capture_worktree_diff.bat`, where delayed expansion must remain disabled to preserve `!` in filenames).
+- `setlocal enabledelayedexpansion` for variable expansion in blocks, unless preserving arbitrary external path values (for example, `scripts/capture_worktree_diff.bat`, where delayed expansion must remain disabled to preserve `!` in filenames).
 - Console: `chcp 65001 >nul` (UTF-8), `mode con: cols=120 lines=40`
 - ANSI colors via ESC codes: `C_KEY`, `C_LBL`, `C_GRY`, `C_VAL`, `C_ERR`, `C_RST`, `C_OK` (alias of C_VAL)
 
@@ -196,7 +196,7 @@ Loader: custom `for /f "usebackq eol=# tokens=1,* delims==" %%k` block — expan
 
 ## PowerShell Integration
 
-When executing a complex PowerShell command from a `.bat` script (e.g., in `tester.bat`), follow these rules to avoid `cmd.exe` parsing issues:
+When executing a complex PowerShell command from a `.bat` script (e.g., in `scripts/tester.bat`), follow these rules to avoid `cmd.exe` parsing issues:
 
 1.  Enclose the entire PowerShell script block in double quotes (`"..."`).
 2.  Use the **full names of PowerShell cmdlets** (e.g., `Where-Object`, `ForEach-Object`) instead of aliases (`?`, `%`).
@@ -210,11 +210,11 @@ When executing a complex PowerShell command from a `.bat` script (e.g., in `test
 
 When modifying one, inspect the other and preserve equivalent user-visible behavior where the platform supports it; platform-specific implementation differences are allowed.
 
-Windows regression requirement (4.71): inline shell commands passed through `CALL` must preserve arguments and quoting after CMD reparses the command. Keep the regression coverage in `tester.bat`; the current release tests 16 Docker/Podman × Compose plugin/standalone combinations. Re-run the relevant tester after any change to these call sites.
+Windows regression requirement (4.71): inline shell commands passed through `CALL` must preserve arguments and quoting after CMD reparses the command. Keep the regression coverage in `scripts/tester.bat`; the current release tests 16 Docker/Podman × Compose plugin/standalone combinations. Re-run the relevant tester after any change to these call sites.
 
 ## Maintainer diff-capture helper
 
-`capture_worktree_diff.bat` is a root-level maintainer tool and must stay out of both runtime packers. Keep delayed expansion disabled while handling Git paths so filenames containing `!` remain intact. Use the literal-path .NET ZIP API via `scripts/publish_worktree_diff.ps1`. Keep the Windows launcher check in `tester.bat` and the ZIP publication regressions in `tests/test_worktree_tree.py`. Validate the ZIP before publishing it. Keep a unique `diff-<timestamp>.zip` under the run’s diagnostic directory and show its path and SHA256 for sharing. Atomically replace root `diff.zip` as a convenience copy; if replacement fails, report failure and point to the verified timestamped ZIP. A clean worktree or cancellation creates no new ZIP.
+`scripts/capture_worktree_diff.bat` is a maintainer tool and must stay out of both runtime packers. Keep delayed expansion disabled while handling Git paths so filenames containing `!` remain intact. Use the literal-path .NET ZIP API via `scripts/publish_worktree_diff.ps1`. Keep the Windows launcher check in `scripts/tester.bat` and the ZIP publication regressions in `tests/test_worktree_tree.py`. Validate the ZIP before publishing it. Keep a unique `diff-<timestamp>.zip` under the run’s diagnostic directory and show its path and SHA256 for sharing. Atomically replace root `diff.zip` as a convenience copy; if replacement fails, report failure and point to the verified timestamped ZIP. A clean worktree or cancellation creates no new ZIP.
 
 ## FORBIDDEN
 
@@ -389,7 +389,7 @@ Each lesson begins with a centered RU/EN language switcher, a horizontal rule, t
 
 ## Offline documentation packaging
 
-Both `_packer.sh` and `_packer.bat` must include every Markdown page linked from `README` or `docs/index` (lessons 01–09, both architecture descriptions, both Mermaid diagrams, `map`, `audit`, and both indexes). Keep the two packer file lists in parity. Extend both `tester.sh` and `tester.bat` packer-roundtrip assertions whenever a documentation page is added or moved.
+Both `_packer.sh` and `_packer.bat` must include every Markdown page linked from `README` or `docs/index` (lessons 01–09, both architecture descriptions, both Mermaid diagrams, `map`, `audit`, and both indexes). Keep the two packer file lists in parity. Extend both `scripts/tester.sh` and `scripts/tester.bat` packer-roundtrip assertions whenever a documentation page is added or moved.
 
 ## Cleanup runtime scope
 
@@ -402,8 +402,8 @@ Both `_packer.sh` and `_packer.bat` must include every Markdown page linked from
 
 ## Maintainer source-tree export and release output
 
-- `package_source_zip.bat` / `package_source_zip.py` export a review snapshot; they are not firmware builders or runtime dependencies. Python 3.10+ is required only for this optional tool.
-- `capture_worktree_diff.bat` uses `scripts/write_worktree_tree.ps1` to put `WORKTREE_TREE.md` into every **new** `diff.zip`: a Markdown file/folder tree relative to the repository root, including names of Git-ignored, generated and private paths except root `/.git`. File contents are never read for the tree; links/junctions are not traversed. Inaccessible paths or the 500,000-entry safety limit abort ZIP replacement instead of silently truncating. Warn that private *names* may be exposed. Do not edit user-facing README for this internal maintainer diagnostic.
+- `scripts/package_source_zip.bat` / `scripts/package_source_zip.py` export a review snapshot; they are not firmware builders or runtime dependencies. Python 3.10+ is required only for this optional tool.
+- `scripts/capture_worktree_diff.bat` uses `scripts/write_worktree_tree.ps1` to put `WORKTREE_TREE.md` into every **new** `diff.zip`: a Markdown file/folder tree relative to the repository root, including names of Git-ignored, generated and private paths except root `/.git`. File contents are never read for the tree; links/junctions are not traversed. Inaccessible paths or the 500,000-entry safety limit abort ZIP replacement instead of silently truncating. Warn that private *names* may be exposed. Do not edit user-facing README for this internal maintainer diagnostic.
 - The archive includes `SOURCE_TREE_INDEX.txt`, with relative *names* for all files/directories, even inside excluded build directories, except .git metadata at any depth, recognised private paths, unshared custom paths and local checker data; excluded contents are never copied. Clearly warn about metadata privacy. The inventory fails on enumeration errors or exceeding `--tree-max-entries` rather than claiming to be complete when truncated; `--no-tree` opts out.
 - Export the maintained checker scripts and README, not the bundled scanner executable, archives, local inputs or results. The review ZIP is not a full Git checkout; run the complete TestGate on the pinned commit.
 - Default payload omissions include `.git`, `firmware_output`, `builds`, `bck`, `nw_test`, `nl_test`, user-custom trees and generated artifacts. Explain `--include-custom`, `--unique`, the 4 MiB file-size limit, and `[Y/n]` (Enter=yes) when relevant.
@@ -588,9 +588,9 @@ Do not edit generated `_unpacker.*`; update source files and regenerate distribu
 | `docs/` | RU/EN/FA/ZH lessons 01–09, architecture descriptions/diagrams, development map, audit. |
 | `_packer.sh` / `_packer.bat` | Build self-extracting distributions from source files. |
 | `_unpacker.sh` / `_unpacker.bat` | Generated Base64 distribution payloads. **Toxic: never read/edit.** |
-| `tester.sh` / `tester.bat` | CLI, runtime-wrapper, and project-health regression harnesses. |
-| `capture_worktree_diff.bat` | Maintainer-only helper: creates `diff.zip` with tracked/untracked worktree changes and diagnostic metadata; not part of runtime distributions. |
-| `package_source_zip.bat` / `.py` | Optional Python 3.10+ maintainer source-export tool. Creates `routerFW_source.zip` with `SOURCE_TREE_INDEX.txt` (relative file/dir names, including only non-private excluded paths; their contents remain excluded). Never ship in runtime unpacker. |
+| `scripts/tester.sh` / `scripts/tester.bat` | CLI, runtime-wrapper, and project-health regression harnesses. |
+| `scripts/capture_worktree_diff.bat` | Maintainer-only helper: creates `diff.zip` with tracked/untracked worktree changes and diagnostic metadata; not part of runtime distributions. |
+| `scripts/package_source_zip.bat` / `.py` | Optional Python 3.10+ maintainer source-export tool. Creates `routerFW_source.zip` with `SOURCE_TREE_INDEX.txt` (relative file/dir names, including only non-private excluded paths; their contents remain excluded). Never ship in runtime unpacker. |
 | `tests/test_package_source_zip.py` / `tests/test_packer_staging_cleanup.sh` | Source-export regression suite and isolated Linux packer-staging failure test. |
 | `.github/workflows/tests.yml` | Current Linux and Windows CI checks. |
 
@@ -624,13 +624,13 @@ Profiles are sourced shell code, not inert data. Hooks, external repositories/ke
 ## CI and test coverage (current tree)
 
 `tests.yml` invokes the same local test harnesses instead of duplicating their internals:
-- Linux: `bash ./tester.sh` (syntax, ShellCheck, localization/version/BOM, safety, CLI, deterministic packer/unpacker, corrupt-payload tests, Source Builder storage regression). An installed ShellCheck is required.
-- Windows: `tester.bat` (CLI, packaging/unpacking and corruption tests); the native Windows test suite must still be executed on Windows.
-- Docker/Podman: separate CI jobs run `bash ./tester.sh "Docker Smoke"` and `bash ./tester.sh "Podman Smoke"`, respectively; these build containers and test volume write permissions, not real firmware.
-- For full local parity: `bash ./tester.sh --ci` runs the Linux suite plus both runtime smoke tests (requires Docker, Podman, Compose and dependencies). Normal `tester.sh` skips container smoke explicitly.
+- Linux: `bash ./scripts/tester.sh` (syntax, ShellCheck, localization/version/BOM, safety, CLI, deterministic packer/unpacker, corrupt-payload tests, Source Builder storage regression). An installed ShellCheck is required.
+- Windows: `scripts/tester.bat` (CLI, packaging/unpacking and corruption tests); the native Windows test suite must still be executed on Windows.
+- Docker/Podman: separate CI jobs run `bash ./scripts/tester.sh "Docker Smoke"` and `bash ./scripts/tester.sh "Podman Smoke"`, respectively; these build containers and test volume write permissions, not real firmware.
+- For full local parity: `bash ./scripts/tester.sh --ci` runs the Linux suite plus both runtime smoke tests (requires Docker, Podman, Compose and dependencies). Normal `scripts/tester.sh` skips container smoke explicitly.
 Current CI does **not** compile complete firmware images. Check actual workflow/tester implementation before making coverage claims; a successful local test is not proof that an unrun CI job passed.
 
-Release 4.71 fixed Windows `CALL` argument preservation for Menuconfig and profile-editor shell launch. Keep the regression coverage in `tester.bat`; changes to inline shell commands crossing `CALL` must preserve quoting/arguments across the Docker/Podman × Compose invocation variants.
+Release 4.71 fixed Windows `CALL` argument preservation for Menuconfig and profile-editor shell launch. Keep the regression coverage in `scripts/tester.bat`; changes to inline shell commands crossing `CALL` must preserve quoting/arguments across the Docker/Podman × Compose invocation variants.
 
 ## AI / xZT24m workflow
 
@@ -645,7 +645,7 @@ Release 4.71 fixed Windows `CALL` argument preservation for Menuconfig and profi
 - Before implementation, inspect the relevant baseline and history. After implementation, run applicable tests, review the actual diff independently, and validate the final archive. Preserve existing safety behavior and never weaken tests to make them pass.
 - Do not modify source unless the user explicitly authorizes implementation.
 - At final output, explicitly check whether any user-facing behavior, agent guidance, packaging inventory, test commands or safety assumptions now require synchronized RU/EN documentation. Do not deliver a code-only slice while leaving relevant docs stale.
-- For full-source feedback use `package_source_zip.bat` (optional Python 3.10+), not a build artifact dump. The ZIP includes metadata-only `SOURCE_TREE_INDEX.txt` for omitted directories such as `firmware_output`, with .git, recognised private and unshared custom paths and local checker data hidden. Use `--no-tree` for external sharing if paths are unnecessary. This is a review archive, not a TestGate checkout; use the exact Git SHA for the full suite.
+- For full-source feedback use `scripts/package_source_zip.bat` (optional Python 3.10+), not a build artifact dump. The ZIP includes metadata-only `SOURCE_TREE_INDEX.txt` for omitted directories such as `firmware_output`, with .git, recognised private and unshared custom paths and local checker data hidden. Use `--no-tree` for external sharing if paths are unnecessary. This is a review archive, not a TestGate checkout; use the exact Git SHA for the full suite.
 - Keep shared BAT/SH regression labels aligned: `tests/test_tester_parity.py` records justified platform-only exceptions. Current default declared suites contain 60 tests each; Docker/Podman smoke are separate. CI installs Python 3.11 for the optional source-export tool's regression tests and must not silently skip them.
 - Use a unique downloadable name for each returned overlay archive to avoid stale download links; keep repository-relative paths inside the archive.
 
@@ -698,7 +698,7 @@ Builder scripts orchestrate Docker or Podman containers. The host builders resol
 
 ## Argument Filtering
 
-For scripts that selectively run parts of their code based on command-line arguments (like `tester.sh`), use the following robust pattern:
+For scripts that selectively run parts of their code based on command-line arguments (like `scripts/tester.sh`), use the following robust pattern:
 
 1.  **Capture arguments globally:** At the top of the script, capture all arguments, including those with spaces, into an array. This makes the filters globally available.
     ```bash

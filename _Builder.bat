@@ -523,20 +523,20 @@ if /i "!choice!"=="P" (
 )
 rem Скрытое действие для рабочего дерева; в пакетах TestGate может отсутствовать.
 if /i "!choice!"=="T" (
-    if not exist "%~dp0testgate.bat" goto INVALID
-    if exist "%~dp0testgate.bat\" goto INVALID
+    if not exist "%~dp0scripts\testgate.bat" goto INVALID
+    if exist "%~dp0scripts\testgate.bat\" goto INVALID
     call :CLEAR_MENU_SCREEN
-    call "%~dp0testgate.bat" --lang !SYS_LANG! <nul
+    call "%~dp0scripts\testgate.bat" --lang !SYS_LANG! <nul
     set "testgate_continue="
     set /p "testgate_continue=!C_LBL!!L_PRESS_ENTER! !C_RST!"
     goto MENU
 )
 rem Скрытое действие для рабочего дерева; в поставке проверяльщика нет.
 if /i "!choice!"=="Z" (
-    if not exist "%~dp0firmware-check.bat" goto INVALID
-    if exist "%~dp0firmware-check.bat\" goto INVALID
+    if not exist "%~dp0scripts\firmware-check.bat" goto INVALID
+    if exist "%~dp0scripts\firmware-check.bat\" goto INVALID
     call :CLEAR_MENU_SCREEN
-    call "%~dp0firmware-check.bat" --lang !SYS_LANG!
+    call "%~dp0scripts\firmware-check.bat" --lang !SYS_LANG!
     goto MENU
 )
 if /i "!choice!"=="S" (

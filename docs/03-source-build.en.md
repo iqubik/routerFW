@@ -143,9 +143,9 @@ In WSL, the command uses the available Docker CLI. If native Docker is unavailab
 
 Auditing requires a running Docker daemon, which the command checks before building. The menu lets you choose an image after publication. In the CLI, specify `--image` when several candidates are available.
 
-On Windows, run `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat`, or `scripts\acceptance.bat` without arguments to open its menu. Add `--help` for CLI usage. Open the TestGate and source packager menus with `testgate.bat --menu` and `package_source_zip.bat --menu`.
+On Windows, run `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat`, or `scripts\acceptance.bat` without arguments to open its menu. Add `--help` for CLI usage. Open the TestGate and source packager menus with `scripts/testgate.bat --menu` and `scripts/package_source_zip.bat --menu`.
 
-In a Git checkout, press `T` in the main menu to start TestGate if it is present in the project root. On Windows and WSL it runs both test suites without building firmware. Full logs are saved under `artifacts/testgate/`; use `testgate.bat --verbose` to see the details in the terminal. The unpacked release bundle does not include TestGate.
+In a Git checkout, press `T` in the main menu to start TestGate if its launcher is present in `scripts/`. On Windows and WSL it runs both test suites without building firmware. Full logs are saved under `artifacts/testgate/`; use `scripts/testgate.bat --verbose` to see the details in the terminal. The unpacked release bundle does not include TestGate.
 
 Or pass a build collection, image and profile through the CLI:
 

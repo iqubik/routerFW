@@ -4,14 +4,14 @@
 # Автопроверка CLI _Builder.sh.
 # Запуск без аргументов = все тесты.
 # Запуск с аргументами = только тесты с указанными метками.
-# Пример: ./tester.sh help "Localization Keys"
-# Full CI checks (requires Docker, Podman, Compose, Python 3 and ShellCheck): ./tester.sh --ci
-# Individual container checks: ./tester.sh "Docker Smoke" / ./tester.sh "Podman Smoke"
+# Пример: ./scripts/tester.sh help "Localization Keys"
+# Full CI checks (requires Docker, Podman, Compose, Python 3 and ShellCheck): ./scripts/tester.sh --ci
+# Individual container checks: ./scripts/tester.sh "Docker Smoke" / ./scripts/tester.sh "Podman Smoke"
 #
 # Запуск без аргументов = все тесты.
 # Запуск с аргументами = только тесты с указанными метками.
 # Метки, содержащие пробелы, необходимо заключать в кавычки.
-# Пример: ./tester.sh "Localization Keys" help
+# Пример: ./scripts/tester.sh "Localization Keys" help
 #
 # Доступные метки:
 # --- CLI (Коды выхода 0) ---
@@ -32,7 +32,7 @@
 set -e
 # Защита наследуется инструментами и дочерними Python-тестами.
 export PYTHONDONTWRITEBYTECODE=1
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 source "$SCRIPT_DIR/tests/test_tmp.sh"
 export TMPDIR="$(routerfw_test_tmp "$SCRIPT_DIR")"
@@ -424,7 +424,7 @@ TEE_LINE="" tee_line
 # Длинные проверки запускаем вместе: ShellCheck не должен стоять
 # за барьером Python-набора при трёх и более слотах.
 run_check 0 "Source Builder Storage Recovery" "bash tests/test_src_builder_storage.sh && bash tests/test_src_builder_git_feeds.sh && bash tests/test_src_builder_lifecycle.sh"
-run_check 0 "ShellCheck" 'shopt -s nullglob; files=(_Builder.sh _packer.sh tester.sh system/*.sh system/lang/helper.sh .github/scripts/*.sh scripts/firmware_audit/*.sh); [[ ! -f firmware-check.sh ]] || files+=(firmware-check.sh); shellcheck --severity=error "${files[@]}"'
+run_check 0 "ShellCheck" 'shopt -s nullglob; files=(_Builder.sh _packer.sh scripts/tester.sh system/*.sh system/lang/helper.sh .github/scripts/*.sh scripts/firmware_audit/*.sh); [[ ! -f scripts/firmware-check.sh ]] || files+=(scripts/firmware-check.sh); shellcheck --severity=error "${files[@]}"'
 # Без Python не выдаём успех за всю серию. Только автономный локальный
 # запуск может пропустить её; TestGate, --ci и CI требуют реального прогона.
 if should_run "Python Regression Suite"; then
@@ -438,11 +438,11 @@ if should_run "Python Regression Suite"; then
   fi
 fi
 run_check 0 "Source Builder Post-Build Discovery" "bash tests/test_builder_postbuild.sh && bash tests/test_source_post_build_sh.sh"
-run_check 0 "Bash Syntax" 'set -e -o pipefail; for f in _Builder.sh _unpacker.sh tester.sh system/*.sh tests/*.sh; do bash -n "$f"; done; git ls-files -z -- "custom_files/**/*.sh" "scripts/**/*.sh" "scripts/*.sh" | xargs -0 -r -n1 bash -n'
+run_check 0 "Bash Syntax" 'set -e -o pipefail; for f in _Builder.sh _unpacker.sh scripts/tester.sh system/*.sh tests/*.sh; do bash -n "$f"; done; git ls-files -z -- "custom_files/**/*.sh" "scripts/**/*.sh" "scripts/*.sh" | xargs -0 -r -n1 bash -n'
 run_check 0 "Localization Keys" "diff <(grep -E '^(L_|H_)' system/lang/ru.env | sed 's/=.*//' | sort) <(grep -E '^(L_|H_)' system/lang/en.env | sed 's/=.*//' | sort)"
 run_check 0 "Version Sync" "ver=\$(grep -E '^ROUTERFW_VERSION=' system/version.env | cut -d= -f2 | tr -d '\r'); grep -Fq \"VER_NUM=\\\"\$ver\\\"\" _Builder.sh && grep -Fq \"set \\\"VER_NUM=\$ver\\\"\" _Builder.bat && grep -Fq \"v\$ver+\" README.md && grep -Fq \"v\$ver+\" README.en.md && grep -Fq \"Version: \$ver.\" docs/ARCHITECTURE_en.md && grep -Fq \"Версия: \$ver.\" docs/ARCHITECTURE_ru.md"
-run_check 0 "Shell Syntax" 'shopt -s nullglob; files=(_Builder.sh _packer.sh tester.sh system/*.sh system/lang/helper.sh .github/scripts/*.sh scripts/firmware_audit/*.sh); [[ ! -f firmware-check.sh ]] || files+=(firmware-check.sh); for f in "${files[@]}"; do bash -n "$f" || exit 1; done'
-run_check 0 "No Global Docker Prune" "pat='(docker(\\.exe)?|podman) (network|volume|system) pr''une|run_container .* (network|volume|system) pr''une|\\$C_EXE .*system pr''une|%CONTAINER_EXE% system pr''une'; ! grep -R -E \"\$pat\" _Builder.sh _Builder.bat tester.sh tester.bat system/*.sh system/*.ps1 >/dev/null"
+run_check 0 "Shell Syntax" 'shopt -s nullglob; files=(_Builder.sh _packer.sh scripts/tester.sh system/*.sh system/lang/helper.sh .github/scripts/*.sh scripts/firmware_audit/*.sh); [[ ! -f scripts/firmware-check.sh ]] || files+=(scripts/firmware-check.sh); for f in "${files[@]}"; do bash -n "$f" || exit 1; done'
+run_check 0 "No Global Docker Prune" "pat='(docker(\\.exe)?|podman) (network|volume|system) pr''une|run_container .* (network|volume|system) pr''une|\\$C_EXE .*system pr''une|%CONTAINER_EXE% system pr''une'; ! grep -R -E \"\$pat\" _Builder.sh _Builder.bat scripts/tester.sh scripts/tester.bat system/*.sh system/*.ps1 >/dev/null"
 run_check 0 "Runtime Env Override" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; printf '%s\n' '#!/bin/sh' 'case \"\$1 \$2\" in' '  \"info \"|\"info\") exit 0 ;;' '  \"compose version\") exit 0 ;;' '  \"--version \"|\"--version\") echo \"podman version 5.0.0\"; exit 0 ;;' '  *) exit 0 ;;' 'esac' >\"\$tmpdir/podman\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/podman\"; PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1"
 run_check 0 "Runtime WSL Podman Bridge" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; for tool in bash head cut tr sed dirname pwd locale cat find sort awk basename clear mktemp; do real=\$(command -v \"\$tool\" 2>/dev/null || true); [ -n \"\$real\" ] && ln -s \"\$real\" \"\$tmpdir/\$tool\" 2>/dev/null || true; done; printf '%s\n' '#!/bin/sh' 'if [ \"\$1\" = \"-qi\" ] && [ \"\$2\" = \"microsoft\" ] && [ \"\$3\" = \"/proc/version\" ]; then exit 0; fi' 'exec /usr/bin/grep \"\$@\"' >\"\$tmpdir/grep\"; printf '%s\n' '#!/bin/sh' 'case \"\$1\" in' '  info) exit 0 ;;' '  --version) echo \"podman version 5.8.3\"; exit 0 ;;' '  compose) [ \"\$2\" = \"version\" ] && { echo \"Docker Compose version v5.2.0\"; exit 0; } ;;' 'esac' 'exit 1' >\"\$tmpdir/podman.exe\"; chmod +x \"\$tmpdir/grep\" \"\$tmpdir/podman.exe\"; out=\$(PATH=\"\$tmpdir\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman ROUTERFW_NO_CLS=1 \"\$tmpdir/bash\" \"$CLI_ROOT/$SH\" help 2>&1); rc=\$?; test \$rc -eq 0 && printf '%s\n' \"\$out\" | \"\$tmpdir/grep\" -F 'podman + podman.exe compose' >/dev/null"
 run_check 0 "Runtime Explicit Failure" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; cp \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; out=\$(PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= bash \"$CLI_ROOT/$SH\" --lang=EN --runtime=docker help 2>&1); rc=\$?; test \$rc -eq 1 && grep -Fq '[ERROR] Docker is unavailable!' <<<\"\$out\" && grep -Eq 'Make sure .*Docker Desktop.* is installed and running[.]' <<<\"\$out\" && ! grep -Eq 'Neither Docker nor Podman|Podman is unavailable|Podman Machine is stopped' <<<\"\$out\""
@@ -482,7 +482,7 @@ if [ "$FULL_CI" -eq 1 ] || [ ${#FILTERS[@]} -gt 0 ]; then
     wait_all
   done
 else
-  TEE_LINE='[SKIP] Real container checks: run ./tester.sh --ci (requires Docker and Podman), or select "Docker Smoke" / "Podman Smoke".' tee_line
+  TEE_LINE='[SKIP] Real container checks: run ./scripts/tester.sh --ci (requires Docker and Podman), or select "Docker Smoke" / "Podman Smoke".' tee_line
 fi
 if [ "$PASS" -eq 0 ] && [ "$FAIL" -eq 0 ]; then
   TEE_LINE='[FAIL] No tests matched the supplied labels.' tee_line

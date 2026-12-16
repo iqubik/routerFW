@@ -272,14 +272,23 @@ DOCKER_CONFIG_DIR=""
 DOCKER_WINDOWS_BRIDGE=0
 
 clear_menu_screen() {
-    # Стираем только видимую область, не историю терминала и не вывод CLI.
+    # Очистка только для меню; команды CLI и перенаправленный вывод не трогаем.
     if [[ -z "${CLI_CMD:-}" && -z "${ROUTERFW_NO_CLS:-}" &&
           -t 1 ]] && { [[ -t 0 ]] || [[ ${1:-} == output-tty ]]; } &&
        [[ ${TERM:-dumb} != dumb || -n ${WT_SESSION:-} || ( -z ${TERM:-} && -n ${WSL_INTEROP:-} ) ]]; then
-        # Сначала очищаем весь viewport, затем ставим курсор на его первую
-        # строку: WSL/Windows Terminal может сдвинуть viewport на ED 2.
-        # ED 3 не посылаем: прежний вывод остаётся доступен в истории.
-        printf '\033[2J\033[H'
+        local clear_term=${TERM:-dumb}
+        local -a clear_args=(-x)
+        [[ "$clear_term" != dumb ]] || clear_term=xterm-256color
+        # В Windows Terminal очистка с -x оставляет старую прокрутку
+        # на экране. Используем тот же полный clear, что работает вручную.
+        if [[ -n ${WT_SESSION:-} || -n ${WSL_INTEROP:-} || -n ${WSL_DISTRO_NAME:-} ||
+              ${DOCKER_WINDOWS_BRIDGE:-0} == 1 ]]; then
+            clear_args=()
+        fi
+        if ! TERM="$clear_term" command clear "${clear_args[@]}" 2>/dev/null; then
+            # Минимальная система без ncurses или записи для TERM.
+            printf '\033[H\033[2J\033[H'
+        fi
     fi
 }
 
@@ -3583,7 +3592,7 @@ print_menu_profile_row() {
 
 # === ГЛАВНОЕ МЕНЮ ===
 while true; do
-clear_menu_screen
+    clear_menu_screen output-tty
     if [ "$BUILD_MODE" == "IMAGE" ]; then
         MODE_TITLE="$L_MODE_IMG"
         OPPOSITE_MODE="SOURCE"
@@ -3790,27 +3799,27 @@ clear_menu_screen
             ;;
         Z)
             # В поставке нет проверяльщика: скрытая клавиша ведёт себя как неверный ввод.
-            if [[ ! -f ./firmware-check.sh ]]; then
+            if [[ ! -f ./scripts/firmware-check.sh ]]; then
                 echo -e "${C_ERR}${L_ERR_INPUT}${C_RST}"
                 sleep 1
                 continue
             fi
             clear_menu_screen
-            SYS_LANG="$SYS_LANG" bash ./firmware-check.sh --lang "$SYS_LANG" || true
+            SYS_LANG="$SYS_LANG" bash ./scripts/firmware-check.sh --lang "$SYS_LANG" || true
             ;;
         T)
             # Штатный Windows TestGate доступен из WSL только в рабочем дереве
             # на Windows-диске. Для Linux не подменяем его другим набором тестов.
-            if [[ -f ./testgate.sh ]]; then
-                testgate_cmd=(bash ./testgate.sh)
-            elif [[ -f ./testgate.bat ]] && is_wsl_environment &&
+            if [[ -f ./scripts/testgate.sh ]]; then
+                testgate_cmd=(bash ./scripts/testgate.sh)
+            elif [[ -f ./scripts/testgate.bat ]] && is_wsl_environment &&
                  command -v cmd.exe >/dev/null 2>&1 &&
                  [[ "$(wslpath -w "$PROJECT_DIR" 2>/dev/null)" == [A-Za-z]:\\* ]]; then
                 testgate_color=auto
                 if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR:-}" ]]; then
                     testgate_color=always
                 fi
-                testgate_cmd=(cmd.exe /d /c call testgate.bat --lang "$SYS_LANG" --color "$testgate_color" --no-header)
+                testgate_cmd=(cmd.exe /d /c call 'scripts\testgate.bat' --lang "$SYS_LANG" --color "$testgate_color" --no-header)
                 [[ ${ROUTERFW_TESTGATE_CI:-0} != 1 ]] || testgate_cmd+=(--ci)
             else
                 echo -e "${C_ERR}${L_ERR_INPUT}${C_RST}"

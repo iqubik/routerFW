@@ -43,14 +43,14 @@ class BatchWaitTests(unittest.TestCase):
             user_profile.write_bytes(b'PKGS="keep"\n')
             for item in ("tests/wait_batch_jobs.ps1", "scripts/python_runtime.bat"):
                 (scratch / item).write_bytes((ROOT / item).read_bytes())
-            source = (ROOT / "tester.bat").read_text(encoding="utf-8")
+            source = (ROOT / "scripts/tester.bat").read_text(encoding="utf-8")
             for label, code in (("Compose Wrapper Docker", 23), ("Compose Wrapper Podman", 0)):
                 prefix = f'call :run_ps 0 "{label}" '
                 old, = [line for line in source.splitlines() if line.startswith(prefix)]
                 self.assertIn(old, source.split('set "PARALLEL_PS=1"', 1)[1]
                               .split('set "PARALLEL_PS="', 1)[0])
                 source = source.replace(old, prefix + f'"Write-Host marker{code}; exit {code}"')
-            (scratch / "tester.bat").write_bytes(source.replace("\n", "\r\n").encode())
+            (scratch / "scripts/tester.bat").write_bytes(source.replace("\n", "\r\n").encode())
             (scratch / "_Builder.bat").write_bytes(
                 b'@echo off\r\nif exist "profiles\\user.conf" exit /b 91\r\nif "%~2"=="   " echo whitespace-%~1\r\nexit /b 1\r\n'
             )
@@ -60,7 +60,7 @@ class BatchWaitTests(unittest.TestCase):
                 log = scratch / f"tester-{compact}.log"
                 with self.subTest(compact=compact):
                     p = subprocess.run(
-                        'cmd.exe /d /c tester.bat "build (no id)" "build spaces" "edit spaces" '
+                        'cmd.exe /d /c scripts\\tester.bat "build (no id)" "build spaces" "edit spaces" '
                         '"--state -> profile not found" "Compose Wrapper Docker" "Compose Wrapper Podman"',
                         cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
                         env={**os.environ, "ROUTERFW_TEST_LOG": str(log),

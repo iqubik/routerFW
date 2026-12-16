@@ -35,7 +35,7 @@ jobs:
       - name: Run local Bash suite (syntax, lint, CLI, packer and unpacker)
         env:
           ROUTERFW_TEST_JOBS: '4'
-        run: bash ./tester.sh
+        run: bash ./scripts/tester.sh
       - name: Upload Linux tester log
         if: always()
         uses: actions/upload-artifact@v6
@@ -53,7 +53,7 @@ jobs:
         env:
           # Штатный пул Python; модули с общим состоянием остаются последовательными.
           ROUTERFW_TEST_JOBS: '4'
-        run: .\tester.bat
+        run: .\scripts\tester.bat
         shell: cmd
       - name: Upload Windows tester log
         if: always()
@@ -118,7 +118,7 @@ jobs:
       - name: Run local Docker smoke
         env:
           BUILDX_BUILDER: ${{ steps.smoke-builder.outcome == 'success' && steps.smoke-builder.outputs.name || '' }}
-        run: bash ./tester.sh "Docker Smoke"
+        run: bash ./scripts/tester.sh "Docker Smoke"
       # Независимый кэш: проверка форматов rootfs использует третий рецепт.
       # mode=max сохраняет слой Python-зависимостей из промежуточного этапа.
       - name: Build rootfs audit tools with cache

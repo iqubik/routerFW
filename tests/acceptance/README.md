@@ -181,7 +181,7 @@ TestGate 14.11.2026, финальный запуск `artifacts/testgate/2026111
 
 Дополнительно на 14.11.2026 Docker audit image собран локально; форматные фикстуры
 SquashFS, ext4, EROFS, JFFS2, UBI, CPIO, gzip CPIO, Zstd, XZ и TAR извлечены успешно.
-Отдельный `tester.sh "Docker Smoke"` в WSL прошёл для IB и SB контейнеров. Harness
+Отдельный `scripts/tester.sh "Docker Smoke"` в WSL прошёл для IB и SB контейнеров. Harness
 восстанавливает владельца output до UID/GID хоста, полученного до запуска контейнера,
 поскольку Windows-backed bind mount внутри Docker Desktop сообщает владельцем root.
 Тестовые Compose volumes и project resources удалены cleanup trap.

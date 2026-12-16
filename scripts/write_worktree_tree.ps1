@@ -1,5 +1,5 @@
 ﻿# file: scripts/write_worktree_tree.ps1
-# Build a complete, PATHS-ONLY Markdown tree for capture_worktree_diff.bat.
+# Build a complete, PATHS-ONLY Markdown tree for scripts/capture_worktree_diff.bat.
 # Includes ignored/generated/private names except root .git; never reads file payloads.
 # Rejects inaccessible paths or excessive trees rather than presenting a partial index.
 # PowerShell 5.1 compatible. Directory reparse points are listed but never followed.

@@ -141,9 +141,9 @@ set ROUTERFW_SRC_PROFILE=1
 
 ممیزی به daemon فعال Docker نیاز دارد و دستور پیش از ساخت آن را بررسی می‌کند. در منو، می‌توانید پس از انتشار خروجی یک تصویر انتخاب کنید. در CLI، اگر چند گزینه هست، `--image` را مشخص کنید.
 
-در ویندوز، `scripts\build_and_audit.bat`، ‏`scripts\validate_build.bat`، ‏`scripts\audit_firmware.bat` یا `scripts\acceptance.bat` را بی‌آرگومان اجرا کنید تا منو باز شود. `--help` راهنمای CLI را نشان می‌دهد. منوهای TestGate و بسته‌بندی منبع به ترتیب با `testgate.bat --menu` و `package_source_zip.bat --menu` باز می‌شوند.
+در ویندوز، `scripts\build_and_audit.bat`، ‏`scripts\validate_build.bat`، ‏`scripts\audit_firmware.bat` یا `scripts\acceptance.bat` را بی‌آرگومان اجرا کنید تا منو باز شود. `--help` راهنمای CLI را نشان می‌دهد. منوهای TestGate و بسته‌بندی منبع به ترتیب با `scripts/testgate.bat --menu` و `scripts/package_source_zip.bat --menu` باز می‌شوند.
 
-در نسخهٔ Git، اگر TestGate در ریشهٔ پروژه موجود است، با کلید `T` در منوی اصلی آن را اجرا کنید. در ویندوز و WSL هر دو مجموعهٔ آزمون بدون ساخت فریم‌ور اجرا می‌شوند. گزارش کامل در `artifacts/testgate/` ذخیره می‌شود؛ برای دیدن جزئیات در ترمینال از `testgate.bat --verbose` استفاده کنید. بستهٔ انتشار استخراج‌شده TestGate را ندارد.
+در نسخهٔ Git، اگر TestGate در پوشهٔ `scripts/` موجود است، با کلید `T` در منوی اصلی آن را اجرا کنید. در ویندوز و WSL هر دو مجموعهٔ آزمون بدون ساخت فریم‌ور اجرا می‌شوند. گزارش کامل در `artifacts/testgate/` ذخیره می‌شود؛ برای دیدن جزئیات در ترمینال از `scripts/testgate.bat --verbose` استفاده کنید. بستهٔ انتشار استخراج‌شده TestGate را ندارد.
 
 یا مجموعهٔ ساخت، تصویر و پروفایل را از CLI وارد کنید:
 

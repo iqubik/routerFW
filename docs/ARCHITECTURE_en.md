@@ -45,11 +45,11 @@ Shell ImageBuilder bulk builds run each profile without input. The read-only APK
 
 **IB/SB file permissions:** see [Lesson 9](09-file-permissions.en.md) for the shared `custom_files` permission policy, safe exceptions and staging validation.
 
-**Local checks and CI:** GitHub Actions runs the same `tester.bat` / `tester.sh`, without separate copies of checks in YAML. The hosted OS labels are pinned to `ubuntu-24.04` / `windows-2025`; those image families still receive updates. Both suites exercise the CLI and a one-file packaging and extraction roundtrip. The Bash suite also runs syntax checks and ShellCheck (an installed `shellcheck` is required).
+**Local checks and CI:** GitHub Actions runs the same `scripts/tester.bat` / `scripts/tester.sh`, without separate copies of checks in YAML. The hosted OS labels are pinned to `ubuntu-24.04` / `windows-2025`; those image families still receive updates. Both suites exercise the CLI and a one-file packaging and extraction roundtrip. The Bash suite also runs syntax checks and ShellCheck (an installed `shellcheck` is required).
 
-- Windows: `tester.bat` runs the full Windows suite. `ROUTERFW_TEST_SKIP_PACKER=1` explicitly skips packaging and means an incomplete run.
-- Linux: `bash ./tester.sh` runs checks without starting containers; `bash ./tester.sh --ci` runs the entire suite, including Docker and Podman.
-- Individual container checks: `bash ./tester.sh "Docker Smoke"` and `bash ./tester.sh "Podman Smoke"`. The corresponding CI jobs use these exact commands.
+- Windows: `scripts/tester.bat` runs the full Windows suite. `ROUTERFW_TEST_SKIP_PACKER=1` explicitly skips packaging and means an incomplete run.
+- Linux: `bash ./scripts/tester.sh` runs checks without starting containers; `bash ./scripts/tester.sh --ci` runs the entire suite, including Docker and Podman.
+- Individual container checks: `bash ./scripts/tester.sh "Docker Smoke"` and `bash ./scripts/tester.sh "Podman Smoke"`. The corresponding CI jobs use these exact commands.
 
 Smoke tests build the builder images and check IB/SRC volume writes, user permissions, and glibc compatibility. They require working runtimes, Compose, Python 3, and network access; a missing dependency fails the selected check. Each test uses its own Compose project and removes only its own containers, volumes, and output files. These checks do not build firmware or open Menuconfig. Use a separate fresh working copy to reproduce clean-checkout behavior. Logs: `tmp/tester_log_win.md` / `tmp/tester_log_lin.md`; CI uploads them even on failure.
 

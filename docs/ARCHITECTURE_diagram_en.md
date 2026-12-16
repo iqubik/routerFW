@@ -147,7 +147,7 @@ To choose mode in one command, use the `ib`/`src` prefix. Mode toggle (key **M**
 
 **Examples:** `_Builder.bat build 1`, `_Builder.bat ib build 1`, `_Builder.bat src build 1`, `_Builder.bat ib build-all`, `_Builder.bat clean 2 3`, `_Builder.bat check 1`, `_Builder.bat check-all`, `_Builder.bat edit myrouter`, `_Builder.bat --help`
 
-**CLI test harnesses:** `tester.bat` / `tester.sh` run builders with args and check exit codes/output; safe checks only (no builds, clean, or menuconfig). Logs in `.gitignore`.
+**CLI test harnesses:** `scripts/tester.bat` / `scripts/tester.sh` run builders with args and check exit codes/output; safe checks only (no builds, clean, or menuconfig). Logs in `.gitignore`.
 
 ---
 

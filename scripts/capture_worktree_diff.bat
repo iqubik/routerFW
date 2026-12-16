@@ -12,7 +12,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 set "GIT_OPTIONAL_LOCKS=0"
 
 chcp 65001 >nul
-cd /d "%~dp0" || (
+cd /d "%~dp0.." || (
     echo [i18n] %~dp0
     exit /b 1
 )

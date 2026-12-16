@@ -15,11 +15,11 @@ from unittest.mock import Mock, patch
 
 import temp_support
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / "testgate.py"
+MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts/testgate.py"
 SPEC = importlib.util.spec_from_file_location("routerfw_testgate", MODULE_PATH)
 assert SPEC is not None and SPEC.loader is not None
 testgate = importlib.util.module_from_spec(SPEC)
-with patch.object(sys, "path", [str(MODULE_PATH.parent), *sys.path]):
+with patch.object(sys, "path", [str(MODULE_PATH.parents[1]), *sys.path]):
     SPEC.loader.exec_module(testgate)
 
 
@@ -29,7 +29,7 @@ class TestgateTests(unittest.TestCase):
         ci = testgate.wsl_suite_command("/repo with spaces", "log", "4", "RU", "1", ci=True)
         self.assertEqual(ci, normal + ["--ci"])
         self.assertEqual(normal[-5:], ["testgate", "/repo with spaces", "log", "4", "RU"])
-        self.assertIn('exec bash ./tester.sh "${@:5}"', normal[6])
+        self.assertIn('exec bash ./scripts/tester.sh "${@:5}"', normal[6])
 
     def test_direct_batch_console_command_matches_only_this_full_path(self):
         batch = r"C:\Lab & tools\testgate.bat"
@@ -153,9 +153,9 @@ class TestgateTests(unittest.TestCase):
 
     def test_native_harness_has_independent_summary_in_all_locales(self):
         if os.name == "nt":
-            command = 'cmd.exe /d /c tester.bat "BOM Signature"'
+            command = 'cmd.exe /d /c scripts\\tester.bat "BOM Signature"'
         elif shutil.which("bash"):
-            command = ["bash", "./tester.sh", "Shell Syntax"]
+            command = ["bash", "./scripts/tester.sh", "Shell Syntax"]
         else:
             self.skipTest("Native Bash not available")
         with tempfile.TemporaryDirectory() as work:
@@ -163,7 +163,7 @@ class TestgateTests(unittest.TestCase):
                 path = Path(work) / (lang + ".log")
                 with self.subTest(lang=lang):
                     result = subprocess.run(
-                        command, cwd=MODULE_PATH.parent, check=False, capture_output=True,
+                        command, cwd=MODULE_PATH.parents[1], check=False, capture_output=True,
                         text=True, encoding="utf-8", errors="replace", timeout=30,
                         env={**os.environ, "SYS_LANG": lang, "ROUTERFW_TEST_LOG": str(path)},
                     )
@@ -231,7 +231,7 @@ class TestgateTests(unittest.TestCase):
             self.assertTrue(output.getvalue().endswith("[UNIT TIME] \x1b[36m15 ms\x1b[0m | t\n"))
 
     def test_stream_keeps_full_log_and_returns_child_exit_even_if_quiet(self):
-        root = MODULE_PATH.parent
+        root = MODULE_PATH.parents[1]
         with tempfile.TemporaryDirectory() as work:
             for mode in ("0", "1"):
                 log = Path(work) / (mode + ".log")

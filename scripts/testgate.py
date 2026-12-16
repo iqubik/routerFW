@@ -16,12 +16,14 @@ import sys
 import threading
 import time
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
 from system.lang.operator import (
     add_locale_option, configure_redirected_utf8, language, locale_option, print_frame, text, using_locale,
 )
 
 
-ROOT = Path(__file__).resolve().parent
 WSL_DISTRO = os.environ.get("ROUTERFW_TESTGATE_WSL_DISTRO", "Debian")
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 SUITE_DRAIN_SECONDS = 12
@@ -337,7 +339,7 @@ def wsl_suite_command(linux_root, log, jobs, locale, compact, *, ci=False):
         "wsl.exe", "--distribution", WSL_DISTRO, "--exec", "bash", "-lc",
         'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" SYS_LANG="$4" '
         f'ROUTERFW_TEST_COMPACT={compact} ROUTERFW_REQUIRE_PYTHON_TESTS=1 '
-        'exec bash ./tester.sh "${@:5}"',
+        'exec bash ./scripts/tester.sh "${@:5}"',
         "testgate", linux_root, log, jobs, locale,
         *(["--ci"] if ci else []),
     ]
@@ -429,7 +431,7 @@ def _run(argv: list[str] | None) -> int:
 
         try:
             launch(
-                "bat", ["cmd.exe", "/d", "/c", "call", "tester.bat"],
+                "bat", ["cmd.exe", "/d", "/c", "call", r"scripts\tester.bat"],
                 suite_environment() | {"ROUTERFW_TEST_LOG": str(native_logs["bat"]),
                               "ROUTERFW_TEST_JOBS": suite_jobs, "SYS_LANG": suite_locale,
                               "ROUTERFW_TEST_COMPACT": compact},

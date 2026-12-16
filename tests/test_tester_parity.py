@@ -76,8 +76,8 @@ class TesterParity(unittest.TestCase):
         self.assertNotIn("Bus error", proc.stderr)
 
     def test_cli_labels_mirror(self):
-        sh_cli, _ = _labels(REPO / "tester.sh", windows=False)
-        bat_cli, _ = _labels(REPO / "tester.bat", windows=True)
+        sh_cli, _ = _labels(REPO / "scripts/tester.sh", windows=False)
+        bat_cli, _ = _labels(REPO / "scripts/tester.bat", windows=True)
         self.assertEqual(sh_cli, bat_cli, "CLI test declarations differ")
         self.assertGreater(len(sh_cli), 30)
 
@@ -93,8 +93,8 @@ class TesterParity(unittest.TestCase):
                           "cmcc_rax3000me_24105_iw_full.conf"])
 
     def test_common_health_checks_and_documented_platform_exceptions(self):
-        _, sh = _labels(REPO / "tester.sh", windows=False)
-        _, bat = _labels(REPO / "tester.bat", windows=True)
+        _, sh = _labels(REPO / "scripts/tester.sh", windows=False)
+        _, bat = _labels(REPO / "scripts/tester.bat", windows=True)
         self.assertEqual(sh - bat, BASH_ONLY)
         self.assertEqual(bat - sh, BATCH_ONLY)
         self.assertIn("Python Regression Suite", sh & bat)
@@ -102,7 +102,7 @@ class TesterParity(unittest.TestCase):
         self.assertFalse(any(label.startswith("Packer ") for label in sh | bat))
 
     def test_source_builder_regression_runs_storage_git_feeds_and_lifecycle(self):
-        harness = (REPO / "tester.sh").read_text(encoding="utf-8")
+        harness = (REPO / "scripts/tester.sh").read_text(encoding="utf-8")
         self.assertRegex(
             harness,
             r'run_check 0 "Source Builder Storage Recovery" "bash tests/test_src_builder_storage\.sh && bash tests/test_src_builder_git_feeds\.sh && bash tests/test_src_builder_lifecycle\.sh"',
@@ -115,11 +115,11 @@ class TesterParity(unittest.TestCase):
         self.assertIn('set "PYTHONUTF8=1"', helper)
         self.assertIn(" -B -c ", helper)
         for filename, required in (
-            ("tester.sh", "python3 -B tests/run_unittest.py"),
-            ("tester.bat", "-X utf8 -B tests/stream_test_output.py $env:LOG $exe -X utf8 -u -B tests/run_unittest.py"),
-            ("tester.bat", "-X utf8 -B -m unittest discover -s tests -p test_worktree_tree.py"),
-            ("testgate.bat", "-B \"%~dp0testgate.py\""),
-            ("package_source_zip.bat", "-B \"%~dp0package_source_zip.py\""),
+            ("scripts/tester.sh", "python3 -B tests/run_unittest.py"),
+            ("scripts/tester.bat", "-X utf8 -B tests/stream_test_output.py $env:LOG $exe -X utf8 -u -B tests/run_unittest.py"),
+            ("scripts/tester.bat", "-X utf8 -B -m unittest discover -s tests -p test_worktree_tree.py"),
+            ("scripts/testgate.bat", "-B \"%~dp0testgate.py\""),
+            ("scripts/package_source_zip.bat", "-B \"%~dp0package_source_zip.py\""),
         ):
             self.assertIn(required, (REPO / filename).read_text(encoding="utf-8-sig"))
 
@@ -150,9 +150,9 @@ class TesterParity(unittest.TestCase):
     def test_windows_ci_runs_the_same_batch_test_harness(self):
         workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
         windows_job = workflow.split("  windows-tests:", 1)[1].split("  docker-smoke:", 1)[0]
-        self.assertRegex(windows_job, r"(?m)^\s+run:\s+\.\\tester\.bat\s*$")
-        tester = (REPO / "tester.bat").read_text(encoding="utf-8-sig")
-        self.assertIn('call "%~dp0scripts\\python_runtime.bat"', tester)
+        self.assertRegex(windows_job, r"(?m)^\s+run:\s+\.\\scripts\\tester\.bat\s*$")
+        tester = (REPO / "scripts/tester.bat").read_text(encoding="utf-8-sig")
+        self.assertIn('call "%~dp0python_runtime.bat"', tester)
 
     def test_github_workflow_runner_os_labels_are_pinned(self):
         # A GitHub runner image rolls forward even with a versioned label, but
@@ -243,8 +243,8 @@ test "$rc" = 37
         self.assertEqual(loop.count("|| exit 1"), 4)
 
     def test_declared_baseline_counts_mirror(self):
-        sh_cli, sh_health = _labels(REPO / "tester.sh", windows=False)
-        bat_cli, bat_health = _labels(REPO / "tester.bat", windows=True)
+        sh_cli, sh_health = _labels(REPO / "scripts/tester.sh", windows=False)
+        bat_cli, bat_health = _labels(REPO / "scripts/tester.bat", windows=True)
         self.assertEqual(len(sh_cli) + len(sh_health), len(bat_cli) + len(bat_health))
         self.assertGreaterEqual(len(sh_cli) + len(sh_health), 57)
 

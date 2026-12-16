@@ -1,22 +1,28 @@
 @echo off
-setlocal EnableExtensions DisableDelayedExpansion
+rem file: package_source_zip.bat
 chcp 65001 >nul
-cd /d "%~dp0"
+rem Optional routerFW source-tree export. Requires the repository Python runtime.
+rem Python handles [Y/n], ZIP verification, SOURCE_TREE_INDEX and green path.
+setlocal EnableExtensions DisableDelayedExpansion
+for %%P in ("%~dp0..") do set "PROJECT_ROOT=%%~fP"
 
-rem Override the default WSL distribution (Debian) with ROUTERFW_TESTGATE_WSL_DISTRO.
+if not exist "%~dp0package_source_zip.py" (
+    set "CLI_BOOT_KEY=cli_boot_no_exporter"
+    goto CLI_BOOT_FAILURE
+)
 
-call "%~dp0scripts\python_runtime.bat"
+call "%~dp0python_runtime.bat"
 if not defined ROUTERFW_PYTHON_EXE (
     set "CLI_BOOT_KEY=cli_boot_no_python"
     goto CLI_BOOT_FAILURE
 )
-rem Передаём исходную командную строку через окружение, не исполняя её.
-setlocal EnableDelayedExpansion
-set "CMDCMDLINE="
-set "ROUTERFW_TESTGATE_CMDLINE=!CMDCMDLINE!"
-setlocal DisableDelayedExpansion
-set "ROUTERFW_TESTGATE_BATCH=%~f0"
-"%ROUTERFW_PYTHON_EXE%" -B "%~dp0testgate.py" %*
+"%ROUTERFW_PYTHON_EXE%" -B -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>&1
+if errorlevel 1 (
+    set "CLI_BOOT_KEY=cli_boot_old_python"
+    goto CLI_BOOT_FAILURE
+)
+
+"%ROUTERFW_PYTHON_EXE%" -B "%~dp0package_source_zip.py" --root "%PROJECT_ROOT%" %*
 exit /b %ERRORLEVEL%
 
 :CLI_BOOT_FAILURE
@@ -43,8 +49,8 @@ endlocal & set "CLI_BOOT_EXPECT=%CLI_BOOT_NEXT%" & if not "%CLI_BOOT_VALID%"==""
 shift
 goto CLI_BOOT_SCAN
 :CLI_BOOT_PRINT
-if exist "%~dp0system\lang\cli_bootstrap.bat" (
-    call "%~dp0system\lang\cli_bootstrap.bat" "%CLI_BOOT_KEY%" "%CLI_BOOT_ARG%"
+if exist "%PROJECT_ROOT%\system\lang\cli_bootstrap.bat" (
+    call "%PROJECT_ROOT%\system\lang\cli_bootstrap.bat" "%CLI_BOOT_KEY%" "%CLI_BOOT_ARG%"
 ) else (
     1>&2 echo([ERROR] routerFW:bootstrap:%CLI_BOOT_KEY%
 )

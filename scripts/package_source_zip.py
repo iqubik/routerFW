@@ -20,6 +20,9 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
 from system.lang.operator import (
     add_locale_option, configure_redirected_utf8, locale_option, text, using_locale,
 )
@@ -390,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
 def _run(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(description=text("zip_desc"))
     add_locale_option(parser)
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent,
+    parser.add_argument("--root", type=Path, default=ROOT,
                         help=text("zip_help_root"))
     parser.add_argument("--output", type=Path, help=text("zip_help_output"))
     parser.add_argument("--unique", action="store_true", help=text("zip_help_unique"))

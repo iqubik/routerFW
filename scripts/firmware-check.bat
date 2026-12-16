@@ -1,10 +1,11 @@
 @echo off
 rem Optional developer entry point; intentionally absent from release packages.
 setlocal EnableExtensions DisableDelayedExpansion
+for %%P in ("%~dp0..") do set "PROJECT_ROOT=%%~fP"
 chcp 65001 >nul
-call "%~dp0scripts\python_runtime.bat"
+call "%~dp0python_runtime.bat"
 if not defined ROUTERFW_PYTHON_EXE goto CLI_BOOT_FAILURE
-"%ROUTERFW_PYTHON_EXE%" -B "%~dp0scripts\firmware_checker.py" %*
+"%ROUTERFW_PYTHON_EXE%" -B "%~dp0firmware_checker.py" %*
 exit /b %ERRORLEVEL%
 
 :CLI_BOOT_FAILURE
@@ -32,8 +33,8 @@ endlocal & set "CLI_BOOT_EXPECT=%CLI_BOOT_NEXT%" & if not "%CLI_BOOT_VALID%"==""
 shift
 goto CLI_BOOT_SCAN
 :CLI_BOOT_PRINT
-if exist "%~dp0system\lang\cli_bootstrap.bat" (
-    call "%~dp0system\lang\cli_bootstrap.bat" "%CLI_BOOT_KEY%" "%CLI_BOOT_ARG%"
+if exist "%PROJECT_ROOT%\system\lang\cli_bootstrap.bat" (
+    call "%PROJECT_ROOT%\system\lang\cli_bootstrap.bat" "%CLI_BOOT_KEY%" "%CLI_BOOT_ARG%"
 ) else (
     1>&2 echo([ERROR] routerFW:bootstrap:%CLI_BOOT_KEY%
 )

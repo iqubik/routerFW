@@ -62,7 +62,7 @@ sys.exit(23)
         for runtime, compact, fixture_exit in (("docker", "0", 0), ("podman", "1", 23)):
             with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                for name in ("tester.sh", "tests/test_tmp.sh", "system/version.env",
+                for name in ("scripts/tester.sh", "tests/test_tmp.sh", "system/version.env",
                              *(f"system/lang/{lang}.env" for lang in ("ru", "en", "fa", "zh"))):
                     dst = root / name
                     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -103,7 +103,7 @@ esac
                 env.pop("ROUTERFW_TEST_LOG", None)
                 label = runtime.title() + " Smoke"
                 with subprocess.Popen(
-                    ["bash", "./tester.sh", label], cwd=root, env=env,
+                    ["bash", "./scripts/tester.sh", label], cwd=root, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 ) as proc:
                     lines = queue.Queue()

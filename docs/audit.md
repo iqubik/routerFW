@@ -31,9 +31,9 @@
 
 Источник: `.github/workflows/tests.yml`.
 
-**Linux job:** Bash syntax для builder, packer, unpacker, tester и `system/*.sh`; syntax checks пользовательских shell scripts; ShellCheck; синхронизация RU/EN localization keys; версия; BOM; запрет global prune; детерминированность Linux packer; полный `tester.sh`; Linux unpacker smoke.
+**Linux job:** Bash syntax для builder, packer, unpacker, tester и `system/*.sh`; syntax checks пользовательских shell scripts; ShellCheck; синхронизация RU/EN localization keys; версия; BOM; запрет global prune; детерминированность Linux packer; полный `scripts/tester.sh`; Linux unpacker smoke.
 
-**Windows job:** Windows packer smoke и детерминированность; полный `tester.bat`; Windows unpacker smoke и отказ на повреждённом payload.
+**Windows job:** Windows packer smoke и детерминированность; полный `scripts/tester.bat`; Windows unpacker smoke и отказ на повреждённом payload.
 
 **Границы:** текущий workflow не выполняет реальную сборку firmware для устройства и не содержит отдельных Docker/Podman container-build smoke jobs. Успешный CI подтверждает только перечисленные проверки.
 
@@ -92,9 +92,9 @@ This is a dated verification snapshot, not a guarantee that the repository is de
 
 Source: `.github/workflows/tests.yml`.
 
-**Linux job:** Bash/custom-shell syntax, ShellCheck, RU/EN localization-key sync, version and BOM checks, global-prune guard, Linux packer determinism, full `tester.sh`, Linux unpacker smoke.
+**Linux job:** Bash/custom-shell syntax, ShellCheck, RU/EN localization-key sync, version and BOM checks, global-prune guard, Linux packer determinism, full `scripts/tester.sh`, Linux unpacker smoke.
 
-**Windows job:** Windows packer smoke/determinism, full `tester.bat`, Windows unpacker smoke, corrupt-payload rejection smoke.
+**Windows job:** Windows packer smoke/determinism, full `scripts/tester.bat`, Windows unpacker smoke, corrupt-payload rejection smoke.
 
 **Limits:** the current workflow does not build real device firmware and does not contain separate Docker/Podman container-build smoke jobs. A green CI run proves only the checks listed above.
 

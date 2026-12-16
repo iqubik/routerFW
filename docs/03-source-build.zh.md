@@ -155,9 +155,9 @@ set ROUTERFW_SRC_PROFILE=1
 
 审计要求 Docker 守护进程已运行，命令会在构建前检查这一点。产物发布到输出目录后，可在菜单中选择镜像。使用 CLI 且候选镜像不止一个时，请指定 `--image`。
 
-在 Windows 上，无参数运行 `scripts\build_and_audit.bat`、`scripts\validate_build.bat`、`scripts\audit_firmware.bat` 或 `scripts\acceptance.bat` 即可进入各自菜单；加 `--help` 查看 CLI 用法。TestGate 和源码打包菜单分别用 `testgate.bat --menu` 和 `package_source_zip.bat --menu` 打开。
+在 Windows 上，无参数运行 `scripts\build_and_audit.bat`、`scripts\validate_build.bat`、`scripts\audit_firmware.bat` 或 `scripts\acceptance.bat` 即可进入各自菜单；加 `--help` 查看 CLI 用法。TestGate 和源码打包菜单分别用 `scripts/testgate.bat --menu` 和 `scripts/package_source_zip.bat --menu` 打开。
 
-在 Git 工作副本中，如果项目根目录存在 TestGate，主菜单按 `T` 即可启动。在 Windows 和 WSL 中会运行两套测试，不会构建固件。完整日志保存在 `artifacts/testgate/`；如需在终端查看详情，请运行 `testgate.bat --verbose`。解包后的发行包不包含 TestGate。
+在 Git 工作副本中，如果 `scripts/` 中存在 TestGate 启动器，主菜单按 `T` 即可启动。在 Windows 和 WSL 中会运行两套测试，不会构建固件。完整日志保存在 `artifacts/testgate/`；如需在终端查看详情，请运行 `scripts/testgate.bat --verbose`。解包后的发行包不包含 TestGate。
 
 也可以通过 CLI 指定构建产物集合、镜像和配置：
 

@@ -24,7 +24,7 @@ SIGNATURES = {
 class CliOperatorLocales(unittest.TestCase):
     def invoke(self, script, *args, answer=""):
         env = os.environ | {"PYTHONIOENCODING": "utf-8", "SYS_LANG": "EN"}
-        return subprocess.run([sys.executable, "-B", str(ROOT / script), *args],
+        return subprocess.run([sys.executable, "-B", str(ROOT / 'scripts' / script), *args],
                               env=env, input=answer, encoding="utf-8",
                               capture_output=True, timeout=15)
 
@@ -41,7 +41,7 @@ class CliOperatorLocales(unittest.TestCase):
                     if loc != "EN":
                         self.assertNotEqual(source, messages[key])
         for filename in ("testgate.py", "package_source_zip.py"):
-            script = ast.parse((ROOT / filename).read_text(encoding="utf-8"))
+            script = ast.parse((ROOT / 'scripts' / filename).read_text(encoding="utf-8"))
             for node in ast.walk(script):
                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                         and node.func.id == "text"):
@@ -84,8 +84,8 @@ class BatchBootstrapLocales(unittest.TestCase):
             (root / "scripts").mkdir()
             (root / "system/lang").mkdir(parents=True)
             for name in ("testgate.bat", "package_source_zip.bat"):
-                shutil.copyfile(ROOT / name, root / name)
-            (root / "package_source_zip.py").touch()
+                shutil.copyfile(ROOT / 'scripts' / name, root / 'scripts' / name)
+            (root / "scripts/package_source_zip.py").touch()
             (root / "scripts/python_runtime.bat").write_bytes(
                 b'@echo off\r\nset "ROUTERFW_PYTHON_EXE="\r\nexit /b 0\r\n'
             )
@@ -105,7 +105,7 @@ class BatchBootstrapLocales(unittest.TestCase):
                         # cmd parses the /c remainder itself, not as CRT argv.
                         # Passing a list here adds backslashes before the literal quotes.
                         result = subprocess.run(
-                            f"cmd.exe /d /c {wrapper} {args}", cwd=root,
+                            f"cmd.exe /d /c scripts\\{wrapper} {args}", cwd=root,
                             env=env, capture_output=True, timeout=15,
                         )
                         self.assertEqual(result.returncode, 1, (result.stdout, result.stderr))

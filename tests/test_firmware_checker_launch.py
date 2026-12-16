@@ -12,7 +12,7 @@ from test_profile_pickers import ANSI, ROOT, seed_permissions
 
 
 class FirmwareCheckerLaunch(unittest.TestCase):
-    def test_hotkey_is_hidden_and_requires_a_regular_root_launcher(self):
+    def test_hotkey_is_hidden_and_requires_a_regular_scripts_launcher(self):
         bat = os.name == "nt"
         builder = "_Builder.bat" if bat else "_Builder.sh"
         command = (["cmd.exe", "/d", "/c", "call", builder] if bat else
@@ -30,7 +30,8 @@ class FirmwareCheckerLaunch(unittest.TestCase):
                 (root / "profiles").mkdir()
                 (root / "profiles/sample.conf").write_bytes(b'SRC_ARCH="aarch64_cortex-a53"\n')
                 seed_permissions(root, "sample")
-                path = root / ("firmware-check.bat" if bat else "firmware-check.sh")
+                (root / "scripts").mkdir()
+                path = root / "scripts" / ("firmware-check.bat" if bat else "firmware-check.sh")
                 if kind == "present":
                     path.write_bytes(
                         b'@echo off\r\nsetlocal\r\nset /p "answer=CHECKER_INPUT:"\r\n'

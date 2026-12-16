@@ -149,7 +149,7 @@ flowchart TD
 
 **نمونه‌ها:** `_Builder.bat build 1`، `_Builder.bat ib build 1`، `_Builder.bat src build 1`، `_Builder.bat ib build-all`، `_Builder.bat clean 2 3`، `_Builder.bat check 1`، `_Builder.bat check-all`، `_Builder.bat edit myrouter`، `_Builder.bat --help`.
 
-**آزمون CLI:** `tester.bat` و `tester.sh` سازنده‌ها را با آرگومان اجرا و خروجی و کد خروج را می‌سنجند؛ فقط بررسی‌های بی‌خطر (بدون ساخت، پاک‌سازی یا menuconfig) انجام می‌شود. گزارش‌ها در `.gitignore` هستند.
+**آزمون CLI:** `scripts/tester.bat` و `scripts/tester.sh` سازنده‌ها را با آرگومان اجرا و خروجی و کد خروج را می‌سنجند؛ فقط بررسی‌های بی‌خطر (بدون ساخت، پاک‌سازی یا menuconfig) انجام می‌شود. گزارش‌ها در `.gitignore` هستند.
 
 ---
 

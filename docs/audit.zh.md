@@ -28,9 +28,9 @@
 
 来源：`.github/workflows/tests.yml`。
 
-**Linux 作业：** 检查构建器、打包器、解包器、测试器、`system/*.sh` 和自定义 shell 脚本的 Bash 语法；运行 ShellCheck；检查俄文与英文的本地化键、版本、BOM、禁止全局 prune、Linux 打包确定性、完整的 `tester.sh` 以及 Linux 解包器冒烟测试。
+**Linux 作业：** 检查构建器、打包器、解包器、测试器、`system/*.sh` 和自定义 shell 脚本的 Bash 语法；运行 ShellCheck；检查俄文与英文的本地化键、版本、BOM、禁止全局 prune、Linux 打包确定性、完整的 `scripts/tester.sh` 以及 Linux 解包器冒烟测试。
 
-**Windows 作业：** Windows 打包器冒烟与确定性检查、完整的 `tester.bat`、Windows 解包器冒烟，以及拒绝损坏载荷的冒烟测试。
+**Windows 作业：** Windows 打包器冒烟与确定性检查、完整的 `scripts/tester.bat`、Windows 解包器冒烟，以及拒绝损坏载荷的冒烟测试。
 
 **边界：** 当时的工作流不构建真实设备固件，也没有单独的 Docker/Podman 容器构建冒烟作业。CI 通过只证明上述检查通过。
 

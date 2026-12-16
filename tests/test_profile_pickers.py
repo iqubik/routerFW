@@ -299,13 +299,17 @@ class ProfilePickers(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr)
             start = proc.stdout.index(b"[CHECKSUM]")
-            self.assertTrue(proc.stdout[:start].endswith(b"\x1b[2J\x1b[H\x1b[36m"))
-            self.assertNotIn(b"\x1b[3J", proc.stdout)
+            args = ["clear"] if any(env.get(k) for k in (
+                "WT_SESSION", "WSL_INTEROP", "WSL_DISTRO_NAME")) else ["clear", "-x"]
+            erase = subprocess.check_output(args, env=env)
+            self.assertTrue(proc.stdout[:start].endswith(erase + b"\x1b[36m"))
+            if "-x" in args:
+                self.assertNotIn(b"\x1b[3J", proc.stdout)
             self.assertIn(b"See you soon", proc.stdout)
             footer = b"# checksum:MD5=" + hashlib.md5(payload).hexdigest().encode()
             self.assertEqual(target.read_bytes().strip(), (payload + footer).strip())
 
-    def test_hidden_testgate_checks_root_and_returns_to_main_menu(self):
+    def test_hidden_testgate_checks_scripts_and_returns_to_main_menu(self):
         bat = os.name == "nt"
         builder = "_Builder.bat" if bat else "_Builder.sh"
         command = (["cmd.exe", "/d", "/c", "call", builder] if bat else
@@ -331,7 +335,8 @@ class ProfilePickers(unittest.TestCase):
                 (root / "profiles").mkdir()
                 (root / "profiles/sample.conf").write_bytes(b'SRC_ARCH="aarch64_cortex-a53"\n')
                 seed_permissions(root, "sample")
-                gate = root / ("testgate.bat" if windows_gate else "testgate.sh")
+                (root / "scripts").mkdir()
+                gate = root / "scripts" / ("testgate.bat" if windows_gate else "testgate.sh")
                 if present:
                     gate.write_bytes(
                         b"@echo off\r\necho GATE_MARKER %~2\r\nexit /b 23\r\n" if windows_gate
@@ -357,10 +362,13 @@ class ProfilePickers(unittest.TestCase):
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=25)
                     if use_pty:
                         before = proc.stdout.split(b"GATE_MARKER EN", 1)[0]
-                        clear = b"\x1b[2J\x1b[H"
+                        args = ["clear"] if any(env.get(k) for k in (
+                            "WT_SESSION", "WSL_INTEROP", "WSL_DISTRO_NAME")) else ["clear", "-x"]
+                        clear = subprocess.check_output(args, env=env)
                         self.assertGreaterEqual(before.count(clear), 1)
                         self.assertIn(b"TestGate", before.rsplit(clear, 1)[1])
-                        self.assertNotIn(b"\x1b[3J", proc.stdout)
+                        if "-x" in args:
+                            self.assertNotIn(b"\x1b[3J", proc.stdout)
                 out = ANSI.sub("", proc.stdout.decode("utf-8", "replace"))
                 self.assertEqual(proc.returncode, 0, out[-1800:])
                 self.assertNotRegex(out, r"(?m)\[T\] ")
