@@ -18,6 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 import temp_support
+from bash_runner import bash_environment, bash_executable
 
 # Intentionally platform-specific tests; document every exception here.
 BASH_ONLY = frozenset({
@@ -165,9 +166,78 @@ class TesterParity(unittest.TestCase):
         self.assertGreaterEqual(len(labels), 6)
         self.assertEqual(set(labels), {"ubuntu-24.04", "windows-2025"})
 
+    def test_rootfs_dependency_bootstrap_covers_wheels_and_source_fallback(self):
+        fixture = r"""
+set -eu
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$1"
+repo=$PWD
+cd "$scratch"
+export TRACE=$PWD/trace
+cat > apt-get <<'STUB'
+#!/bin/sh
+printf 'apt: %s\n' "$*" >> "$TRACE"
+case " $* " in
+  *' update '*) exit "${UPDATE_RC:-0}" ;;
+esac
+STUB
+cat > python3 <<'STUB'
+#!/bin/sh
+printf 'python: %s\n' "$*" >> "$TRACE"
+case " $* " in
+  *' pip download '*) exit "${DOWNLOAD_RC:-0}" ;;
+  *' pip install '*) exit "${INSTALL_RC:-0}" ;;
+  *) exit 99 ;;
+esac
+STUB
+chmod +x apt-get python3
+export PATH="$PWD:$PATH"
+script=$repo/scripts/firmware_audit/install-python-deps.sh
+sh "$script"
+grep -Fq -- '--only-binary=:all:' "$TRACE"
+grep -Fq -- '--no-index' "$TRACE"
+grep -Fq 'ubi_reader==0.8.16 jefferson==0.4.8' "$TRACE"
+! grep -Fq build-essential "$TRACE" || exit 1
+: > "$TRACE"
+DOWNLOAD_RC=1 sh "$script"
+grep -Fq 'build-essential liblzo2-dev' "$TRACE"
+grep -Fq 'pip install --break-system-packages --no-cache-dir --target=/opt/python' "$TRACE"
+: > "$TRACE"
+rc=0
+INSTALL_RC=23 sh "$script" || rc=$?
+test "$rc" = 23
+! grep -Fq build-essential "$TRACE" || exit 1
+: > "$TRACE"
+rc=0
+DOWNLOAD_RC=1 INSTALL_RC=24 sh "$script" || rc=$?
+test "$rc" = 24
+grep -Fq build-essential "$TRACE"
+: > "$TRACE"
+rc=0
+UPDATE_RC=37 sh "$script" || rc=$?
+test "$rc" = 37
+! grep -Fq 'apt: -o Acquire::Retries=2 install' "$TRACE" || exit 1
+! grep -Fq python: "$TRACE" || exit 1
+"""
+        proc = subprocess.run(
+            [bash_executable(), "-c", fixture, "rootfs-python-deps", "."],
+            cwd=REPO, env=bash_environment(), capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
     def test_docker_rootfs_smoke_stops_on_each_format_failure(self):
         workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-        loop = workflow.split("for image in /tmp/rootfs.squashfs", 1)[1].split("\n          done\n", 1)[0]
+        match = re.search(r"(?m)^\s*for image in (.+); do$", workflow)
+        self.assertIsNotNone(match, "Missing rootfs format loop")
+        formats = match.group(1).split()
+        required = {f"/tmp/rootfs.{suffix}" for suffix in (
+            "squashfs", "ext4", "erofs", "jffs2", "ubi", "cpio", "cpio.gz",
+            "ext4.zst", "ext4.xz", "tar.gz",
+        )}
+        self.assertEqual(len(formats), len(set(formats)), "Duplicate rootfs format")
+        self.assertGreaterEqual(set(formats), required)
+        loop = workflow[match.end():].split("\n          done\n", 1)[0]
         self.assertEqual(loop.count("|| exit 1"), 4)
 
     def test_declared_baseline_counts_mirror(self):

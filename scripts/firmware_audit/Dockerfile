@@ -1,12 +1,8 @@
 # file: scripts/firmware_audit/Dockerfile
 FROM ubuntu:24.04 AS python-deps
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get -o Acquire::Retries=2 update \
-    && apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
-       python3 python3-pip build-essential liblzo2-dev \
-    && python3 -m pip install --break-system-packages --no-cache-dir --target=/opt/python \
-       ubi_reader==0.8.16 jefferson==0.4.8 \
-    && rm -rf /var/lib/apt/lists/*
+COPY install-python-deps.sh /tmp/install-python-deps.sh
+RUN sh /tmp/install-python-deps.sh && rm -rf /var/lib/apt/lists/*
 
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/python PATH=/opt/python/bin:$PATH
