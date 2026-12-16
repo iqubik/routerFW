@@ -129,6 +129,8 @@ should_run() {
 container_smoke() (
     set -e -o pipefail
     local runtime="$1" project="routerfw-smoke-$1-$$"
+    smoke_phase() { printf '[SMOKE] %s | %s\n' "$runtime" "$1"; }
+    smoke_phase 'Prepare workspace'
     unset ROUTERFW_TEST_MODE ROUTERFW_TEST_COMPOSE_LOG ROUTERFW_TEST_COMPOSE_PROVIDER
     unset ROUTERFW_TEST_BUILD_STATUS ROUTERFW_TEST_COMPOSE_ARGS ROUTERFW_TEST_COMPOSE_BASE
     export ROUTERFW_RUNTIME="$runtime"
@@ -142,6 +144,7 @@ container_smoke() (
     smoke_cleanup() {
         local base
         local rc=0
+        smoke_phase 'Clean up test containers and volumes'
         for base in system/docker-compose.yaml system/docker-compose-src.yaml; do
             ROUTERFW_TEST_COMPOSE_BASE="$base" ROUTERFW_TEST_COMPOSE_ARGS="-p $project down --volumes" \
                 bash ./_Builder.sh help || rc=$?
@@ -175,8 +178,11 @@ container_smoke() (
     }
 
     export ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml
+    smoke_phase 'Image Builder: validate Compose config'
     ROUTERFW_TEST_COMPOSE_ARGS="-p $project config" bash ./_Builder.sh help || return
+    smoke_phase 'Image Builder: build image'
     ROUTERFW_TEST_COMPOSE_ARGS="-p $project build builder-openwrt" bash ./_Builder.sh help || return
+    smoke_phase 'Image Builder: run and check output'
     local command="-p $project run --rm -T builder-openwrt sh -ec '${ib_restore}id; touch /builder_workspace/.routerfw-write-test; touch $ib_output/.routerfw-output-test; getconf GNU_LIBC_VERSION > $ib_output/glibc.txt'"
     ROUTERFW_TEST_COMPOSE_ARGS="$command" bash ./_Builder.sh help || return
     check_smoke_output "firmware_output/imagebuilder/$project/.routerfw-output-test" || return
@@ -184,8 +190,11 @@ container_smoke() (
     export HOST_PKGS_DIR="./src_packages/${SELECTED_CONF%.conf}"
     mkdir -p "$HOST_PKGS_DIR"
     export ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose-src.yaml
+    smoke_phase 'Source Builder: validate Compose config'
     ROUTERFW_TEST_COMPOSE_ARGS="-p $project config" bash ./_Builder.sh help || return
+    smoke_phase 'Source Builder: build image'
     ROUTERFW_TEST_COMPOSE_ARGS="-p $project build builder-src-openwrt" bash ./_Builder.sh help || return
+    smoke_phase 'Source Builder: run and check output'
     command="-p $project run --rm -T builder-src-openwrt sh -ec '${src_restore}id; chown build:build /output; sudo -u build sh -ec \"id; echo ok > /output/result.txt; getconf GNU_LIBC_VERSION > /output/glibc.txt\"'"
     ROUTERFW_TEST_COMPOSE_ARGS="$command" bash ./_Builder.sh help || return
     check_smoke_output "$HOST_OUTPUT_DIR/result.txt" || return
@@ -236,10 +245,25 @@ enqueue_task() {
 
   local out="$TASK_DIR/$TASK_SEQ.out"
   local rc_file="$TASK_DIR/$TASK_SEQ.rc"
+  if [ "$kind" = Live ]; then
+    TEE_LINE="" tee_line
+    TEE_LINE="--- Check: $label ---" tee_line
+  fi
   (
     set +e
     TIMEFORMAT='%3R'
-    { time "$@" > "$out" 2>&1; got=$?; } 2> "$rc_file.time"
+    if [ "$kind" = Live ]; then
+      # Smoke идёт отдельно: не ждём окончания сборки, чтобы записать её вывод.
+      # pipefail сохраняет ошибку теста или записи журнала за успешным tee/awk.
+      set -o pipefail
+      if [ "$tester_compact" = 1 ]; then
+        { time "$@" 2>&1 | tee -a "$LOG" "$out" 2>&3 | awk '/^\[SMOKE\] / {print; fflush()}' 2>&3; got=$?; } 3>&2 2> "$rc_file.time"
+      else
+        { time "$@" 2>&1 | tee -a "$LOG" "$out" 2>&3; got=$?; } 3>&2 2> "$rc_file.time"
+      fi
+    else
+      { time "$@" > "$out" 2>&1; got=$?; } 2> "$rc_file.time"
+    fi
     printf '%s\n' "$got" > "$rc_file"
   ) &
 
@@ -269,14 +293,21 @@ wait_all() {
     got=255
     [ -f "$rc_file" ] && got="$(cat "$rc_file")"
 
-    TEE_LINE="" tee_line
-    TEE_LINE="--- $kind: $label ---" tee_line
-    # Успешный вывод пишем один раз, в полный журнал. Ошибки видны сразу.
-    if [ -f "$out" ]; then
-      if [ "$tester_compact" != 1 ] || [ "$expect" != "$got" ]; then
-        cat "$out"
+    if [ "$kind" = Live ]; then
+      # Заголовок, этапы и полный журнал уже записаны. При ошибке компактному
+      # режиму показываем только те подробности, которые он не видел вживую.
+      if [ "$tester_compact" = 1 ] && [ "$expect" != "$got" ] && [ -f "$out" ]; then
+        sed '/^\[SMOKE\] /d' "$out"
       fi
-      cat "$out" >> "$LOG"
+    else
+      TEE_LINE="" tee_line
+      TEE_LINE="--- $kind: $label ---" tee_line
+      if [ -f "$out" ]; then
+        if [ "$tester_compact" != 1 ] || [ "$expect" != "$got" ]; then
+          cat "$out"
+        fi
+        cat "$out" >> "$LOG"
+      fi
     fi
 
     TEE_LINE="" tee_line
@@ -447,7 +478,7 @@ wait_all
 if [ "$FULL_CI" -eq 1 ] || [ ${#FILTERS[@]} -gt 0 ]; then
   for runtime in docker podman; do
     label="${runtime^} Smoke"
-    enqueue_task 0 "$label" "Check" bash -e -o pipefail -c "container_smoke $runtime"
+    enqueue_task 0 "$label" "Live" bash -e -o pipefail -c "container_smoke $runtime"
     wait_all
   done
 else

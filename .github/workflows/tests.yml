@@ -82,6 +82,8 @@ jobs:
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
       # Только слои двух реальных рецептов. Раз в неделю пакетный слой
       # собирается с нуля; Podman и локальные тесты от этого кэша не зависят.
+      # Загружаем слои в runner: cacheonly восстанавливает только ссылки,
+      # и следующий Compose build может снова скачать пакеты Ubuntu.
       - name: Warm both builder image caches
         if: steps.smoke-builder.outcome == 'success'
         uses: docker/bake-action@v7
@@ -89,6 +91,7 @@ jobs:
         continue-on-error: true
         with:
           source: .
+          provenance: false
           builder: ${{ steps.smoke-builder.outputs.name }}
           files: |
             system/docker-compose.yaml
@@ -98,7 +101,9 @@ jobs:
             builder-src-openwrt
           set: |
             *.context=.
-            *.output=type=cacheonly
+            *.output=type=docker
+            builder-openwrt.tags=routerfw-smoke-cache-ib:local
+            builder-src-openwrt.tags=routerfw-smoke-cache-sb:local
             builder-openwrt.cache-from=type=gha,scope=routerfw-smoke-ib-${{ steps.cache-period.outputs.week }},timeout=45s
             builder-openwrt.cache-to=type=gha,scope=routerfw-smoke-ib-${{ steps.cache-period.outputs.week }},mode=min,timeout=90s,ignore-error=true
             builder-src-openwrt.cache-from=type=gha,scope=routerfw-smoke-sb-${{ steps.cache-period.outputs.week }},timeout=45s
@@ -161,8 +166,27 @@ jobs:
           persist-credentials: false
       - name: Install Podman
         run: sudo apt-get update && sudo apt-get install -y podman podman-compose
-      - name: Run local Podman smoke
-        run: bash ./tester.sh "Podman Smoke"
+      - name: Set cache period for Ubuntu packages
+        id: podman-cache-period
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore native Podman layers
+        id: podman-cache
+        continue-on-error: true
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/routerfw-podman-cache
+          key: routerfw-podman-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.podman-cache-period.outputs.week }}-${{ hashFiles('system/dockerfile', 'system/src.dockerfile', 'system/openssl.cnf', '.dockerignore') }}
+      - name: Run local Podman smoke with native cache
+        id: podman-smoke-run
+        timeout-minutes: 18
+        run: bash .github/scripts/podman-smoke.sh "$RUNNER_TEMP/routerfw-podman-cache"
+      - name: Save native Podman layers
+        if: steps.podman-smoke-run.outputs.cache-ready == 'true' && steps.podman-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/routerfw-podman-cache
+          key: ${{ steps.podman-cache.outputs.cache-primary-key }}
       - name: Upload Podman smoke log
         if: always()
         uses: actions/upload-artifact@v6
