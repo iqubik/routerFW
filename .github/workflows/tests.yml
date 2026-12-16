@@ -119,7 +119,25 @@ jobs:
         env:
           BUILDX_BUILDER: ${{ steps.smoke-builder.outcome == 'success' && steps.smoke-builder.outputs.name || '' }}
         run: bash ./tester.sh "Docker Smoke"
-      - name: Build rootfs audit tools
+      # Независимый кэш: проверка форматов rootfs использует третий рецепт.
+      # mode=max сохраняет слой Python-зависимостей из промежуточного этапа.
+      - name: Build rootfs audit tools with cache
+        if: steps.smoke-builder.outcome == 'success'
+        uses: docker/build-push-action@v7
+        timeout-minutes: 12
+        with:
+          builder: ${{ steps.smoke-builder.outputs.name }}
+          context: scripts/firmware_audit
+          file: scripts/firmware_audit/Dockerfile
+          tags: routerfw-firmware-audit:ci
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=routerfw-smoke-rootfs-${{ steps.cache-period.outputs.week }},timeout=45s
+          cache-to: type=gha,scope=routerfw-smoke-rootfs-${{ steps.cache-period.outputs.week }},mode=max,timeout=90s,ignore-error=true
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      - name: Build rootfs audit tools without cache
+        if: steps.smoke-builder.outcome != 'success'
         run: docker build --tag routerfw-firmware-audit:ci --file scripts/firmware_audit/Dockerfile scripts/firmware_audit
       - name: Verify isolated OpenWrt rootfs formats
         run: |
