@@ -483,10 +483,9 @@ set "choice="
 set /p choice=!C_LBL!!L_CHOICE!!C_VAL! ⚡ !C_RST!
 :: === ПРОВЕРКА ВВОДА (FIX CRASH) ===
 if not defined choice goto MENU
-if "%choice%"=="" goto MENU
 
 :: Если нажали 0 (Выход)
-if /i "%choice%"=="0" (
+if /i "!choice!"=="0" (
     echo.
     set "exit_confirm=Y"
     :: Используем локализованный вопрос и красный цвет ошибки для привлечения внимания
@@ -500,23 +499,23 @@ if /i "%choice%"=="0" (
     )
     goto MENU
 )
-if /i "%choice%"=="R" goto MENU
-if /i "%choice%"=="M" goto SWITCH_MODE
-if /i "%choice%"=="W" goto WIZARD
-if /i "%choice%"=="E" goto EDIT_PROFILE
+if /i "!choice!"=="R" goto MENU
+if /i "!choice!"=="M" goto SWITCH_MODE
+if /i "!choice!"=="W" goto WIZARD
+if /i "!choice!"=="E" goto EDIT_PROFILE
 if "%BUILD_MODE%"=="SOURCE" (
-    if /i "%choice%"=="K" goto MENUCONFIG_SELECTION
-    if /i "%choice%"=="I" goto IMPORT_IPK
+    if /i "!choice!"=="K" goto MENUCONFIG_SELECTION
+    if /i "!choice!"=="I" goto IMPORT_IPK
 )
-if /i "%choice%"=="C" goto CLEAN_MENU
-if /i "%choice%"=="A" goto BUILD_ALL
-if /i "%choice%"=="F" (
+if /i "!choice!"=="C" goto CLEAN_MENU
+if /i "!choice!"=="A" goto BUILD_ALL
+if /i "!choice!"=="F" (
     call :CLEAR_MENU_SCREEN
     call :CLI_CHECKSUM_ALL
     pause
     goto MENU
 )
-if /i "%choice%"=="P" (
+if /i "!choice!"=="P" (
     if exist "_packer.bat" (
         start "" "%ComSpec%" /d /c .\_packer.bat --menu-window
     )
@@ -540,7 +539,7 @@ if /i "!choice!"=="Z" (
     call "%~dp0firmware-check.bat" --lang !SYS_LANG!
     goto MENU
 )
-if /i "%choice%"=="S" (
+if /i "!choice!"=="S" (
     if "%BUILD_MODE%"=="SOURCE" goto INVALID
     goto APK_SCANNER_SELECTION
 )
@@ -1368,7 +1367,9 @@ goto MENU
 :INVALID
 echo !L_ERR_INPUT!
 if defined CLI_CMD exit /b 1
-pause
+rem Ошибка и меню читают ввод построчно, чтобы Enter не оставлял байты в stdin.
+set "invalid_continue="
+set /p "invalid_continue=!C_LBL!!L_PRESS_ENTER! !C_RST!"
 goto MENU
 
 :: =========================================================
@@ -1866,6 +1867,9 @@ set "override_file="
 if /i "%base_file%"=="system/docker-compose.yaml" set "override_file=system/podman-compose.yaml"
 if /i "%base_file%"=="system/docker-compose-src.yaml" set "override_file=system/podman-compose-src.yaml"
 if /i "%CONTAINER_EXE%"=="podman" (
+    rem Старый podman-compose читает имя из окружения до разбора -p.
+    if not defined COMPOSE_PROJECT_NAME set "COMPOSE_PROJECT_NAME=routerfw"
+    if /i "%~1"=="-p" set "COMPOSE_PROJECT_NAME=%~2"
     set "ROUTERFW_BIND_RW_SUFFIX=:z"
     set "ROUTERFW_BIND_RO_SUFFIX=:ro,z"
     set "ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z"
@@ -3029,4 +3033,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=0bc19866bd9fc7bfa0bc7e3209fc5fbd
+:: checksum:MD5=58dd59728c7b91b182c36b24fa8acbbf

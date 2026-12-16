@@ -19,7 +19,7 @@ class FirmwareCheckerLaunch(unittest.TestCase):
                    [bash_executable(), "./" + builder])
         menu = "⚡ \x1b[0m".encode()
         exit_prompt = b"Exit the program? (Y/n):\x1b[0m"
-        invalid = b"Input error.\x1b[0m"
+        invalid_continue = b"Press Enter to continue... \x1b[0m"
         child_prompt = b"CHECKER_INPUT:"
         for kind in ("present", "missing", "directory"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory(prefix="routerfw-checker-") as directory:
@@ -47,7 +47,7 @@ class FirmwareCheckerLaunch(unittest.TestCase):
                 if kind == "present":
                     steps.append((child_prompt, "from-builder"))
                 elif bat:
-                    steps.append((invalid, ""))
+                    steps.append((invalid_continue, ""))
                 steps.extend([(menu, "0"), (exit_prompt, "Y")])
                 if bat:
                     proc = run_prompt(command + ["--lang=EN"], cwd=root, env=env, timeout=30,
@@ -61,5 +61,6 @@ class FirmwareCheckerLaunch(unittest.TestCase):
                 self.assertNotRegex(output, r"(?m)\[Z\]\s")
                 self.assertEqual(output.count("CHECKER_MARKER --lang EN from-builder"), int(kind == "present"))
                 self.assertEqual("Input error." in output, kind != "present")
-                self.assertNotIn("Press Enter to continue...", output)
+                self.assertEqual(output.count("Press Enter to continue..."), int(bat and kind != "present"))
+                self.assertNotIn("The syntax of the command is incorrect.", output)
                 self.assertIn("See you soon", output)

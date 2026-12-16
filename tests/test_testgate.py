@@ -24,6 +24,13 @@ with patch.object(sys, "path", [str(MODULE_PATH.parent), *sys.path]):
 
 
 class TestgateTests(unittest.TestCase):
+    def test_wsl_ci_mode_only_adds_the_native_tester_flag(self):
+        normal = testgate.wsl_suite_command("/repo with spaces", "log", "4", "RU", "1")
+        ci = testgate.wsl_suite_command("/repo with spaces", "log", "4", "RU", "1", ci=True)
+        self.assertEqual(ci, normal + ["--ci"])
+        self.assertEqual(normal[-5:], ["testgate", "/repo with spaces", "log", "4", "RU"])
+        self.assertIn('exec bash ./tester.sh "${@:5}"', normal[6])
+
     def test_direct_batch_console_command_matches_only_this_full_path(self):
         batch = r"C:\Lab & tools\testgate.bat"
         direct = r'C:\Windows\System32\cmd.exe /c ""C:\Lab & tools\testgate.bat" "'

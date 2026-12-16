@@ -331,6 +331,18 @@ def main(argv: list[str] | None = None) -> int:
         return _run(argv)
 
 
+def wsl_suite_command(linux_root, log, jobs, locale, compact, *, ci=False):
+    """Use one suite command for terminal and menu callers; CI profile is opt-in."""
+    return [
+        "wsl.exe", "--distribution", WSL_DISTRO, "--exec", "bash", "-lc",
+        'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" SYS_LANG="$4" '
+        f'ROUTERFW_TEST_COMPACT={compact} ROUTERFW_REQUIRE_PYTHON_TESTS=1 '
+        'exec bash ./tester.sh "${@:5}"',
+        "testgate", linux_root, log, jobs, locale,
+        *(["--ci"] if ci else []),
+    ]
+
+
 def _run(argv: list[str] | None) -> int:
     global WSL_DISTRO
     parser = argparse.ArgumentParser(description=text("gate_desc"))
@@ -340,6 +352,8 @@ def _run(argv: list[str] | None) -> int:
                         help=text("gate_help_jobs"))
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                         help=text("gate_help_color"))
+    parser.add_argument("--ci", action="store_true", default=os.environ.get("ROUTERFW_TESTGATE_CI") == "1",
+                        help=text("gate_help_ci"))
     parser.add_argument("--verbose", action="store_true", help=text("gate_help_verbose"))
     parser.add_argument("--menu", action="store_true", help=text("gate_help_menu"))
     parser.add_argument("--no-header", action="store_true", help=argparse.SUPPRESS)
@@ -401,12 +415,8 @@ def _run(argv: list[str] | None) -> int:
     try:
         try:
             linux_root = wsl_repo_path()
-            wsl_command = [
-                "wsl.exe", "--distribution", WSL_DISTRO, "--exec", "bash", "-lc",
-                'cd -- "$1" && ROUTERFW_TEST_JOBS="$3" ROUTERFW_TEST_LOG="$2" SYS_LANG="$4" '
-                f'ROUTERFW_TEST_COMPACT={compact} ROUTERFW_REQUIRE_PYTHON_TESTS=1 exec bash ./tester.sh',
-                "testgate", linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(), suite_jobs, suite_locale,
-            ]
+            wsl_command = wsl_suite_command(linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(),
+                                            suite_jobs, suite_locale, compact, ci=args.ci)
             launch("wsl", wsl_command, suite_environment())
             emit("wsl", text("gate_wsl_start", distro=WSL_DISTRO), ansi=ansi)
         except (OSError, RuntimeError) as error:

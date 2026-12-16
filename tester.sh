@@ -141,11 +141,13 @@ container_smoke() (
         "firmware_output/imagebuilder/$project" "$HOST_OUTPUT_DIR"
     smoke_cleanup() {
         local base
+        local rc=0
         for base in system/docker-compose.yaml system/docker-compose-src.yaml; do
             ROUTERFW_TEST_COMPOSE_BASE="$base" ROUTERFW_TEST_COMPOSE_ARGS="-p $project down --volumes" \
-                bash ./_Builder.sh help || return
+                bash ./_Builder.sh help || rc=$?
         done
         rm -rf -- "firmware_output/imagebuilder/$project" "$HOST_OUTPUT_DIR"
+        return "$rc"
     }
     trap smoke_cleanup EXIT
 
@@ -173,26 +175,26 @@ container_smoke() (
     }
 
     export ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml
-    ROUTERFW_TEST_COMPOSE_ARGS=config bash ./_Builder.sh help
-    ROUTERFW_TEST_COMPOSE_ARGS="-p $project build builder-openwrt" bash ./_Builder.sh help
+    ROUTERFW_TEST_COMPOSE_ARGS="-p $project config" bash ./_Builder.sh help || return
+    ROUTERFW_TEST_COMPOSE_ARGS="-p $project build builder-openwrt" bash ./_Builder.sh help || return
     local command="-p $project run --rm -T builder-openwrt sh -ec '${ib_restore}id; touch /builder_workspace/.routerfw-write-test; touch $ib_output/.routerfw-output-test; getconf GNU_LIBC_VERSION > $ib_output/glibc.txt'"
-    ROUTERFW_TEST_COMPOSE_ARGS="$command" bash ./_Builder.sh help
-    check_smoke_output "firmware_output/imagebuilder/$project/.routerfw-output-test"
+    ROUTERFW_TEST_COMPOSE_ARGS="$command" bash ./_Builder.sh help || return
+    check_smoke_output "firmware_output/imagebuilder/$project/.routerfw-output-test" || return
 
     export HOST_PKGS_DIR="./src_packages/${SELECTED_CONF%.conf}"
     mkdir -p "$HOST_PKGS_DIR"
     export ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose-src.yaml
-    ROUTERFW_TEST_COMPOSE_ARGS=config bash ./_Builder.sh help
-    ROUTERFW_TEST_COMPOSE_ARGS="-p $project build builder-src-openwrt" bash ./_Builder.sh help
+    ROUTERFW_TEST_COMPOSE_ARGS="-p $project config" bash ./_Builder.sh help || return
+    ROUTERFW_TEST_COMPOSE_ARGS="-p $project build builder-src-openwrt" bash ./_Builder.sh help || return
     command="-p $project run --rm -T builder-src-openwrt sh -ec '${src_restore}id; chown build:build /output; sudo -u build sh -ec \"id; echo ok > /output/result.txt; getconf GNU_LIBC_VERSION > /output/glibc.txt\"'"
-    ROUTERFW_TEST_COMPOSE_ARGS="$command" bash ./_Builder.sh help
-    check_smoke_output "$HOST_OUTPUT_DIR/result.txt"
-    test "$(cat "$HOST_OUTPUT_DIR/result.txt")" = ok
+    ROUTERFW_TEST_COMPOSE_ARGS="$command" bash ./_Builder.sh help || return
+    check_smoke_output "$HOST_OUTPUT_DIR/result.txt" || return
+    test "$(cat "$HOST_OUTPUT_DIR/result.txt")" = ok || return 1
     local ib_glibc src_glibc
     ib_glibc=$(awk '/^glibc /{print $2; exit}' "firmware_output/imagebuilder/$project/glibc.txt")
     src_glibc=$(awk '/^glibc /{print $2; exit}' "$HOST_OUTPUT_DIR/glibc.txt")
-    test -n "$ib_glibc" && test -n "$src_glibc"
-    test "$(printf '%s\n%s\n' "$ib_glibc" "$src_glibc" | sort -V | tail -1)" = "$ib_glibc"
+    [[ -n "$ib_glibc" && -n "$src_glibc" ]] || return 1
+    test "$(printf '%s\n%s\n' "$ib_glibc" "$src_glibc" | sort -V | tail -1)" = "$ib_glibc" || return 1
     echo "Modern builder glibc invariant OK: image=$ib_glibc source=$src_glibc"
 )
 export -f container_smoke
@@ -414,9 +416,9 @@ run_check 0 "Runtime Env Override" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdi
 run_check 0 "Runtime WSL Podman Bridge" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; for tool in bash head cut tr sed dirname pwd locale cat find sort awk basename clear mktemp; do real=\$(command -v \"\$tool\" 2>/dev/null || true); [ -n \"\$real\" ] && ln -s \"\$real\" \"\$tmpdir/\$tool\" 2>/dev/null || true; done; printf '%s\n' '#!/bin/sh' 'if [ \"\$1\" = \"-qi\" ] && [ \"\$2\" = \"microsoft\" ] && [ \"\$3\" = \"/proc/version\" ]; then exit 0; fi' 'exec /usr/bin/grep \"\$@\"' >\"\$tmpdir/grep\"; printf '%s\n' '#!/bin/sh' 'case \"\$1\" in' '  info) exit 0 ;;' '  --version) echo \"podman version 5.8.3\"; exit 0 ;;' '  compose) [ \"\$2\" = \"version\" ] && { echo \"Docker Compose version v5.2.0\"; exit 0; } ;;' 'esac' 'exit 1' >\"\$tmpdir/podman.exe\"; chmod +x \"\$tmpdir/grep\" \"\$tmpdir/podman.exe\"; out=\$(PATH=\"\$tmpdir\" ROUTERFW_TEST_MODE= ROUTERFW_RUNTIME=podman ROUTERFW_NO_CLS=1 \"\$tmpdir/bash\" \"$CLI_ROOT/$SH\" help 2>&1); rc=\$?; test \$rc -eq 0 && printf '%s\n' \"\$out\" | \"\$tmpdir/grep\" -F 'podman + podman.exe compose' >/dev/null"
 run_check 0 "Runtime Explicit Failure" "tmpdir=\$(mktemp -d); trap 'rm -rf \"\$tmpdir\"' EXIT; printf '%s\n' '#!/bin/sh' 'exit 1' >\"\$tmpdir/docker\"; cp \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; chmod +x \"\$tmpdir/docker\" \"\$tmpdir/docker.exe\"; out=\$(PATH=\"\$tmpdir:\$PATH\" ROUTERFW_TEST_MODE= bash \"$CLI_ROOT/$SH\" --lang=EN --runtime=docker help 2>&1); rc=\$?; test \$rc -eq 1 && grep -Fq '[ERROR] Docker is unavailable!' <<<\"\$out\" && grep -Eq 'Make sure .*Docker Desktop.* is installed and running[.]' <<<\"\$out\" && ! grep -Eq 'Neither Docker nor Podman|Podman is unavailable|Podman Machine is stopped' <<<\"\$out\""
 run_check 0 "Compose Wrapper Docker" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'docker compose -f system/docker-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
-run_check 0 "Compose Wrapper Podman" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
+run_check 0 "Compose Wrapper Podman" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'COMPOSE_PROJECT_NAME=audit ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]] && [[ \"\$line\" != *'docker-compose.yaml -f system/docker-compose.yaml'* ]]"
 run_check 0 "Compose Wrapper Docker Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'docker-compose -f system/docker-compose.yaml -p audit up builder-openwrt' ]]"
-run_check 0 "Compose Wrapper Podman Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]]"
+run_check 0 "Compose Wrapper Podman Standalone" "log_file=\$(mktemp); trap 'rm -f \"\$log_file\"' EXIT; ROUTERFW_TEST_MODE=1 ROUTERFW_NO_CLS=1 ROUTERFW_RUNTIME=podman ROUTERFW_TEST_COMPOSE_PROVIDER=standalone ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml ROUTERFW_TEST_COMPOSE_ARGS='-p audit up builder-openwrt' ROUTERFW_TEST_COMPOSE_LOG=\"\$log_file\" bash \"$CLI_ROOT/$SH\" help >/dev/null 2>&1; line=\$(head -n 1 \"\$log_file\"); [[ \"\$line\" == 'COMPOSE_PROJECT_NAME=audit ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z podman-compose -f system/docker-compose.yaml -f system/podman-compose.yaml -p audit up builder-openwrt' ]]"
 
 # Проверка BOM
 BOM_CHECK_CMD="

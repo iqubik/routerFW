@@ -292,6 +292,7 @@ write_compose_env_file() {
     {
         printf 'SYS_LANG=%s\n' "${SYS_LANG:-EN}"
         printf 'SELECTED_CONF=%s\n' "${SELECTED_CONF:-}"
+        printf 'COMPOSE_PROJECT_NAME=%s\n' "${COMPOSE_PROJECT_NAME:-}"
         printf 'HOST_OUTPUT_DIR=%s\n' "${HOST_OUTPUT_DIR:-}"
         printf 'HOST_PKGS_DIR=%s\n' "${HOST_PKGS_DIR:-}"
         printf 'HOST_PATCHES_DIR=%s\n' "${HOST_PATCHES_DIR:-}"
@@ -345,12 +346,15 @@ run_compose() {
     if [ -n "${compose_call_timeout:-}" ]; then
         compose_deadline=(timeout --foreground --kill-after=5 "$compose_call_timeout")
     fi
-    local f
+    local f COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-routerfw}"
+    # podman-compose 1.0.x подставляет переменные раньше, чем обрабатывает -p.
+    if [[ "${1:-}" == -p && -n "${2:-}" ]]; then COMPOSE_PROJECT_NAME=$2; fi
     compose_files_for "$base"
     if [ "$CONTAINER_RUNTIME" = "podman" ]; then
         # Windows Compose получает эту часть окружения через --env-file; env ниже нужен нативному Compose.
         local ROUTERFW_BIND_RW_SUFFIX=:z ROUTERFW_BIND_RO_SUFFIX=:ro,z ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z
         env_args=(
+            "COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
             "ROUTERFW_BIND_RW_SUFFIX=:z"
             "ROUTERFW_BIND_RO_SUFFIX=:ro,z"
             "ROUTERFW_BIND_PROFILES_SUFFIX=:ro,z"
@@ -3807,6 +3811,7 @@ clear_menu_screen
                     testgate_color=always
                 fi
                 testgate_cmd=(cmd.exe /d /c call testgate.bat --lang "$SYS_LANG" --color "$testgate_color" --no-header)
+                [[ ${ROUTERFW_TESTGATE_CI:-0} != 1 ]] || testgate_cmd+=(--ci)
             else
                 echo -e "${C_ERR}${L_ERR_INPUT}${C_RST}"
                 sleep 1
@@ -3859,4 +3864,4 @@ clear_menu_screen
             ;;
     esac
 done
-# checksum:MD5=f5143834d2c0ae29fa56a8dbe9d54614
+# checksum:MD5=7d2c353f1ac86c96b9f22f96ca5071ea
