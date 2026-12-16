@@ -23,9 +23,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-      - name: Install ShellCheck and jq
-        run: sudo apt-get update && sudo apt-get install -y shellcheck jq
+      - name: Ensure ShellCheck and jq are available
+        shell: bash
+        run: |
+          if ! shellcheck --version >/dev/null 2>&1 || ! jq --version >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck jq
+          fi
+          shellcheck --version
+          jq --version
       - name: Run local Bash suite (syntax, lint, CLI, packer and unpacker)
+        env:
+          ROUTERFW_TEST_JOBS: '4'
         run: bash ./tester.sh
       - name: Upload Linux tester log
         if: always()
@@ -41,6 +50,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run local Batch suite (CLI, packer and unpacker)
+        env:
+          # Штатный пул Python; модули с общим состоянием остаются последовательными.
+          ROUTERFW_TEST_JOBS: '4'
         run: .\tester.bat
         shell: cmd
       - name: Upload Windows tester log
