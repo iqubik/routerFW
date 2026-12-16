@@ -54,6 +54,7 @@ call :ADD_FILE "system/ib_builder.sh"
 call :ADD_FILE "system/ib_download.py"
 call :ADD_FILE "system/src_builder.sh"
 call :ADD_FILE "system/sb_download_cache.py"
+call :ADD_FILE "system/src_workdir.py"
 call :ADD_FILE "system/src_prebuilt.sh"
 call :ADD_FILE "system/overlay_permissions.sh"
 call :ADD_FILE "system/dockerfile"
@@ -66,6 +67,9 @@ call :ADD_FILE "system/build_queue.ps1"
 call :ADD_FILE "system/import_ipk.ps1"
 call :ADD_FILE "system/apk_scanner.ps1"
 call :ADD_FILE "system/version.env"
+call :ADD_FILE "system/update_install.ps1"
+call :ADD_FILE "system/update_managed.bat.txt"
+call :ADD_FILE "system/update_baseline.bat.tsv"
 call :ADD_FILE "system/check_update.ps1"
 call :ADD_FILE "system/lang/ru.env"
 call :ADD_FILE "system/lang/en.env"
@@ -168,6 +172,9 @@ set "NEW_UNPACKER_FILE=%TEMP_DIR_NAME%\_unpacker.bat"
 md "%FULL_TEMP_DIR%" || goto PACK_TEMP_ERROR
 
 :: === 2. Генерируем ШАПКУ _unpacker.bat ===
+set "RF_PACKAGE_VERSION="
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $m=[Regex]::Matches([IO.File]::ReadAllText('system/version.env'),'(?m)^ROUTERFW_VERSION=([a-zA-Z0-9._-]+)\r?$'); if($m.Count -ne 1){exit 1}; $m[0].Groups[1].Value"`) do set "RF_PACKAGE_VERSION=%%V"
+if not defined RF_PACKAGE_VERSION goto PACK_ERROR
 echo [PACKER] !Packer_Structure!
 
 (
@@ -182,6 +189,14 @@ echo [PACKER] !Packer_Structure!
     echo :: =========================================================
     echo.
     echo call :RFUI_LOAD
+    echo set "RF_PACKAGE_VERSION=!RF_PACKAGE_VERSION!"
+    echo set "RF_REPAIR_CURRENT=0"
+    echo call :RF_CHECK_INSTALL
+    echo set "RF_CHECK_RC=%%errorlevel%%"
+    echo if "%%RF_CHECK_RC%%"=="4" goto RF_RECOVER_INSTALL
+    echo if "%%RF_CHECK_RC%%"=="3" goto RF_UPDATE_INSTALL
+    echo if not "%%RF_CHECK_RC%%"=="0" exit /b 1
+    echo :RF_UNPACK_CURRENT
     echo powershell -NoProfile -Command "if ([Console]::IsOutputRedirected) { Write-Host $env:Unpack_Check } else { Write-Host ('┌' + ('─' * 58) + '┐') -ForegroundColor DarkGray; Write-Host ('  ' + $env:Unpack_Brand) -ForegroundColor Green; Write-Host ('└' + ('─' * 58) + '┘') -ForegroundColor DarkGray; Write-Host ('   ' + $env:Unpack_Check) -ForegroundColor Cyan }"
     echo.
     echo :: Проверка флага первоначальной настройки
@@ -190,6 +205,8 @@ echo [PACKER] !Packer_Structure!
     echo     echo %%Unpack_Personal%%
     echo     set "SKIP_DEFAULTS=1"
     echo ^)
+    echo if "%%ROUTERFW_UPDATE_STAGE%%"=="1" set "SKIP_DEFAULTS=1"
+    echo if "%%RF_REPAIR_CURRENT%%"=="1" set "SKIP_DEFAULTS=1"
     echo.
 ) > "%NEW_UNPACKER_FILE%" || goto PACK_ERROR
 
@@ -258,6 +275,7 @@ for /L %%i in (1,1,%IDX%) do (
 :: 4.2 Дописываем логику распаковки (FOOTER)
 (
     echo.
+    echo if "%%ROUTERFW_UPDATE_STAGE%%"=="1" exit /b 0
     echo :: Создаем флаг ^(если папки нет - создаем^)
     echo if not exist "profiles" md "profiles" 2^>nul
     echo if not exist "profiles\personal.flag" ^(
@@ -278,6 +296,28 @@ for /L %%i in (1,1,%IDX%) do (
     echo for %%%%L in ^(ru fa zh^) do if /i "%%RF_LANG%%"=="%%%%L" set "RF_SELECTED=%%%%L"
     echo for /f "tokens=3,*" %%%%K in ^('findstr /b /c:"::RFUI %%RF_SELECTED%% " "%%~f0"'^) do set "%%%%K=%%%%L"
     echo exit /b
+    echo.
+    echo :RF_CHECK_INSTALL
+    echo powershell -NoProfile -Command "$ErrorActionPreference='Stop'; if($env:ROUTERFW_UPDATE_STAGE -eq '1'){ foreach($path in @('.routerfw-update/pending.json','system/version.env','profiles/personal.flag','_Builder.bat')){ if(Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue){ Write-Error $env:Unpack_CleanFolder; exit 1 } }; exit 0 }; if (Get-Item -LiteralPath '.routerfw-update/pending.json' -Force -ErrorAction SilentlyContinue) { exit 4 }; if ((Get-Item -LiteralPath '_Builder.sh' -Force -ErrorAction SilentlyContinue) -and -not (([IO.File]::Exists('_Builder.bat')) -and ([IO.File]::Exists('_packer.bat')) -and ([IO.File]::Exists('_packer.sh')))) { Write-Error $env:Unpack_WrongPlatform; exit 1 }; $v=Get-Item -LiteralPath 'system/version.env' -Force -ErrorAction SilentlyContinue; if($null -eq $v){ if ((Test-Path -LiteralPath '_Builder.bat') -or (Test-Path -LiteralPath 'profiles/personal.flag')){exit 3}; exit 0 }; if($v.PSIsContainer -or ($v.Attributes -band [IO.FileAttributes]::ReparsePoint)){Write-Error $env:Unpack_CleanFolder; exit 1}; $m=[Regex]::Matches([IO.File]::ReadAllText($v.FullName),'(?m)^ROUTERFW_VERSION=([a-zA-Z0-9._-]+)\r?$'); if($m.Count -ne 1){Write-Error $env:Unpack_CleanFolder; exit 1}; if($m[0].Groups[1].Value -cne $env:RF_PACKAGE_VERSION){exit 3}; exit 0"
+    echo exit /b %%errorlevel%%
+    echo.
+    echo :RF_UPDATE_INSTALL
+    echo set "RF_UPDATE_MODE=apply"
+    echo goto RF_RUN_UPDATE
+    echo.
+    echo :RF_RECOVER_INSTALL
+    echo set "RF_UPDATE_MODE=recover"
+    echo.
+    echo :RF_RUN_UPDATE
+    echo powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $target=[IO.Path]::GetFullPath($PWD.Path).TrimEnd([char]92); $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([char]92); $stage=Join-Path $temp ('routerfw-update-'+[Guid]::NewGuid().ToString('N')); if($stage.StartsWith($target+[char]92,[StringComparison]::OrdinalIgnoreCase)){throw $env:Unpack_CleanFolder}; $rc=1; $created=$false; try{[void](New-Item -ItemType Directory -Path $stage); $created=$true; $entry=Join-Path $stage '_unpacker.bat'; [IO.File]::Copy($env:RF_UNPACK_SELF,$entry); $env:ROUTERFW_UPDATE_STAGE='1'; $env:ROUTERFW_REPAIR='0'; & $entry | Out-Null; if($LASTEXITCODE -ne 0){throw $env:Unpack_DecodeFailed}; $helper=Join-Path $stage 'system/update_install.ps1'; if(-not [IO.File]::Exists($helper)){throw $env:Unpack_CleanFolder}; & $helper -Mode $env:RF_UPDATE_MODE -Target $target; $rc=$LASTEXITCODE}catch{[Console]::Error.WriteLine($_.Exception.Message)}finally{if($created -and $stage.StartsWith($temp+[char]92+'routerfw-update-',[StringComparison]::OrdinalIgnoreCase)){Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}}; exit $rc"
+    echo set "RF_UPDATE_RC=%%errorlevel%%"
+    echo if "%%RF_UPDATE_MODE%%-%%RF_UPDATE_RC%%"=="apply-11" ^(
+    echo     if exist ".routerfw-update\pending.json" exit /b 4
+    echo     if exist "system\version.env" exit /b 1
+    echo     set "RF_REPAIR_CURRENT=1"
+    echo     goto RF_UNPACK_CURRENT
+    echo ^)
+    echo exit /b %%RF_UPDATE_RC%%
     echo.
     echo :DECODE_FILE
     echo     powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; function Md5($p){ $m=[Security.Cryptography.MD5]::Create(); $s=[IO.File]::OpenRead($p); try { $bytes=$m.ComputeHash($s) } finally { $s.Dispose(); $m.Dispose() }; $sb=New-Object Text.StringBuilder; foreach($b in $bytes){ [void]$sb.Append($b.ToString('x2')) }; $sb.ToString() }; $ext='%%~1'; $hash='%%~2'.Trim().ToLowerInvariant(); $self=$env:RF_UNPACK_SELF; if(Test-Path -LiteralPath $ext){ if($hash -and $hash -ne 'unknown'){ $existing=Md5 $ext; if($existing -eq $hash){ exit 0 }; if($env:ROUTERFW_REPAIR -ne '1'){ Write-Host ($env:Unpack_Preserved + ' ' + $ext); exit 0 }; Write-Host ($env:Unpack_Repair + ' ' + $ext); Copy-Item -LiteralPath $ext -Destination ($ext + '.routerfw.bak') -Force -ErrorAction Stop } else { exit 0 } }; Write-Host ($env:Unpack_Recover + ' ' + $ext + ' - md5( ' + $hash + ' )'); $content=Get-Content -LiteralPath $self; $start=$false; $b64=''; foreach($line in $content){ if($line -eq (':: BEGIN_B64_ ' + $ext)){ $start=$true; continue }; if($line -eq (':: END_B64_ ' + $ext)){ $start=$false; break }; if($start){ $b64 += $line.Trim() } }; if(-not $b64){ Write-Error ($env:Unpack_MissingPayload + ' ' + $ext); exit 1 }; $tmp=[IO.Path]::GetTempFileName(); try { [IO.File]::WriteAllBytes($tmp,[Convert]::FromBase64String($b64)); if($hash -and $hash -ne 'unknown'){ $actual=Md5 $tmp; if($actual -ne $hash){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-Error ($env:Unpack_ChecksumMismatch + ' ' + $ext + ' ' + $env:Unpack_Expected + ' ' + $hash + ' ' + $env:Unpack_Actual + ' ' + $actual); exit 1 } }; $dir=Split-Path -Parent $ext; if($dir){ [void](New-Item -ItemType Directory -Force -Path $dir) }; Move-Item -LiteralPath $tmp -Destination $ext -Force; exit 0 } catch { if(Test-Path -LiteralPath $tmp){ Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }; Write-Error $_.Exception.Message; exit 1 }"
@@ -457,4 +497,4 @@ if not exist "%W_DIR%\%W_ID%.ready" (
     > "%W_DIR%\%W_ID%.ready" echo done
 )
 exit /b %W_RC%
-:: checksum:MD5=112578a6cf33d784c4fb169503710b47
+:: checksum:MD5=ba0d6b85fe80c85a606c60c0acf481ac

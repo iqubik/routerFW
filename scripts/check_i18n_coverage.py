@@ -72,7 +72,12 @@ def shell_lines(text):
             # Reads fields from a file, not a user-facing prompt.
             continue
         if re.match(r"^\s*echo\s+powershell\b", line, re.I):
-            sinks = re.split(r"\bWrite-(?:Host|Error|Warning)\s+", line, flags=re.I)[1:]
+            # Audit the nested message arguments, not the surrounding PowerShell code.
+            sinks = re.split(
+                r"\b(?:Write-(?:Host|Error|Warning)|throw)\s+"
+                r"|\[Console\]::(?:Out|Error)\.WriteLine\(\s*",
+                line, flags=re.I,
+            )[1:]
             if sinks and all(re.match(r"\(?\$(?:env:Unpack_\w+|_\.Exception\.Message)\b", s) for s in sinks):
                 continue
         match = SINK.search(line)

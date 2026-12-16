@@ -19,19 +19,27 @@
 
 ```mermaid
 flowchart TD
-    START([_Builder.sh / _Builder.bat]) --> TRAP[清理钩子\nBash trap / Windows 清理\nrelease_locks ALL, rm .docker_tmp]
+    START([_Builder.sh / _Builder.bat]) --> TRAP["Bash: trap EXIT → cleanup_runtime\nSIGINT / SIGTERM → cleanup_interrupt"]
     TRAP --> COLORS[ANSI 颜色\nC_KEY, C_LBL, C_ERR, C_RST...]
     COLORS --> LANG_DET[语言检测\n识别 FA/ZH 本地化标识；RU 加权\nWSL：Get-WinSystemLocale → SYS_LANG]
-    LANG_DET --> LOAD_LANG[load_lang\nsystem/lang/ru.env、en.env、fa.env 或 zh.env → L_*, H_*]
+    LANG_DET --> LOAD_LANG["system/lang: ru.env, en.env, fa.env, zh.env → L_*, H_*"]
     LOAD_LANG --> LANG_OUT[打印识别结果\n分数与判定]
     LANG_OUT --> RUNTIME_PARSE[解析运行时\nROUTERFW_RUNTIME / --runtime / -r\nauto, docker, podman]
     RUNTIME_PARSE --> RUNTIME_RESOLVE{resolve_runtime\nDocker 或 Podman Compose？}
     RUNTIME_RESOLVE --> |否| EXIT_RUNTIME[运行时错误\nread, exit 1]
     RUNTIME_RESOLVE --> |是| DOCKER_CFG{运行时是 Docker？}
-    DOCKER_CFG --> |是| DOCKER_FIX[修正 Docker 凭据配置\n.docker_tmp/config.json\n移除 credsStore/credHelpers]
+    DOCKER_CFG --> |是| DOCKER_FIX["Bash + 原生 Docker：临时 DOCKER_CONFIG\n已有 config.json：主机 python3 去除 auths、credsStore、credHelpers"]
     DOCKER_CFG --> |否| UNPACK_NEED{需要解包？\n首次启动 / 修复 / 缺少核心文件}
     DOCKER_FIX --> UNPACK_NEED
-    UNPACK_NEED --> |是| RUN_UNPACK[_unpacker.sh / _unpacker.bat\n严格检查 MD5/Base64]
+    UNPACK_NEED --> |是| RUN_UNPACK["_unpacker.sh / _unpacker.bat<br/>由解包器选择模式"]
+    MANUAL_UNPACK["直接运行新解包器"] --> UNPACK_ROUTE{"识别安装"}
+    UNPACK_ROUTE --> |未安装| UNPACK_FRESH["安装完整发行包"]
+    UNPACK_ROUTE --> |同一版本| UNPACK_REPAIR["补齐程序文件<br/>personal.flag 保留已有配置"]
+    UNPACK_ROUTE --> |可识别的旧版| UNPACK_UPGRADE["列出程序文件更新计划<br/>有冲突：B 备份并替换，或取消"]
+    UNPACK_UPGRADE --> |无冲突或按 B| UNPACK_APPLY["备份并记录更改<br/>仅追加缺少的 SRC_PREBUILT*"]
+    UNPACK_UPGRADE --> |取消| UNPACK_CANCEL["不作更改"]
+    UNPACK_ROUTE --> |升级未完成| UNPACK_RECOVER["按事务日志完成或回退"]
+    UNPACK_ROUTE --> |无法识别安装或已是较新版本| UNPACK_REJECT["保持安装原样"]
     UNPACK_NEED --> |否| INIT_DIRS
     RUN_UNPACK --> INIT_DIRS["check_dir\nprofiles, custom_files, firmware_output\ncustom_packages, src_packages, custom_patches\n+ imagebuilder/, sourcebuilder/\n+ imagebuilder/<id>, sourcebuilder/<id>"]
     INIT_DIRS --> PATCH_ARCH[patch_architectures\n仅处理缺少 SRC_ARCH 的配置]
@@ -61,8 +69,10 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{是否为 IMAGE 模式？}
     A_MODE --> |否| A_BLOCKED[Source 禁用 build-all\n返回菜单]
-    A_MODE --> |是| A_RUN["日志：firmware_output/.build_logs/<ts>\nBash 并行，受 ROUTERFW_JOBS 限制\nWindows 命令行顺序执行，菜单 A 询问并行数（默认 6）"]
-    A_RUN --> A_WAIT[显示等待动画\n汇总每个配置的结果和耗时]
+    A_MODE --> |是| A_RUN["BAT / SH：并发数<br/>Enter → ROUTERFW_JOBS 或 6；0 → 返回"]
+    A_RUN --> |0| MENU
+    A_RUN --> |1…N| A_PREP["准备 modern / legacy 镜像<br/>firmware_output/.build_logs/"]
+    A_PREP --> A_WAIT["构建中、排队中、每项结果和用时<br/>profiles.tsv"]
     A_WAIT --> MENU
 
     CHOICE --> |K| K_CHECK{是否为 SOURCE 模式？}
@@ -93,8 +103,13 @@ flowchart TD
     CHOICE --> |F| F_RUN[检查全部\n更新解包器文件的 checksum:MD5]
     F_RUN --> MENU
 
-    CHOICE --> |P| P_RUN[运行 _packer.bat / _packer.sh\n打包资源]
+    CHOICE --> |P| P_RUN["_packer.bat / _packer.sh"]
     P_RUN --> MENU
+    CHOICE --> |T| T_RUN["scripts/testgate.bat (Windows / WSL)"]
+    CHOICE --> |Z| Z_RUN["scripts/firmware-check.bat / .sh"]
+    T_RUN & Z_RUN --> MENU
+    T_RUN & Z_RUN --> |启动脚本缺失| TOOL_MISSING["无效操作"]
+    TOOL_MISSING --> MENU
 
     CHOICE --> |S| S_CHECK2{是否为 IMAGE 模式？}
     S_CHECK2 --> |否| MENU
@@ -241,14 +256,15 @@ flowchart TD
     LEGACY --> |现代 src| NEW_SRC["builder-src-openwrt\nUbuntu 24.04"]
 
     OLD_IMG & NEW_IMG --> IB["ib_builder.sh\n卷：cache、ipk-cache\noverlay_files、input_packages"]
-    IB --> IB_STEPS["下载或缓存 SDK\n解压并修正 OpenSSL\n复制 .ipk，设置 ROOTFS/KERNEL\nCUSTOM_KEYS、CUSTOM_REPOS\nmake image 最多两次"]
+    IB --> IB_STEPS["下载或缓存 ImageBuilder\n解压并修正 OpenSSL\n复制 .ipk / .apk，设置 ROOTFS/KERNEL\nCUSTOM_KEYS、CUSTOM_REPOS\nmake image 最多两次"]
     IB_STEPS --> IB_OUT["复制至\nfirmware_output/imagebuilder/<id>/<ts>"]
     IB_OUT --> IB_CHOWN["根据运行时修复所有权\nHOST_OUTPUT_DIR"]
     IB_CHOWN --> BR_END([返回])
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\n卷：workdir、dl-cache、ccache\npatches、overlay_files"]
-    SB --> SB_STEPS["chown；验证上游及精确 Git 提交\nfeeds：配置 SHA256 + 24 小时 TTL\n补丁 → files/ 覆盖层 → hooks.sh 或回滚
-文件 SHA256 与新目录所有权\n仅清空受管理的空目录；生成 .config\n仓库配置使用 SRC_PREBUILT=auto；向导仍使用 off；下载前验证并准备锁定的组件\nauto 只在干净工作目录安全回退；required 遇错误即失败\nmake download；安装所选组件；构建：\n-j1 V=s（如 SRC_CORES=debug）\n-jN（并行，失败后用 debug 重试）"]
+    SB --> SB_CHECK["检查工作树和输入<br/>auto 模式切换钩子或补丁：准备新工作树，保留 dl 和 CCache"]
+    SB_CHECK --> SB_GIT["Git: source-v1 / origin → checkout<br/>src_workdir.py sync → package/custom-imports/<br/>feeds → patches → files/ → hooks.sh"]
+    SB_GIT --> SB_STEPS["make defconfig → Vermagic<br/>SRC_PREBUILT：预设配置 auto，向导 off<br/>按条件检查和准备 GCC / LLVM<br/>required：失败即停止，不回退<br/>make download → make -jN / debug: make -j1 V=s"]
     SB_STEPS --> SB_OUT["复制至\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["根据运行时修复所有权\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"构建成功？"}
@@ -315,13 +331,13 @@ flowchart TD
     K_START([K → run_menuconfig\n配置])
     K_START --> K_GEN[在 firmware_output/sourcebuilder/id/\n生成 _menuconfig_runner.sh]
     K_GEN --> K_RUN[run_compose run\n--rm -it\n运行脚本]
-    K_RUN --> K_RUNNER[必要时 git init/checkout\n加入 src_packages\n准备 .config\nmake menuconfig\nmake defconfig、diffconfig\n→ manual_config]
+    K_RUN --> K_RUNNER["src_workdir.py menu → package/custom-imports/<br/>feeds install -a → .config → make menuconfig<br/>make defconfig → diffconfig.sh → manual_config"]
     K_RUNNER --> K_OUT[退出容器]
     K_OUT --> K_HAVE{存在 manual_config？}
     K_HAVE --> |否| K_CLEAN[rm _menuconfig_runner.sh\n按 Enter]
     K_HAVE --> |是| K_APPLY[是否应用到配置？Y/n]
     K_APPLY --> K_YES{Y?}
-    K_YES --> |是| K_PERL[用 perl 替换配置中的 SRC_EXTRA_CONFIG\nmv manual_config → applied_config_ts.bak]
+    K_YES --> |是| K_PERL[SH: Perl / BAT: PowerShell — 用 替换配置中的 SRC_EXTRA_CONFIG\nmv manual_config → applied_config_ts.bak]
     K_YES --> |否| K_DISC[mv manual_config\n→ discarded_config_ts.bak]
     K_PERL --> K_CLEAN
     K_DISC --> K_CLEAN
@@ -342,4 +358,4 @@ flowchart TD
 | X | custom_patches/<id> 非空 |
 | OI | firmware_output/imagebuilder/<id> 中存在文件 |
 | OS | firmware_output/sourcebuilder/<id> 中存在文件 |
-# checksum:MD5=e6e12ba33fbe2bd1a246a8f0cc802b23
+# checksum:MD5=eee4c8c30100d348f67220997ff49ea7

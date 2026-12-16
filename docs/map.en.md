@@ -1,6 +1,6 @@
 # file: docs\map.en.md
 <p align="center">
-  <a href="map.md"><b>🇷🇺 Русский</b></a> | <b>🇺🇸 English</b>
+  <a href="map.md"><b>🇷🇺 Русский</b></a> | <b>🇺🇸 English</b> | <a href="map.fa.md"><b>فارسی</b></a> | <a href="map.zh.md"><b>简体中文</b></a>
 </p>
 
 ---
@@ -150,7 +150,15 @@ Based on CHANGELOG.md (release tags) and the current source tree. Map update dat
 - **Profiles:** Universal `.conf` (IMAGE_*, SRC_*, shared); PKGS/EXTRA_IMAGE_NAME migration on startup.
 - **Customization:** custom_files, custom_packages, src_packages, custom_patches, hooks.sh.
 - **Forks:** OpenWrt, ImmortalWrt (including mt798x 6.6 branch), multiple IB and vermagic mirrors.
-- **Quality:** current CI runs Linux/Windows testers, Bash syntax, ShellCheck, localization, version, BOM, global-prune guard, packer determinism, and unpacker smoke. It does not run real firmware builds and the current workflow has no separate Docker/Podman container-build smoke jobs.
+- **Quality:** the 4.71 snapshot ran the Linux/Windows testers plus syntax, ShellCheck, localization, version, BOM and packaging checks. The [current CI](https://github.com/iqubik/routerFW/blob/main/.github/workflows/tests.yml) runs separate Windows native/Python jobs, Linux and Docker/Podman smoke jobs. It does not build real firmware.
 
 The map may be updated as new tags, release notes, and CHANGELOG entries appear.
-# checksum:MD5=29fa5cd81af1f66711488f7f4abdb82e
+
+## 4.80 (in development)
+
+The 4.71 snapshot above describes that release. For the development version, see [installation and profile migration](01-introduction.en.md) and [Source Builder settings](04-adv-source-build.en.md).
+
+### Shared Source Builder source cache
+
+`src build` in BAT and SH uses `firmware_output/.sb-download-cache/source-v1`. Each `.tar.gz` is keyed by upstream URL and exact commit; branches and tags are checked against upstream first. Git runs inside the container, not on the host. Profiles share the cache but not their worktrees, feeds, settings or patches. Menuconfig and acceptance runs do not use this cache. Cleaning one profile leaves the cache intact; remove `source-v1` after stopping builds if you need to free disk space.
+# checksum:MD5=94d377cc74ea58a68b41941927f97944

@@ -16,7 +16,7 @@ This lesson will demonstrate a professional approach to building, which is neces
 
 1. **Profile:** create a device profile via Profile Wizard (`.bat` / `.sh` menu).
 2. **Git:** set the repository URL (e.g. immortalwrt-mt798x) and branch in the profile config.
-3. **Base:** place the author’s defconfig into the builder folder as `manual_config`.
+3. **Base:** save the author’s defconfig as `firmware_output/sourcebuilder/<id>/manual_config`.
 4. **Menuconfig:** run the visual package configuration with one menu option.
 5. **Build:** start the build and get the resulting `.bin`.
 6. **AdvBuild:** add your IPK/APK or source packages — they are built with the firmware (see [Lesson 4](04-adv-source-build.en.md)).
@@ -63,7 +63,7 @@ SRC_EXTRA_CONFIG=''
 
 ```
 
-**Rebuilds and upstream changes.** Source Builder keeps a persistent source tree and caches per profile. If `SRC_REPO` changes after that profile has been built, the build stops to avoid mixing unrelated repositories. After verifying the new URL, reset **only that profile's `src-workdir`** using the Source Builder Cleanup Wizard, then rebuild; leave other profiles and caches intact. Changing `SRC_BRANCH` selects the requested Git commit but does not remove untracked files left by previous builds. Feeds are refreshed at least every 24 hours by default even if the main commit does not change; set `SRC_FEEDS_MAX_AGE_HOURS=0` in the profile to force refresh on every run. This does not pin external feed revisions for reproducible builds.
+**Rebuilds and upstream changes.** Each profile has its own worktree, `dl` directory and CCache. Profiles can reuse archives in `firmware_output/.sb-download-cache/`. If `SRC_REPO` changes after that profile has been built, the build stops to avoid mixing unrelated repositories. After verifying the new URL, reset **only that profile's `src-workdir`** using the Source Builder Cleanup Wizard, then rebuild; leave other profiles and caches intact. Changing `SRC_BRANCH` is not a clean build. Untracked files may remain. If the worktree already contains prebuilt tools, Builder checks compatibility with the new commit before reuse. Feeds are refreshed at least every 24 hours by default even if the main commit does not change; set `SRC_FEEDS_MAX_AGE_HOURS=0` in the profile to force refresh on every run. This does not pin external feed revisions for reproducible builds.
 
 #### Step 2: Finding and Preparing the Base Config
 
@@ -145,7 +145,10 @@ Auditing requires a running Docker daemon, which the command checks before build
 
 On Windows, run `scripts\build_and_audit.bat`, `scripts\validate_build.bat`, `scripts\audit_firmware.bat`, or `scripts\acceptance.bat` without arguments to open its menu. Add `--help` for CLI usage. Open the TestGate and source packager menus with `scripts/testgate.bat --menu` and `scripts/package_source_zip.bat --menu`.
 
-In a Git checkout, press `T` in the main menu to start TestGate if its launcher is present in `scripts/`. On Windows and WSL it runs both test suites without building firmware. Full logs are saved under `artifacts/testgate/`; use `scripts/testgate.bat --verbose` to see the details in the terminal. The unpacked release bundle does not include TestGate.
+The main menu in a Git checkout has two developer shortcuts. The release bundle omits both launchers. Without the matching script, Builder treats the key as invalid input.
+
+* `T` runs `scripts/testgate.bat` to check BAT and WSL without building firmware. From WSL this requires `cmd.exe` and a checkout on a Windows drive. Logs go to `artifacts/testgate/`. Run `scripts/testgate.bat --verbose` for details in the terminal. On native Linux run `bash ./scripts/tester.sh` separately for Linux checks only.
+* `Z` opens `scripts/firmware-check.bat` or `scripts/firmware-check.sh` (the SH launcher requires Python 3.10+). Option `1` checks collection metadata against the profile without unpacking the image. Option `2` audits the selected image using Docker. `UNVERIFIED` means insufficient evidence, not a pass.
 
 Or pass a build collection, image and profile through the CLI:
 
@@ -163,4 +166,4 @@ The audit compares effective overlay files with rootfs, installed packages with 
 **Summary:** You have completed a Source Builder workflow using `make defconfig` and a source compilation. It lets the OpenWrt build system resolve configuration dependencies, but it cannot guarantee compatibility of every third-party package or modification. This is a more complete workflow than simply editing `SRC_EXTRA_CONFIG`.
 
 In the next advanced lesson, we will show you how to embed your own files into SourceBuild and how to work with build files and VerMagic.
-# checksum:MD5=cf1f40587b8aab0d96bbd68fbb3a8dc8
+# checksum:MD5=4240bdb9bc74bcfed9789b6d8cb983b4

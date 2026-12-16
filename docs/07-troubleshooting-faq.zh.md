@@ -16,6 +16,10 @@
 <a name="build-limitations"></a>
 ## 构建限制
 
+### Bash：`[ROUTERFW_RUNTIME] error=docker-config`
+
+此错误发生在构建前。启动脚本为原生 `docker` 客户端生成不含镜像仓库凭据的临时配置。若 `${DOCKER_CONFIG:-$HOME/.docker}/config.json` 存在，请用 `command -v python3` 检查本机 Python，并确认配置可读且为合法 JSON 对象。确认 `${TMPDIR:-/tmp}` 可写。请勿删除或公开原始配置。在 WSL 下使用 `docker.exe` 时会跳过此步骤；该错误与构建容器内的 Python 无关。
+
 <a name="source-builder-storage-failure-vs-compilation-error"></a>
 ### Source Builder：区分存储故障和编译错误
 
@@ -71,4 +75,4 @@ make target/linux/install -j1 V=s 2>&1 | tee /tmp/image_build.log
 *   RAX3000M eMMC 安装及 overlay／U-Boot 问题：见[第 6 课](06-rax3000m-emmc-flash.zh.md)。
 
 返回[教程目录](index.zh.md)。
-# checksum:MD5=e341ece0cd3c997e1c620449644592bf
+# checksum:MD5=4529984f0586e4f252d484d22906f652

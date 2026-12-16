@@ -99,6 +99,9 @@ set "TASK_ACTIVE=0"
 set "TASK_SEQ=0"
 set "TASK_WAIT_FAILED="
 set "PARALLEL_PS="
+set "PYTHON_PHASE_DIR="
+set "PYTHON_PHASE_START_FAILED="
+set "PYTHON_PHASE_CMD=$ErrorActionPreference='Stop'; $exe=$env:ROUTERFW_PYTHON_EXE; if(-not $exe -or -not (Test-Path -LiteralPath $exe)){throw 'ROUTERFW_TEST_PYTHON_INVALID'}; $env:ROUTERFW_TEST_COMPACT=$env:TESTER_COMPACT; & $exe -X utf8 -B tests/stream_test_output.py $env:LOG $exe -X utf8 -u -B tests/run_unittest.py; exit $LASTEXITCODE"
 
 echo # tester.bat run %date% %time% > "%LOG%"
 echo. >> "%LOG%"
@@ -124,6 +127,11 @@ set "TEE_LINE=== routerFW Windows test suite ==="
 call :tee
 set "TEE_LINE=" & call :tee
 
+rem На полном прогоне делим восемь слотов: шесть Python, два CLI/PS.
+rem Отфильтрованные и CI native-only запуски сохраняют штатное поведение.
+if "!TESTER_COMPACT!"=="1" if not defined TEST_ARGS if not defined TEST_NATIVE_ONLY if !TESTER_JOBS! GEQ 8 (
+  call :start_python_phase
+)
 rem --- Ожидание: exit 0 ---
 call :run 0 "help" help
 call :run 0 "-h" -h
@@ -212,17 +220,19 @@ rem ВНИМАНИЕ: Ниже исправленные регулярки (од
 call :run_ps 0 "Localization Keys" "$ProgressPreference='SilentlyContinue'; if ( (Compare-Object (gc system/lang/ru.env | Where-Object { $_ -match '^(L_|H_)' } | ForEach-Object { if ($_ -match '^([^=]+)=') { $Matches[1] } }) (gc system/lang/en.env | Where-Object { $_ -match '^(L_|H_)' } | ForEach-Object { if ($_ -match '^([^=]+)=') { $Matches[1] } })).Length -eq 0) { exit 0 } else { exit 1 }"
 call :run_ps 0 "BOM Signature" "$BOM_EXPECTED = @('system/create_profile.ps1', 'system/import_ipk.ps1', 'system/apk_scanner.ps1', 'system/lang/helper.ps1'); $NO_BOM_EXPECTED = @('_Builder.sh', 'system/lang/ru.env', 'README.md'); $errors = 0; function Test-BOM($path) { $bytes = gc $path -Enc Byte -Total 3; return ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF); }; foreach ($f in $BOM_EXPECTED) { if (-not (Test-BOM $f)) { Write-Error ('BOM missing in ' + $f); $errors++; } }; foreach ($f in $NO_BOM_EXPECTED) { if (Test-BOM $f) { Write-Error ('Unexpected BOM in ' + $f); $errors++; } }; exit $errors"
 rem Встроенный Python игнорирует PYTHONUTF8; ключ -X наследуют и процессы пула.
-call :run_ps 0 "Python Regression Suite" "$ErrorActionPreference='Stop'; $exe=$env:ROUTERFW_PYTHON_EXE; if(-not $exe -or -not (Test-Path -LiteralPath $exe)){throw 'ROUTERFW_TEST_PYTHON_INVALID'}; $env:ROUTERFW_TEST_COMPACT=$env:TESTER_COMPACT; & $exe -X utf8 -B tests/stream_test_output.py $env:LOG $exe -X utf8 -u -B tests/run_unittest.py; exit $LASTEXITCODE" live
+if not defined PYTHON_PHASE_DIR (
+  call :run_ps 0 "Python Regression Suite" "%PYTHON_PHASE_CMD%" live
+)
 rem Real CALL sites and routing, with container execution replaced by the compose capture hook.
 call :run_ps 0 "Shell CALL Arguments" "$ErrorActionPreference='Stop'; $repo=(Get-Location).Path; $q=[char]34; $builder=[IO.File]::ReadAllText((Join-Path $repo '_Builder.bat')); $routing=[regex]::Match($builder,'(?ms)^:RUN_COMPOSE\r?\n.*?(?=^:SET_COMPOSE_FILE_ARGS\r?$)').Value; if(-not $routing){throw 'Compose routing not found'}; $cases=@(); foreach($file in (git ls-files -- '*.bat')){if($file -like '_unpacker*'){continue}; $batFile=Join-Path $repo $file; if(-not [IO.File]::Exists($batFile)){continue}; $n=0; foreach($line in [IO.File]::ReadAllLines($batFile)){$n++; if($line -match '(?i)^\s*(rem\b|::)'){continue}; if($line -match '(?i)\bcall\s+:RUN_COMPOSE\b.*?/bin/(?:bash|sh)\s+-c\s+\x22(.*)\x22\s*$'){$cases+=@{Site=$file+':'+$n; Line=$line; Shell=$Matches[1]}}}}; if(-not $cases.Count){throw 'No inline shell CALL sites found'}; $root=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()); $tmp=Join-Path $root ('routerfw-shell-test-'+[guid]::NewGuid().ToString('N')); [void](New-Item -ItemType Directory -Path $tmp); try{$count=0; foreach($case in $cases){foreach($runtime in @('docker','podman')){foreach($plugin in @('0','1')){$log=Join-Path $tmp 'compose.log'; $script=Join-Path $tmp 'test.bat'; Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue; $vars=@('PROFILE_ID=sample','PROJ_NAME=srcbuild_sample','SERVICE_NAME=builder-src-openwrt','COMPOSE_BASE_FILE=system/docker-compose-src.yaml',('CONTAINER_EXE='+$runtime),('COMPOSE_EXE='+$runtime+'-compose'),('COMPOSE_IS_PLUGIN='+$plugin),('ROUTERFW_TEST_COMPOSE_LOG='+$log)); $prefix=@('@echo off','setlocal EnableDelayedExpansion')+@($vars | ForEach-Object {'set '+$q+$_+$q}); $body=($prefix+@($case.Line,'exit /b',$routing)) -join [Environment]::NewLine; [IO.File]::WriteAllText($script,$body,[Text.UTF8Encoding]::new($false)); & $env:ComSpec /d /c ($q+$script+$q); if($LASTEXITCODE -ne 0){throw ('CALL failed: '+$case.Site)}; $actual=[IO.File]::ReadAllText($log).TrimEnd([char]13,[char]10); if($actual -notmatch '/bin/(?:bash|sh) -c \x22(.*)\x22$'){throw ('Shell command lost: '+$case.Site)}; $actualShell=$Matches[1]; $expected=$case.Shell -replace '\x25+',[string][char]37; if($actualShell -cne $expected){throw ('Shell command corrupted: '+$case.Site+' ('+$runtime+', plugin='+$plugin+')'+[Environment]::NewLine+'Expected: '+$expected+[Environment]::NewLine+'Actual: '+$actualShell)}; $count++}}}; Write-Host ('Shell CALL arguments: '+$count+' checks passed across '+$cases.Count+' call sites.')}finally{if(-not ([IO.Path]::GetFullPath($tmp)).StartsWith($root,[StringComparison]::OrdinalIgnoreCase)){throw 'Test cleanup path escaped the temporary directory'}; Remove-Item -LiteralPath $tmp -Recurse -Force}"
 call :run_ps 0 "Version Sync" "$ver=((Get-Content system/version.env | Where-Object { $_ -match '^ROUTERFW_VERSION=' }) -replace '^ROUTERFW_VERSION=','').Trim(); $checks = @((Select-String -Path _Builder.sh -SimpleMatch ('VER_NUM=' + [char]34 + $ver + [char]34)), (Select-String -Path _Builder.bat -SimpleMatch ('set ' + [char]34 + 'VER_NUM=' + $ver + [char]34)), (Select-String -Path README.md -SimpleMatch ('v' + $ver + '+')), (Select-String -Path README.en.md -SimpleMatch ('v' + $ver + '+')), (Select-String -Path docs\\ARCHITECTURE_en.md -SimpleMatch ('Version: ' + $ver + '.')), (Select-String -Path docs\\ARCHITECTURE_ru.md -SimpleMatch ('Версия: ' + $ver + '.'))); if(($checks | Where-Object { $_ }).Count -eq 6){exit 0}else{exit 1}"
 call :run_ps 0 "No Global Docker Prune" "$paths = @('_Builder.sh','_Builder.bat','scripts/tester.sh','scripts/tester.bat') + (Get-ChildItem system -Filter *.sh | ForEach-Object FullName) + (Get-ChildItem system -Filter *.ps1 | ForEach-Object FullName); $pattern = ('(docker(\.exe)?|podman) (network|volume|system) pr' + 'une|run_container .* (network|volume|system) pr' + 'une|\$C_EXE .*system pr' + 'une|%%CONTAINER_EXE%% system pr' + 'une'); $matches = Select-String -Path $paths -Pattern $pattern; if($matches){$matches | ForEach-Object { $_.Path + ': ' + $_.Line }; exit 1} else {exit 0}"
 rem Долгие независимые проверки работают в личных фикстурах или только читают проект.
-rem Python Regression Suite расходует свой бюджет целиком, с ней ничего не совмещаем.
+rem Если Python запущен раньше, оставляем отдельный бюджет для штатных проверок.
 set "PARALLEL_PS=1"
 call :run_ps 0 "Source Builder Post-Build Discovery" "& powershell -NoProfile -ExecutionPolicy Bypass -File tests/test_source_post_build_bat.ps1; exit $LASTEXITCODE"
 call :run_ps 0 "Runtime Env Override" "$ErrorActionPreference='Stop'; Set-Location -LiteralPath $env:CLI_ROOT; $out = cmd /v:on /c 'set ROUTERFW_RUNTIME=podman&& call _Builder.bat help' 2>&1; if(($out -join [Environment]::NewLine) -match 'podman \(TEST MODE\)'){exit 0}else{exit 1}"
-call :run_ps 0 "Worktree Diff Default Yes" "$exe=$env:ROUTERFW_PYTHON_EXE; & $exe -X utf8 -B -m unittest discover -s tests -p test_worktree_tree.py -k DiffOverwritePromptTests; exit $LASTEXITCODE"
+call :run_ps 0 "Worktree Diff Default Yes" "$ErrorActionPreference='Stop'; $exe=$env:ROUTERFW_PYTHON_EXE; if(-not $exe -or -not (Test-Path -LiteralPath $exe)){[Console]::Error.WriteLine('ROUTERFW_TEST_PYTHON_INVALID'); exit 1}; & $exe -X utf8 -B -m unittest discover -s tests -p test_worktree_tree.py -k DiffOverwritePromptTests; exit $LASTEXITCODE"
 call :run_ps 0 "Runtime Explicit Failure" "$ErrorActionPreference='Stop'; Set-Location -LiteralPath $env:CLI_ROOT; $tmp = Join-Path $env:TEMP ('routerfw-test-' + [guid]::NewGuid()); New-Item -ItemType Directory -Path $tmp | Out-Null; try { @('@echo off','exit /b 1') | Set-Content -LiteralPath (Join-Path $tmp 'docker.cmd') -Encoding Ascii; $cmd = 'set ROUTERFW_TEST_MODE=&& set PATH=' + $tmp + ';%PATH%&& call _Builder.bat --runtime=docker help >nul 2>&1'; cmd /v:on /c $cmd; if($LASTEXITCODE -eq 1){exit 0}else{exit 1} } finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }"
 call :run_ps 0 "Compose Wrapper Docker" "$ErrorActionPreference='Stop'; Set-Location -LiteralPath $env:CLI_ROOT; $log = Join-Path $env:TEMP ('routerfw-compose-' + [guid]::NewGuid() + '.log'); try { $cmd = 'set ROUTERFW_TEST_MODE=1&& set ROUTERFW_NO_CLS=1&& set ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml&& set ROUTERFW_TEST_COMPOSE_ARGS=-p audit up builder-openwrt&& set ROUTERFW_TEST_COMPOSE_LOG=' + $log + '&& call _Builder.bat help >nul 2>&1'; cmd /v:on /c $cmd; if($LASTEXITCODE -ne 0){exit 1}; $line = Get-Content -LiteralPath $log -ErrorAction Stop | Select-Object -First 1; if(($line -match '^docker compose -f system/docker-compose\.yaml -p audit up builder-openwrt$') -and ($line -notmatch 'docker-compose\.yaml .*docker-compose\.yaml')){exit 0}else{exit 1} } finally { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }"
 call :run_ps 0 "Compose Wrapper Podman" "$ErrorActionPreference='Stop'; Set-Location -LiteralPath $env:CLI_ROOT; $log = Join-Path $env:TEMP ('routerfw-compose-' + [guid]::NewGuid() + '.log'); try { $cmd = 'set ROUTERFW_TEST_MODE=1&& set ROUTERFW_NO_CLS=1&& set ROUTERFW_RUNTIME=podman&& set ROUTERFW_TEST_COMPOSE_BASE=system/docker-compose.yaml&& set ROUTERFW_TEST_COMPOSE_ARGS=-p audit up builder-openwrt&& set ROUTERFW_TEST_COMPOSE_LOG=' + $log + '&& call _Builder.bat help >nul 2>&1'; cmd /v:on /c $cmd; if($LASTEXITCODE -ne 0){exit 1}; $line = Get-Content -LiteralPath $log -ErrorAction Stop | Select-Object -First 1; if(($line -match '^podman-compose -f system/docker-compose\.yaml -f system/podman-compose\.yaml -p audit up builder-openwrt$') -and ($line -notmatch 'docker-compose\.yaml .*docker-compose\.yaml')){exit 0}else{exit 1} } finally { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }"
@@ -233,6 +243,10 @@ call :run_ps 0 "Build Window Title" "$text = Get-Content -LiteralPath '_Builder.
 call :run_ps 0 "Worktree Diff Helper Diagnostics" "$ErrorActionPreference='Stop'; $t=Get-Content -LiteralPath 'scripts/capture_worktree_diff.bat' -Raw; if($t -notmatch 'Write-Host .*?-ForegroundColor Green'){throw 'Green artifact path output missing'}; if($t -notmatch 'Get-Content -LiteralPath .*?diff-check\.txt.*?-TotalCount 10'){throw 'Whitespace diagnostics preview missing'}; if($t -notmatch 'CHECK_COMMAND_ERROR'){throw 'Git command errors must remain visible'}; exit 0"
 call :run_ps 0 "Worktree Diff Helper ZIP Extension" "$ErrorActionPreference='Stop'; $helper=Get-Content -LiteralPath 'scripts/capture_worktree_diff.bat' -Raw; foreach($eol in @([string][char]10,([string][char]13+[char]10))){$fixture=($helper -replace '\r?\n',$eol); $m=[regex]::Match($fixture,'(?im)^\s*set \x22TEMP_ARCHIVE=(?<path>[^\x22\r\n]+)\x22\r?$'); if(-not $m.Success){exit 1}; if([IO.Path]::GetExtension($m.Groups['path'].Value) -ne '.zip'){exit 1}}; if($helper -notmatch '(?im)publish_worktree_diff\.ps1.*?-Temporary\s+\x22\x25TEMP_ARCHIVE\x25\x22'){exit 1}; if(-not(Test-Path -LiteralPath 'scripts/publish_worktree_diff.ps1')){exit 1}; exit 0"
 call :wait_all
+if defined PYTHON_PHASE_DIR (
+  if not defined TASK_WAIT_FAILED > "!PYTHON_PHASE_DIR!\native.done" echo done
+  call :finish_python_phase
+)
 set "TEE_LINE=" & call :tee
 if exist "%TASK_DIR%\timings" (
   set "TEE_LINE=Slowest checks (up to 5):" & call :tee
@@ -281,6 +295,81 @@ if defined TEST_ARGS (
 )
 rem Сохраняем кавычки на обоих этапах: edit "   " проверяет пробелы, а не запуск без ID.
 call :enqueue_run "%EXPECT%" "%LABEL%" %3 %4 %5 %6 %7 %8 %9
+exit /b 0
+
+:start_python_phase
+set "PYTHON_PHASE_DIR=%TASK_DIR%\python"
+mkdir "!PYTHON_PHASE_DIR!" >nul 2>&1
+if errorlevel 1 (
+  set "PYTHON_PHASE_DIR="
+  exit /b 0
+)
+set "PYTHON_PHASE_JOBS=!TESTER_JOBS!"
+set "PYTHON_WORKER_HEADER=@echo off"
+set "PYTHON_WORKER_STATUS=echo"
+set "PYTHON_WORKER_DONE=echo done"
+(
+  echo !PYTHON_WORKER_HEADER!
+  echo setlocal DisableDelayedExpansion
+  echo set "LOG=!PYTHON_PHASE_DIR!\full.log"
+  echo set "ROUTERFW_TEST_JOBS=!PYTHON_PHASE_JOBS!"
+  echo set "ROUTERFW_TEST_NATIVE_DONE=!PYTHON_PHASE_DIR!\native.done"
+  echo set "PHASE_START=%%TIME%%"
+  echo powershell -NoProfile -Command "%%PYTHON_PHASE_CMD%%" ^<nul ^> "!PYTHON_PHASE_DIR!\1.out" 2^>^&1
+  echo set "PHASE_RC=%%ERRORLEVEL%%"
+  echo ^> "!PYTHON_PHASE_DIR!\1.rc" !PYTHON_WORKER_STATUS! %%PHASE_RC%%;%%PHASE_START%%;%%TIME%%
+  echo ^> "!PYTHON_PHASE_DIR!\1.done" !PYTHON_WORKER_DONE!
+) > "!PYTHON_PHASE_DIR!\run.cmd"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0..\tests\start_batch_phase.ps1" -TaskDir "!PYTHON_PHASE_DIR!" >"!PYTHON_PHASE_DIR!\launch.out" 2>&1
+if errorlevel 1 set "PYTHON_PHASE_START_FAILED=1"
+set "TESTER_JOBS=2"
+set "LABEL=Python Regression Suite"
+echo --- Check: !LABEL! ---
+exit /b 0
+
+:finish_python_phase
+set "LABEL=Python Regression Suite"
+>> "!LOG!" echo --- Check: !LABEL! ---
+set "GOT=1"
+set "TEST_STARTED=!TIME!"
+set "TEST_FINISHED=!TEST_STARTED!"
+rem Если воркер застрял, отдельный интервал ожидания конечен; его лог не удаляем.
+if defined PYTHON_PHASE_START_FAILED (
+  type "!PYTHON_PHASE_DIR!\launch.out" >"!TEMP_OUT!"
+  cmd /d /c exit 1
+) else (
+  powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0..\tests\wait_batch_jobs.ps1" -TaskDir "!PYTHON_PHASE_DIR!" -First 1 -Count 1 -TimeoutMs 240000 -StopOwnedPhaseOnTimeout >"!TEMP_OUT!" 2>&1
+)
+if errorlevel 1 (
+  set "TASK_WAIT_FAILED=1"
+  set "TEE_LINE=[FAIL] !LABEL!: !PYTHON_PHASE_DIR!" & call :tee
+  type "!TEMP_OUT!"
+  type "!TEMP_OUT!" >> "!LOG!"
+) else (
+  if exist "!PYTHON_PHASE_DIR!\1.rc" if exist "!PYTHON_PHASE_DIR!\full.log" if exist "!PYTHON_PHASE_DIR!\1.out" (
+    for /f "usebackq tokens=1-3 delims=;" %%A in ("!PYTHON_PHASE_DIR!\1.rc") do (
+      set "GOT=%%A"
+      set "TEST_STARTED=%%B"
+      set "TEST_FINISHED=%%C"
+    )
+  )
+)
+if exist "!PYTHON_PHASE_DIR!\1.out" type "!PYTHON_PHASE_DIR!\1.out"
+set "PYTHON_PHASE_BYTES=0"
+if exist "!PYTHON_PHASE_DIR!\full.log" for %%F in ("!PYTHON_PHASE_DIR!\full.log") do set "PYTHON_PHASE_BYTES=%%~zF"
+if not "!PYTHON_PHASE_BYTES!"=="0" (
+  type "!PYTHON_PHASE_DIR!\full.log" >> "!LOG!"
+) else if exist "!PYTHON_PHASE_DIR!\1.out" (
+  type "!PYTHON_PHASE_DIR!\1.out" >> "!LOG!"
+)
+if "!GOT!"=="0" (
+  set "TEE_LINE=[OK] !LABEL!" & call :tee
+  set /a PASS+=1
+) else (
+  set "TEE_LINE=[FAIL] !LABEL! ^(expected exit 0, got !GOT!^)" & call :tee
+  set /a FAIL+=1
+)
+call :report_time "!TEST_STARTED!" "!TEST_FINISHED!"
 exit /b 0
 
 :run_ps

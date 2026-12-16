@@ -2,6 +2,13 @@
 rem file: _Builder.bat
 rem CLI: --lang=RU, EN, FA, ZH или -l RU, EN, FA, ZH — язык. [ib|src] — режим. build[b], build-all[a|all], edit[e], menuconfig[k], import[i], wizard[w], clean[c], help[-h|--help]. Примеры: --lang=EN build 1, ib build 1.
 
+setlocal DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
+if exist ".routerfw-update\pending.json" (
+    echo [UPDATE_PENDING] _unpacker.bat 1>&2
+    exit /b 4
+)
+
 set "VER_NUM=4.80"
 
 setlocal enabledelayedexpansion
@@ -278,6 +285,7 @@ if not exist "system\lang\ru.env" set "NEED_UNPACKER=1"
 if not defined ROUTERFW_TEST_MODE if "%NEED_UNPACKER%"=="1" if exist _unpacker.bat (
     echo !L_INIT_UNPACK!
     call _unpacker.bat
+    if errorlevel 1 exit /b !errorlevel!
     call :SELECT_LANGUAGE_DICTIONARY
 )
 rem Do not invoke an older unpacker just because an optional locale is absent.
@@ -720,6 +728,13 @@ goto MENU
 
 :BUILD_ALL
 call :CLEAR_MENU_SCREEN
+rem Массовая сборка не должна использовать один проект изолированной приёмки.
+if defined ROUTERFW_ACCEPTANCE_PROJECT (
+    echo [ERROR] !L_IB_BATCH_ACCEPTANCE_CONFLICT! 1>&2
+    if defined CLI_CMD exit /b 1
+    pause
+    goto MENU
+)
 if "%BUILD_MODE%"=="SOURCE" (
     echo.
     echo !L_WARN_MASS!
@@ -1436,7 +1451,7 @@ echo   edit, e                       [id]                   !L_CLI_DESC_EDIT!
 echo   menuconfig, k                 ^<id^>                 !L_CLI_DESC_MENUCONFIG!
 echo   import, i                     ^<id^>                 !L_CLI_DESC_IMPORT!
 echo   wizard, w                                            !L_CLI_DESC_WIZARD!
-echo   clean, c                      [1-6/1-3] [id/All]     !L_CLI_DESC_CLEAN!
+echo   clean, c                      [1-6/1-3] [id/A]     !L_CLI_DESC_CLEAN!
 echo   state, s                                             !L_CLI_DESC_STATE!
 echo   check-all                                            !L_CLI_DESC_CHKSUM_ALL!
 echo   check-clear                   [id/All]               !L_CLI_DESC_CHKSUM_CLEAR!
@@ -2274,15 +2289,6 @@ echo cd /home/build/openwrt >> "%RUNNER_SCRIPT%"
 echo # BEGIN MENUCONFIG WORKDIR >> "%RUNNER_SCRIPT%"
 echo source /routerfw-lang/helper.sh >> "%RUNNER_SCRIPT%"
 echo hui_init "$SYS_LANG" build >> "%RUNNER_SCRIPT%"
-echo exec 9^<. >> "%RUNNER_SCRIPT%"
-echo flock -n 9 ^|^| { echo "[SOURCE ERROR] $(hui Sb_InUse)" ^>^&2; exit 1; } >> "%RUNNER_SCRIPT%"
-echo [ -f Makefile ] ^|^| { >> "%RUNNER_SCRIPT%"
-echo     other=$(find . -mindepth 1 -maxdepth 1 -not -name dl -print -quit) ^|^| exit 1 >> "%RUNNER_SCRIPT%"
-echo     if [ -n "$other" ]; then >> "%RUNNER_SCRIPT%"
-echo         echo "[SOURCE SAFETY] $(hui Sb_OriginHint)" ^>^&2 >> "%RUNNER_SCRIPT%"
-echo         exit 1 >> "%RUNNER_SCRIPT%"
-echo     fi >> "%RUNNER_SCRIPT%"
-echo } >> "%RUNNER_SCRIPT%"
 echo # END MENUCONFIG WORKDIR >> "%RUNNER_SCRIPT%"
 echo # Save the existing worktree configuration. Menuconfig never commits it directly. >> "%RUNNER_SCRIPT%"
 echo ORIGINAL_CONFIG_TMP=$(mktemp /tmp/routerfw-menuconfig-config.XXXXXX) >> "%RUNNER_SCRIPT%"
@@ -2305,35 +2311,8 @@ echo sed 's/\r$//' "/profiles/$CONF_FILE" ^| sed '1s/^\xEF\xBB\xBF//' ^> /tmp/en
 echo source /tmp/env.sh >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
 
-echo # --- 2. Check Git State --- >> "%RUNNER_SCRIPT%"
-echo if [ -f "Makefile" ]; then >> "%RUNNER_SCRIPT%"
-echo     echo '[GIT] Makefile' >> "%RUNNER_SCRIPT%"
-echo else >> "%RUNNER_SCRIPT%"
-echo     printf '[GIT] %%s\n' '!L_MC_INIT_GIT!' >> "%RUNNER_SCRIPT%"
-echo     echo "[GIT] SRC_REPO=$SRC_REPO" >> "%RUNNER_SCRIPT%"
-echo     echo "[GIT] SRC_BRANCH=$SRC_BRANCH" >> "%RUNNER_SCRIPT%"
-echo     git config --global --add safe.directory /home/build/openwrt >> "%RUNNER_SCRIPT%"
-echo     git init >> "%RUNNER_SCRIPT%"
-echo     git remote add origin "$SRC_REPO" >> "%RUNNER_SCRIPT%"
-echo     git fetch origin "$SRC_BRANCH" >> "%RUNNER_SCRIPT%"
-echo     git checkout -f "FETCH_HEAD" >> "%RUNNER_SCRIPT%"
-echo     git reset --hard "FETCH_HEAD" >> "%RUNNER_SCRIPT%"
-echo     ./scripts/feeds update -a >> "%RUNNER_SCRIPT%"
-echo     ./scripts/feeds install -a >> "%RUNNER_SCRIPT%"
-echo fi >> "%RUNNER_SCRIPT%"
+echo python3 -B /src_workdir.py menu "$SRC_REPO" "$SRC_BRANCH" /input_packages >> "%RUNNER_SCRIPT%"
 echo. >> "%RUNNER_SCRIPT%"
-
-echo # --- 2.5 Inject Custom Packages --- >> "%RUNNER_SCRIPT%"
-echo if [ -d "/input_packages" ] ^&^& [ -n "$(ls -A /input_packages 2>/dev/null)" ]; then >> "%RUNNER_SCRIPT%"
-echo     printf '[PKG] %%s\n' '!L_MC_CUSTOM_PACKAGES!' >> "%RUNNER_SCRIPT%"
-echo     mkdir -p package/custom-imports >> "%RUNNER_SCRIPT%"
-echo     cp -rf /input_packages/* package/custom-imports/ >> "%RUNNER_SCRIPT%"
-echo     # Глубокая очистка индексов >> "%RUNNER_SCRIPT%"
-echo     rm -rf tmp/.packageinfo >> "%RUNNER_SCRIPT%"
-echo     rm -rf tmp/.targetinfo >> "%RUNNER_SCRIPT%"
-echo     # Команда для переиндексации >> "%RUNNER_SCRIPT%"
-echo     ./scripts/feeds install -a >> "%RUNNER_SCRIPT%"
-echo fi >> "%RUNNER_SCRIPT%"
 
 echo # --- 3. Prepare Configuration --- >> "%RUNNER_SCRIPT%"
 echo printf '[CONFIG] %%s\n' '!L_MC_PREPARE!' >> "%RUNNER_SCRIPT%"
@@ -2437,8 +2416,8 @@ echo     /bin/bash >> "%RUNNER_SCRIPT%"
 echo fi >> "%RUNNER_SCRIPT%"
 echo !L_K_LAUNCH!
 echo.
-:: FIX: Smart Chown (оптимизация запуска) + Security Opt
-set "HOST_PKGS_DIR=./src_packages/%PROFILE_ID%" && set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml" && call :RUN_COMPOSE -p %PROJ_NAME% run --build --rm -it %SERVICE_NAME% /bin/bash -c "if [ -d /home/build/openwrt/.git ] && [ x$(stat -c %%%%U /ccache 2>/dev/null) = xbuild ]; then echo '[INIT] Permissions OK'; else echo '[INIT] Fixing permissions (Slow)...'; chown -R build:build /home/build/openwrt /ccache; fi && chown build:build /output && tr -d '\r' < /output/_menuconfig_runner.sh > /tmp/r.sh && chmod +x /tmp/r.sh && sudo -E -u build bash /tmp/r.sh"
+:: Вход контейнера сначала держит lock рабочего дерева, потом проверяет права.
+set "HOST_PKGS_DIR=./src_packages/%PROFILE_ID%" && set "COMPOSE_BASE_FILE=system/docker-compose-src.yaml" && call :RUN_COMPOSE -p %PROJ_NAME% run --build --rm -it %SERVICE_NAME% /bin/bash /src_builder.sh --menuconfig
 set "MENUCONFIG_RUN_STATUS=!errorlevel!"
 if not "!MENUCONFIG_RUN_STATUS!"=="0" (
     if exist "%RUNNER_SCRIPT%" del "%RUNNER_SCRIPT%"
@@ -3059,4 +3038,4 @@ exit /b
 ::PSPROFILESTATE:    [Console]::Error.WriteLine(('[STATE-PROFILE] scan-total={0:N1}ms profiles={1}' -f $clock.Elapsed.TotalMilliseconds, $profiles.Length))
 ::PSPROFILESTATE:}
 ::PSPROFILESTATE:END
-:: checksum:MD5=8a568ce97e1c1c1a865a2a170572a087
+:: checksum:MD5=183c0a149885777beed14800cf77616c

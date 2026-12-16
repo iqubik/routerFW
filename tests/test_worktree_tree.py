@@ -193,13 +193,17 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
                 item = root / relative
                 item.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / relative, item)
-            (root / ".gitignore").write_text("/diff.zip\n/artifacts/\n")
+            shutil.copyfile(REPO / ".gitignore", root / ".gitignore")
             probe = root / "probe.txt"
             probe.write_text("before\n")
             for args in (["init", "-q"], ["add", "."],
                          ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                           "commit", "-qm", "base"]):
                 subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            backup = root / ".routerfw-update/txn-001/backup/profiles/demo.conf"
+            backup.parent.mkdir(parents=True)
+            backup.write_bytes(b"UPDATE_BACKUP_MUST_NOT_BE_SHARED")
+            (root / "system/version.env.routerfw.bak").write_bytes(b"REPAIR_BACKUP_MUST_NOT_BE_SHARED")
             latest = root / "diff.zip"
             latest.write_bytes(b"old")
             probe.write_text("after  \n")
@@ -228,6 +232,11 @@ class DiffCaptureEndToEndTests(unittest.TestCase):
             self.assertIn(hashlib.sha256(payload).hexdigest().upper().encode(), result.stdout)
             with zipfile.ZipFile(fresh) as z:
                 patch = z.read("diff.patch")
+                # WORKTREE_TREE.md по контракту показывает пути, но не содержимое.
+                self.assertNotIn(b".routerfw-update", patch)
+                self.assertNotIn(b".routerfw.bak", patch)
+                self.assertNotIn(b"UPDATE_BACKUP_MUST_NOT_BE_SHARED", patch)
+                self.assertNotIn(b"REPAIR_BACKUP_MUST_NOT_BE_SHARED", patch)
                 self.assertIn(b"+after", patch)
                 self.assertIn(b"+added", patch)
                 self.assertIn(b"b/empty.txt", patch)

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -79,3 +80,61 @@ class BatchWaitTests(unittest.TestCase):
                     for token in (b"whitespace-edit", b"whitespace-build", b"marker0"):
                         self.assertEqual(native.count(token), 1, native)
                         self.assertEqual(p.stdout.count(token), int(compact == "0"), p.stdout)
+
+    def test_async_python_phase_overlaps_cli_and_preserves_failure(self):
+        with tempfile.TemporaryDirectory() as work:
+            scratch = Path(work)
+            paths = ("tests/wait_batch_jobs.ps1", "tests/start_batch_phase.ps1",
+                     "tests/stream_test_output.py",
+                     "scripts/python_runtime.bat", "system/version.env",
+                     *(f"system/lang/{lang}.env" for lang in ("ru", "en", "fa", "zh")))
+            for item in paths:
+                to = scratch / item
+                to.parent.mkdir(parents=True, exist_ok=True)
+                to.write_bytes((ROOT / item).read_bytes())
+            source = (ROOT / "scripts/tester.bat").read_text(encoding="utf-8")
+            declarations = ("call :run ", "call :run_env ", "call :run_ps ")
+            keep = ('call :run 0 "help" ', 'call :run_ps 0 "Python Regression Suite" ')
+            lines = [line for line in source.splitlines()
+                     if not line.lstrip().startswith(declarations) or line.lstrip().startswith(keep)]
+            (scratch / "scripts/tester.bat").write_bytes(("\r\n".join(lines) + "\r\n").encode())
+            (scratch / "_Builder.bat").write_bytes(
+                b'@echo off\r\n"%ROUTERFW_PYTHON_EXE%" -B "%ROUTERFW_FIXTURE_ROOT%\\tests\\cli_handshake.py"\r\n'
+                b'exit /b %ERRORLEVEL%\r\n'
+            )
+            handshake = (
+                "import os, time\n"
+                "from pathlib import Path\n"
+                "root = Path(os.environ['ROUTERFW_FIXTURE_ROOT'])\n"
+                "def meet(ours, theirs):\n"
+                "    (root / ours).touch()\n"
+                "    deadline = time.monotonic() + 8\n"
+                "    while not (root / theirs).exists():\n"
+                "        assert time.monotonic() < deadline, 'Both phases must start together'\n"
+                "        time.sleep(0.015)\n"
+            )
+            (scratch / "tests/cli_handshake.py").write_text(
+                handshake + "meet('cli.ready', 'python.ready')\n", encoding="utf-8")
+            (scratch / "tests/run_unittest.py").write_text(
+                handshake + "assert os.environ['ROUTERFW_TEST_JOBS'] == '8'\n"
+                "assert not Path(os.environ['ROUTERFW_TEST_NATIVE_DONE']).exists()\n"
+                "meet('python.ready', 'cli.ready')\n"
+                "print('[UNIT TIME] 1 ms | test_probe.TestProbe.test_once')\n"
+                "print('async-python-marker')\n"
+                "raise SystemExit(23)\n", encoding="utf-8")
+            log = scratch / "tester.log"
+            env = dict(os.environ, ROUTERFW_TEST_LOG=str(log), ROUTERFW_TEST_JOBS="8",
+                       ROUTERFW_TEST_COMPACT="1", ROUTERFW_PYTHON_EXE=sys.executable,
+                       ROUTERFW_FIXTURE_ROOT=work)
+            result = subprocess.run(["cmd.exe", "/d", "/c", "scripts\\tester.bat"],
+                                    cwd=scratch, env=env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result)
+            full = log.read_bytes()
+            for output in (result.stdout, full):
+                for token in (b"async-python-marker", b"[OK] help", b"[FAIL] Python Regression Suite",
+                              b"got 23", b"[ROUTERFW_TEST_SUMMARY v1] pass=1 fail=1"):
+                    self.assertEqual(output.count(token), 1, (token, output))
+                self.assertEqual(output.count(b"[TIME]"), 2, output)
+            self.assertNotIn(b"[UNIT TIME]", result.stdout)
+            self.assertEqual(full.count(b"[UNIT TIME]"), 1, full)

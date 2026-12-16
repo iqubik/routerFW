@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$TaskDir,
     [Parameter(Mandatory = $true)][ValidateRange(1, 2147483639)][int]$First,
     [Parameter(Mandatory = $true)][ValidateRange(1, 8)][int]$Count,
-    [ValidateRange(0, 120000)][int]$TimeoutMs = 120000
+    [ValidateRange(0, 240000)][int]$TimeoutMs = 120000,
+    [switch]$StopOwnedPhaseOnTimeout
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,18 @@ while ($true) {
     if ($remaining -le 0) {
         $names = $pending | ForEach-Object { [IO.Path]::GetFileName($_) }
         [Console]::Error.WriteLine('[TESTGATE] Batch worker deadline; missing: ' + ($names -join ', '))
+        if ($StopOwnedPhaseOnTimeout) {
+            try {
+                # Never terminate a process that merely reused the recorded PID.
+                $receipt = Get-Content -LiteralPath (Join-Path $TaskDir 'worker.json') -Raw | ConvertFrom-Json
+                $worker = Get-Process -Id ([int]$receipt.processId) -ErrorAction SilentlyContinue
+                if ($worker -and $worker.StartTime.ToUniversalTime().Ticks.ToString() -ceq $receipt.started) {
+                    & "$env:SystemRoot\System32\taskkill.exe" /pid $worker.Id /t /f
+                }
+            } catch {
+                [Console]::Error.WriteLine($_.Exception.Message)
+            }
+        }
         exit 1
     }
     # Thread.Sleep не зависит от того, перенаправлен ли stdin в TestGate.

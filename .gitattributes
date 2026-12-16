@@ -6,6 +6,8 @@
 *.cmd -text
 system/lang/*.env text eol=lf
 system/version.env text eol=lf
+system/update_managed.*.txt text eol=lf
+system/update_baseline.*.tsv text eol=lf
 
 # Windows-документы: CRLF
 *.md  text eol=crlf

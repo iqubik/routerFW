@@ -46,6 +46,111 @@ python3() {
         if expected is not None:
             self.assertEqual(result.stdout.strip().splitlines(), expected)
 
+    def test_warm_cross_only_reapplies_settings_to_current_package_config(self):
+        self.run_fixture(r"""
+mkdir -p .routerfw-prebuilt-build/cross
+printf '%s\n' 'CONFIG_ARCH="aarch64"' 'CONFIG_PACKAGE_old=y' > .routerfw-prebuilt-build/original
+printf '%s\n' 'CONFIG_ARCH="aarch64"' 'CONFIG_PACKAGE_new=y' > .config
+# Заглушаем внешнюю подготовку, но проверяем реальное чтение полей,
+# сравнение ABI и последовательность вызовов для повторной сборки.
+source_prebuilt_build_inputs() { :; }
+python3() { printf '\narchive.tar.zst\n%s\n\n\n' 'fixture-digest'; }
+source_prebuilt_toolchain() {
+    [[ $2 == archive.tar.zst ]] && grep -Fxq 'CONFIG_PACKAGE_new=y' "$1/../original" &&
+        printf '%s\n' CONFIG_EXTERNAL_TOOLCHAIN=y >> .config
+}
+source_prebuilt_config_check() { [[ $3 == cross ]]; }
+source_prebuilt_resume
+grep -Fxq 'CONFIG_PACKAGE_new=y' .routerfw-prebuilt-build/config
+grep -Fxq 'CONFIG_EXTERNAL_TOOLCHAIN=y' .routerfw-prebuilt-build/config
+! grep -Fq 'CONFIG_PACKAGE_old=' .routerfw-prebuilt-build/config
+[[ -z $SRC_PREBUILT_LLVM_FILE && -z $SRC_PREBUILT_HOST_IMAGE ]]
+printf '%s\n' 'CONFIG_ARCH="mips"' > .config
+if source_prebuilt_resume; then exit 1; fi
+grep -Fxq 'CONFIG_ARCH="mips"' .config
+""", expected=["[PREBUILT] Verified build tools reused."])
+
+    def test_only_exact_vermagic_edit_can_keep_cross_toolchain(self):
+        self.run_fixture(r"""
+git init -q
+git config user.name Fixture
+git config user.email fixture@localhost
+git config core.autocrlf false
+mkdir -p include toolchain patches/include
+printf '%s\n' 'unchanged' > toolchain/recipe.mk
+printf '%s\n' 'src-git packages https://git.openwrt.org/feed/packages.git' > feeds.conf.default
+printf '\t%s\n' "grep '=[ym]' "'$(LINUX_DIR)/.config.set | LC_ALL=C sort | $(MKHASH) md5 > $(LINUX_DIR)/.vermagic' > include/kernel-defaults.mk
+git add .
+git commit -qm fixture
+SOURCE_COMMIT=$(git rev-parse HEAD)
+HOOKS_EXECUTED=0
+ROUTERFW_PATCH_SOURCE=$PWD/patches
+cp include/kernel-defaults.mk include/kernel-defaults.mk.bak
+sed -i 's/$(MKHASH) md5/echo 60d938adcb727697d3015e4285d4c290/' include/kernel-defaults.mk
+sed -i 's|https://git.openwrt.org/feed/|https://github.com/openwrt/|' feeds.conf.default
+cp include/kernel-defaults.mk patches/include/kernel-defaults.mk
+source_prebuilt_build_inputs "" "" official-cross
+status=0
+source_prebuilt_build_inputs host "" official-cross || status=$?
+[[ $status == 21 ]]
+status=0
+source_prebuilt_build_inputs "" llvm official-cross || status=$?
+[[ $status == 23 ]]
+if source_prebuilt_build_inputs "" llvm ""; then exit 1; fi
+HOOKS_EXECUTED=1
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+HOOKS_EXECUTED=0
+git update-index --assume-unchanged toolchain/recipe.mk
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+git update-index --no-assume-unchanged toolchain/recipe.mk
+git update-index --skip-worktree toolchain/recipe.mk
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+git update-index --no-skip-worktree toolchain/recipe.mk
+touch toolchain/extra.mk
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+rm toolchain/extra.mk
+git add include/kernel-defaults.mk
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+git reset -q HEAD -- include/kernel-defaults.mk
+if [[ $(git config core.filemode) == true ]]; then
+    chmod +x include/kernel-defaults.mk
+    if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+    chmod -x include/kernel-defaults.mk
+    mv include/kernel-defaults.mk real-kernel.mk
+    ln -s ../real-kernel.mk include/kernel-defaults.mk
+    if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+    rm include/kernel-defaults.mk
+    mv real-kernel.mk include/kernel-defaults.mk
+fi
+printf '# different build effect\n' >> include/kernel-defaults.mk
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+sed -i '$d' include/kernel-defaults.mk
+printf '# different compiler recipe\n' >> toolchain/recipe.mk
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+git restore toolchain/recipe.mk
+touch patches/another-input
+if source_prebuilt_build_inputs "" "" official-cross; then exit 1; fi
+""")
+
+    def test_auto_compiler_retry_drops_both_unselected_llvm_fields(self):
+        self.run_fixture(r"""
+PREBUILT_MODE=auto
+source_prebuilt_platform() { PREBUILT_ORIGIN=https://example.invalid; }
+source_prebuilt_resolve() {
+    SRC_PREBUILT_TOOLCHAIN_FILE=official-cross
+    SRC_PREBUILT_TOOLCHAIN_SHA256=official-cross-sha
+    SRC_PREBUILT_LLVM_FILE=official-llvm
+    SRC_PREBUILT_LLVM_SHA256=official-llvm-sha
+}
+source_prepare_prebuilt() {
+    [[ -z "$SRC_PREBUILT_LLVM_FILE" ]] || return 23
+    [[ -z "$SRC_PREBUILT_LLVM_SHA256" &&
+       "$SRC_PREBUILT_TOOLCHAIN_FILE" == official-cross &&
+       "$SRC_PREBUILT_TOOLCHAIN_SHA256" == official-cross-sha ]]
+}
+source_prebuilt_select_and_prepare
+""")
+
     def test_signed_manifest_row_requires_unique_name_and_exact_digest(self):
         self.run_fixture("""
 printf '%s\n' 'aaa *tools.tar.xz' 'bbb *other-tools.tar.xz' > sums

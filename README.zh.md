@@ -23,19 +23,21 @@
 
 * **准备：** 安装受支持的容器运行时 `Docker` 或 `Podman`。构建器默认使用 `ROUTERFW_RUNTIME=auto`。
 
-## 🌍 国际版解包器
-项目使用统一的国际版 `_unpacker` 部署。部署阶段的系统消息以英文显示，方便不同地区的用户理解。
-
 ### 选择下载方式：
-* 🔥 **[下载 _unpacker.bat（最新版）](https://github.com/iqubik/routerFW/raw/main/_unpacker.bat)**：最新 Windows 版代码。
-* 🔥 **[下载 _unpacker.sh（最新版）](https://github.com/iqubik/routerFW/raw/main/_unpacker.sh)**：最新 Linux 版代码。
+*   **[下载 _unpacker.bat (Windows, main)](https://github.com/iqubik/routerFW/raw/main/_unpacker.bat)**
+*   **[下载 _unpacker.sh (Linux, main)](https://github.com/iqubik/routerFW/raw/main/_unpacker.sh)**
 * 📦 **[发布页面](https://github.com/iqubik/routerFW/releases)**：经过验证的版本及变更记录。
 
-> **运行方法：**
-> 1. 将 `_unpacker` 放入**空目录**（例如 `C:\OpenWrtBuilder`），路径不要包含西里尔字符。
-> 2. 运行该文件，部署项目目录结构。
-> 3. 运行解包得到的 `_Builder`。
-> 4. 如需指定运行时，使用 `--runtime=docker`、`--runtime=podman` 或环境变量 `ROUTERFW_RUNTIME`。
+> **安装与运行 4.80**
+>
+> * **全新安装：**将解包器放入空目录，例如 `C:\OpenWrtBuilder`。解包器会安装完整的预设配置。
+> * **升级：**等待构建结束，关闭 Builder，然后在可识别的旧版安装目录内直接运行新解包器。用 BAT 升级 BAT 版，用 SH 升级 SH 版。
+> * **运行方式：**Windows 先运行 `_unpacker.bat`，再运行 `_Builder.bat`。Linux 先运行 `bash ./_unpacker.sh`，再运行 `bash ./_Builder.sh`。
+> * 如需指定运行时，使用 `--runtime=docker`、`--runtime=podman` 或环境变量 `ROUTERFW_RUNTIME`。
+
+请启动 Docker 或 Podman，并确保 Compose 可用。Git 和 `src_workdir.py` 在容器内运行；BAT 无需系统 Python。在 Linux/WSL 上，使用原生 `docker` 且已有 `config.json` 时，启动脚本会调用本机 `python3` 处理客户端配置。参见[故障排查](docs/07-troubleshooting-faq.zh.md)。
+
+**升级时**，解包器会先备份程序文件，再进行替换。如发现被修改的程序文件，会列出冲突：按 `B` 备份并替换，按 `Enter` 或 `0` 取消。发行包里的预设不会覆盖现有配置，也不会还原已删除的配置。解包器仅向现有配置追加缺少的 `SRC_PREBUILT*` 设置。缓存、数据卷和已有固件保持原样。若升级中断，请重新运行同一个新解包器。详见[第 1 课](docs/01-introduction.zh.md)，其中也说明了同版本修复。
 
 ## 🖥 界面
 
@@ -50,7 +52,7 @@
 ### 📊 配置状态指示器
 主菜单使用资源状态栏 **`[F P S M H X | OI OS]`**，便于快速了解每个配置的情况：
 * **F（Files）**：检测到文件覆盖层（`custom_files`）。
-* **P（Packages）**：存在外部 `.ipk` 软件包。
+* **P（Packages）**：存在外部 `.ipk` / `.apk` 软件包。
 * **S（Source）**：检测到软件包源码（`src_packages`）。
 * **M（Manual Config）**：检测到生效的 Menuconfig 差异文件。
 * **H（Hooks）**：检测到自动化脚本 `hooks.sh`。
@@ -66,6 +68,7 @@
 * **noarch/all：** 通用架构的软件包（脚本、LuCI、配置）现在可用于任何设备。
 * **自动启动：** 在 IB 模式下，如果 `custom_packages/` 中存在 `.apk` 文件，会在选定的 Compose 运行时启动前执行扫描。
 * **手动启动：** 在主菜单选择 **`[S] APK Scanner`**，选择配置，执行扫描并查看报告。
+* Image Builder 的 **[S] → [A]** 检查所有配置，不重命名文件。Source Builder 的 **[I] → [A]** 逐项确认导入 IPK/APK。两项操作结束后均按配置和软件包汇总。
 
 👉 **[第 8 课：在 Image Builder 中嵌入 APK/IPK](docs/08-ib-apk-import-embed.zh.md)**：逐步操作说明、实际问题和常见问答。
 
@@ -97,7 +100,7 @@
 | `build-all` | `a`、`all` | — | 构建所有 Image Builder 配置；Bash 并行执行，Windows 命令行顺序执行；两个菜单的 **A** 均询问并行数（默认 6 或 `ROUTERFW_JOBS`）；输入超过配置总数时会同时启动全部配置。工作进程退出后补上下一项，无独立窗口或提示；各配置的日志保存在 `firmware_output/.build_logs`。如果一个构建镜像准备失败，使用另一个镜像的配置仍会继续构建 |
 | `edit` | `e` | [id] | 配置编辑器 |
 | `menuconfig` | `k` | \<id\> | Menuconfig（仅 Source） |
-| `import` | `i` | \<id\> | 导入 IPK（仅 Source） |
+| `import` | `i` | \<id\> | 导入 IPK/APK（仅 Source） |
 | `wizard` | `w` | — | 配置创建向导 |
 | `clean` | `c` | [type] [target] | 清理（SRC 类型 1–6 / IMG 类型 1–3）；禁用全局 prune 选项 9 |
 | `state` | `s` | — | 带状态标记（F,P,S,M,H,X,OI,OS）的配置表 |
@@ -143,7 +146,7 @@
 #### 1. 🐇 Image Builder（快速）
 * **速度：** 视配置和缓存状态而定，参见后文 RAX3000M 基准测试。
 * **用途：** 添加软件包（`luci`、`vpn`），嵌入 Wi-Fi/PPPoE 配置。
-* **特性：** **原子下载**（防止网络故障造成不完整文件）、智能缓存、集成第三方 `.ipk`（来自 `custom_packages`），以及构建前自动验证和重命名软件包的 **APK 扫描器**。
+* **特性：** **原子下载**（防止网络故障造成不完整文件）、智能缓存、集成第三方 `.ipk` / `.apk`（来自 `custom_packages`），以及构建前自动验证和重命名软件包的 **APK 扫描器**。
 
 #### 2. 🐢 Source Builder（功能强大）
 * **速度：** 视配置与 **CCache** 状态而定，参见后文 RAX3000M 基准测试。
@@ -151,7 +154,7 @@
 * **特性：**
     * **Vermagic Hack：** 尝试将 vermagic 与官方仓库对齐，可能提高对匹配的 `kmod-*` 软件包的兼容性；不保证适用于每种内核、配置或 ABI。
     * **持久化：** 每个配置都有独立的目录和缓存。
-    * **二进制导入源码构建：** 可在没有源码的情况下将现成的 `.ipk` 嵌入从源码编译的固件。
+    * **二进制导入源码构建：** 可在没有源码的情况下将现成的 `.ipk` / `.apk` 嵌入从源码编译的固件。
     * 支持任意 Git 分支和派生项目（ImmortalWrt、Padavan）。
 
 ### RAX3000M 配置基准测试（合计四次构建）
@@ -186,10 +189,10 @@
 | :--- | :--- | :--- |
 | **软清理** | 执行 `make clean`。 | 遇到软件包链接错误。 |
 | **硬重置** | 删除 `src-workdir`，保留 `dl`。 | 工具链或 Git 工作树损坏。 |
-| **清理下载缓存** | 删除源码归档。 | 释放磁盘空间。 |
+| **清理下载缓存** | 删除选定配置的 `src-dl-cache` 卷。 | 释放磁盘空间。 |
 | **清理 CCache** | 重置编译器缓存。 | 更换架构或 GCC 版本。 |
 | **清理 tmp（包索引）** | 清空包索引缓存。 | 处理软件包版本卡住的情况。 |
-| **恢复出厂** | 删除该配置的**全部数据**。 | 将该配置彻底重置为初始状态。 |
+| **完全重置** | 删除所选配置在当前模式下的构建卷和输出，保留 `.conf` 文件。 | 先备份需要的镜像和 `manual_config`。 |
 
 ---
 
@@ -212,9 +215,9 @@
 
 * `docs/`：知识库的离线副本。
 * `profiles/`：通用 `.conf` 配置。
-* `custom_files/profile_name/`：文件覆盖层，此处的内容会进入路由器根目录。
+* `custom_files/<id>/`：文件覆盖层。该目录顶层的 `hooks.sh` 是 Source Builder 脚本，不用于安装到路由器上。
 * `custom_packages/profile_name/`：`.ipk/apk` 软件包目录；**ImageBuilder** 可直接集成并自动扫描，**SourceBuilder** 可从此处导入。
-* `src_packages/profile_name/`：源码目录；存放 GitHub 上的第三方源码包，也是导入器处理 `.ipk` 后的**输出目录**。
+* `src_packages/profile_name/`：源码目录；存放 GitHub 上的第三方源码包，也是导入器处理 `.ipk` / `.apk` 后的**输出目录**。
 * `firmware_output/`：固件产物和构建日志。
 * `system/`：构建器引擎、Dockerfile、Docker/Podman Compose 文件、脚本、本地化与版本元数据。
 
@@ -224,7 +227,7 @@
 
 此功能支持在编译前直接修改 OpenWrt 源码，采用**镜像覆盖层**机制。放入 `custom_patches/<PROFILE_ID>/` 的文件会按相同路径替换原文件，既适合替换 `Makefiles`，也适合**原生应用** `.patch` 文件。只要放入正确目录，构建系统便会自动发现内核或软件包补丁，大多数情况下**不再需要 `hooks.sh`**。
 
-> **持久化工作树限制：** 覆盖层使用 `rsync -a` 复制（不使用 `--delete`）。从 `custom_patches` 删除文件后，先前复制的未跟踪文件可能仍留在工作树中。仅删除覆盖层中的文件不能保证回滚；需要重置时，请清理该配置的 `src-workdir`。
+> **删除了补丁？** 重新构建同一配置。复用工作树时，构建器会检查此前添加文件的 SHA-256，清理未被修改的残留文件，遇到冲突则停止。`auto` 模式下，补丁或钩子变化会重新准备工作树。不要预先重置卷，请先查看日志并备份自己的修改。
 
 系统**自动将 Windows 行尾（CRLF）转为 Unix 行尾（LF）**，因此可以使用任意文本编辑器，无需担心行尾破坏构建。
 
@@ -277,7 +280,9 @@ SRC_CORES="safe"
 
 从 4.09 起，构建器架构经大幅调整，重点改善可预测性和稳定性。
 
-* **Vermagic 检查:** 添加或移除配置中的 `hooks.sh` 或显式 `include/kernel-defaults.mk` 补丁，即可启用或停用 Vermagic 修改。Source Builder 使用当前检出的源码和提供的补丁，不会用旧的 `.bak` 覆盖源码。生效文件改变时，仅清理内核构建产物并保留 CCache；停用钩子时归档可识别的状态文件。
+* **Vermagic 检查:** 添加或移除配置中的 `hooks.sh` 或显式 `include/kernel-defaults.mk` 补丁，即可启用或停用 Vermagic 修改。Source Builder 使用当前检出的源码和提供的补丁，不会用旧的 `.bak` 覆盖源码。在 `off` 模式下，生效文件改变时仅清理内核构建产物并保留 CCache；停用钩子时归档可识别的状态文件。
+
+在 `auto` 模式下，添加、更改或移除钩子或补丁时会重新准备工作树，并保留 `dl` 和 CCache。对于不使用 `hooks.sh` 的受限声明式用法，将精确源码版本的**完整文件**放入 `custom_patches/<profile>/include/kernel-defaults.mk`，仅将写入 `.vermagic` 的那一行中的 `$(MKHASH) md5` 替换为 `echo <32位vermagic>`。随后经正常的目标配置及存档检查，可复用兼容的官方 GCC。此规则不适用于主机工具或 LLVM。其他补丁和任意 `hooks.sh` 在 `auto` 模式下仍可使用，但会回退到从源码构建工具；`required` 不会回退。 旧工作树中未识别的文件保存在恢复档案中，日志会显示其路径；正常的增量构建不会为清理而扫描旧产物，但仍会按常规验证预构建工具。
 
 * **WSL/Linux 容器存储：** 持久卷和 WSL/Docker/Podman 虚拟磁盘需要正常的底层存储及足够空间。遇到 `EROFS`、`EIO` 或磁盘写满时，重试 `make` 无法修复；应先检查运行时、卷、文件系统及宿主磁盘。
 
@@ -302,7 +307,7 @@ SRC_CORES="safe"
 构建系统会自动选择配置策略：
 
 * **自动模式（默认）：** 如果固件输出目录中没有 `manual_config`，构建器根据配置变量（`SRC_PACKAGES`、`SRC_EXTRA_CONFIG`、`COMMON_LIST`）现场生成 `.config`。
-* **手动模式（优先）：** 如果输出目录中有 `manual_config`，构建器会**忽略** `.conf` 中的软件包列表和内核选项，直接使用已保存的配置（只补充缓存设置）。
+* **手动模式（优先）：** `manual_config` 取代配置文件中的软件包列表和内核选项。构建器对工作副本 `.config` 应用自身设置，运行 `make defconfig`，并按需调整预编译工具的设置。常规构建不会修改 `manual_config` 本身。
 
 > **怎样恢复自动构建？** 删除或重命名 `firmware_output` 中的 `manual_config` 即可。
 
@@ -331,18 +336,18 @@ SRC_CORES="safe"
 
 ---
 
-### ⚙️ 自动导入 `.ipk`（二进制转源码构建）
+### ⚙️ 自动导入 `.ipk` / `.apk`（二进制转源码构建）
 
-这是 `Source Builder` v3.8+ 的**关键功能**之一，解决如何在**没有源码**的情况下将现成的 `.ipk` 软件包嵌入固件。
+这是 `Source Builder` v3.8+ 的**关键功能**之一，解决如何在**没有源码**的情况下将现成的 `.ipk` / `.apk` 软件包嵌入固件。
 
 **问题：**
-在 `Source` 构建中加入软件包，通常要编写复杂的 `Makefile`。如果手头只有二进制 `.ipk`（例如闭源驱动或旧程序），就得手工解包、指定路径、修正权限，还得防止构建系统破坏文件。
+在 `Source` 构建中加入软件包，通常要编写复杂的 `Makefile`。如果手头只有二进制 `.ipk` / `.apk`（例如闭源驱动或旧程序），就得手工解包、指定路径、修正权限，还得防止构建系统破坏文件。
 
 **构建器的解决方案：全自动**
 无需手工处理，直接使用内置导入器：
 
-1. **放置 `.ipk`：** 将其放入 `custom_packages/your_profile_name/`。
-2. **在主菜单选择 `[I] Import IPK`。**
+1. **放置 `.ipk` / `.apk`：** 将其放入 `custom_packages/your_profile_name/`。
+2. 在 Source Builder 中选择 **[I]**，再选择某个配置或 **[A]**。检查软件包列表后确认导入。
 3. **完成！**
 
 脚本自动完成以下工作：
@@ -364,9 +369,8 @@ SRC_CORES="safe"
 > * **SourceBuilder：**（20–60 分钟或以上）适合深度改造，例如为 4 MB 闪存生成压缩固件、改内核设置、集成特定驱动，或使用非标准分区大小（如 16 MB 改造）。
 
 ### ❓ 并行构建多个配置安全吗？
-> **支持。** Image Builder 协调共享下载和缓存访问，并限制并发数。
-> * 多个 Image Builder 配置需要同一个 SDK 时，缓存协调机制旨在避免重复并发下载。
-> * 其他构建可以复用完整的缓存，减少竞态，但无法排除存储、文件系统、内存或运行时故障。
+> BAT 和 SH 的 **A** 菜单会询问 IB 并发数，按 Enter 使用 `ROUTERFW_JOBS` 或默认值 6，输入 `0` 返回。数字超过配置数量时会同时启动全部配置，请注意内存和磁盘空间。命令行 `ib build-all` 在 Windows 上顺序执行，在 Bash 中并行执行。
+> 队列先分别准备所需的构建镜像（modern/legacy），每种一次。一种镜像准备失败不影响另一种。已验证的 ImageBuilder 归档可从共享缓存复用。准备日志、每个配置的日志及 `profiles.tsv` 均位于 `firmware_output/.build_logs/`。
 
 ### ❓ 网络出错（wget error 4）怎么办？
 > **智能重试**机制帮助应对不稳定的连接：
@@ -378,9 +382,9 @@ SRC_CORES="safe"
 ### 🔍 快速排查
 
 * **遇到 `Package not found`？**
-    * 确认所需 `.ipk` 在 `custom_packages` 中，并检查 `.conf` 中包名的拼写。
+    * 确认所需 `.ipk` / `.apk` 在 `custom_packages` 中，并检查 `.conf` 中包名的拼写。
 * **如何检查 Vermagic Hack 是否生效？**
-    * 刷写后从官方仓库尝试安装一个内核模块，例如 `opkg update && opkg install kmod-fs-btrfs`。没有出现 *Exec format error*，表明此测试中的模块可以安装。
+    * 使用标准 `hooks.sh` 时，请在 Source Builder 日志中核对官方哈希和 `Makefile` 修改成功的消息。安装软件包不能证明补丁已应用，也不能证明模块与内核兼容。
 * **依赖冲突（例如 dnsmasq）？**
     * 安装扩展版（full/crypto）时请先移除基础版。
     * **配置示例：** `-dnsmasq dnsmasq-full`。
@@ -442,4 +446,4 @@ Git 活跃度图：
 ---
 
 [项目审计](docs/audit.zh.md)
-# checksum:MD5=73db16a18f20c066a0bb875161344949
+# checksum:MD5=40041a0b4d3b7c0ff8aa368e79b46df0

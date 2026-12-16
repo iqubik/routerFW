@@ -18,7 +18,7 @@
 
 1. **配置：**通过配置向导（`.bat` 或 `.sh` 菜单）创建针对设备的配置。
 2. **Git：**在配置文件中指定仓库 URL（例如 immortalwrt-mt798x）和分支。
-3. **基础配置：**将作者提供的 defconfig 放在构建器对应目录中，命名为 `manual_config`。
+3. **基础配置：**将作者提供的 defconfig 保存为 `firmware_output/sourcebuilder/<id>/manual_config`。
 4. **Menuconfig：**用菜单选项启动可视化软件包配置。
 5. **构建：**启动构建，取得生成的 `.bin` 文件。
 6. **高级构建：**添加自己的 IPK/APK 或源码包，让它们随固件一同构建（见[第 4 课](04-adv-source-build.zh.md)）。
@@ -68,7 +68,7 @@ SRC_EXTRA_CONFIG=''
 
 ```
 
-**重新构建及上游变动。** Source Builder 按配置保留源码树和缓存。如果某配置构建过，再修改 `SRC_REPO` 时，构建将停止，以防把不同仓库混在一起。验证新 URL 后，用 Source Builder 清理向导重置**仅该配置的 `src-workdir`**，然后重新构建；保留其他配置和缓存。更换 `SRC_BRANCH` 会选取所需的 Git 提交，但不会删除以往构建留下的未跟踪文件。即便主仓库提交未变化，默认也至少每 24 小时刷新一次 feeds；设定 `SRC_FEEDS_MAX_AGE_HOURS=0` 可在每次运行时强制刷新。这不会锁定外部 feed 的版本，不能单独保证可复现构建。
+**重新构建及上游变动。** 每个配置都有独立的工作目录、`dl` 和 CCache。多个配置可以复用 `firmware_output/.sb-download-cache/` 中的归档。如果某配置构建过，再修改 `SRC_REPO` 时，构建将停止，以防把不同仓库混在一起。验证新 URL 后，用 Source Builder 清理向导重置**仅该配置的 `src-workdir`**，然后重新构建；保留其他配置和缓存。变更 `SRC_BRANCH` 不等于清理，未跟踪的文件可能保留下来。若工作目录中已有预编译工具，构建器会先检查其与新提交的兼容性。即便主仓库提交未变化，默认也至少每 24 小时刷新一次 feeds；设定 `SRC_FEEDS_MAX_AGE_HOURS=0` 可在每次运行时强制刷新。这不会锁定外部 feed 的版本，不能单独保证可复现构建。
 
 <a name="step-2-finding-and-preparing-the-base-config"></a>
 #### 第 2 步：查找并准备基础配置
@@ -157,7 +157,10 @@ set ROUTERFW_SRC_PROFILE=1
 
 在 Windows 上，无参数运行 `scripts\build_and_audit.bat`、`scripts\validate_build.bat`、`scripts\audit_firmware.bat` 或 `scripts\acceptance.bat` 即可进入各自菜单；加 `--help` 查看 CLI 用法。TestGate 和源码打包菜单分别用 `scripts/testgate.bat --menu` 和 `scripts/package_source_zip.bat --menu` 打开。
 
-在 Git 工作副本中，如果 `scripts/` 中存在 TestGate 启动器，主菜单按 `T` 即可启动。在 Windows 和 WSL 中会运行两套测试，不会构建固件。完整日志保存在 `artifacts/testgate/`；如需在终端查看详情，请运行 `scripts/testgate.bat --verbose`。解包后的发行包不包含 TestGate。
+Git 工作副本的主菜单有两个开发者快捷键。发行包不包含这两个启动脚本。若缺少对应脚本，Builder 会提示输入无效。
+
+* `T` 运行 `scripts/testgate.bat`，执行 BAT 和 WSL 两套检查，不构建固件。从 WSL 启动时需要 `cmd.exe`，且工作副本必须位于 Windows 驱动器上。日志保存在 `artifacts/testgate/`。运行 `scripts/testgate.bat --verbose` 可在终端查看详情。在原生 Linux 上，请单独运行 `bash ./scripts/tester.sh`，这只执行 Linux 检查。
+* `Z` 打开 `scripts/firmware-check.bat` 或 `scripts/firmware-check.sh`（SH 启动脚本需要 Python 3.10 或更高版本）。选项 `1` 只将构建产物的元数据与配置文件进行比对，不解包镜像。选项 `2` 通过 Docker 审计所选镜像。`UNVERIFIED` 表示证据不足，不代表检查通过。
 
 也可以通过 CLI 指定构建产物集合、镜像和配置：
 
@@ -175,4 +178,4 @@ set ROUTERFW_SRC_PROFILE=1
 **总结：**你已使用 `make defconfig` 和源码编译走完 Source Builder 流程。它让 OpenWrt 构建系统自动解析配置依赖，但不能保证任意第三方软件包或修改都兼容。与只修改 `SRC_EXTRA_CONFIG` 相比，这是更完整的操作流程。
 
 下一节进阶课将介绍如何在源码构建中嵌入自己的文件，以及怎样处理构建文件和 Vermagic。
-# checksum:MD5=04fe75fee678ef4a5fbb1ecc00457f6d
+# checksum:MD5=07045d83effa8aaa31e119c77c1213db

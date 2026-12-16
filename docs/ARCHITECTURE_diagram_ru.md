@@ -1,6 +1,6 @@
 # file: docs/ARCHITECTURE_diagram_ru.md
 <p align="center">
-  <b>🇷🇺 Русский</b> | <a href="ARCHITECTURE_diagram_en.md"><b>🇺🇸 English</b></a>
+  <b>🇷🇺 Русский</b> | <a href="ARCHITECTURE_diagram_en.md">🇺🇸 English</a> | <a href="ARCHITECTURE_diagram_fa.md">فارسی</a> | <a href="ARCHITECTURE_diagram_zh.md">简体中文</a>
 </p>
 
 ---
@@ -19,19 +19,27 @@
 
 ```mermaid
 flowchart TD
-    START([_Builder.sh / _Builder.bat]) --> TRAP[cleanup hooks\nBash trap / Windows cleanup\nrelease_locks ALL, rm .docker_tmp]
+    START([_Builder.sh / _Builder.bat]) --> TRAP["Bash: trap EXIT → cleanup_runtime\nSIGINT / SIGTERM → cleanup_interrupt"]
     TRAP --> COLORS[ANSI-цвета\nC_KEY, C_LBL, C_ERR, C_RST...]
     COLORS --> LANG_DET[Детектор языка\nLANG +4, locale +3, TZ +2\nWSL: +5 Get-WinSystemLocale → SYS_LANG]
-    LANG_DET --> LOAD_LANG[load_lang\nsystem/lang/ru.env или en.env → L_*, H_*]
+    LANG_DET --> LOAD_LANG["system/lang: ru.env, en.env, fa.env, zh.env → L_*, H_*"]
     LOAD_LANG --> LANG_OUT[Вывод результата детектора\nScore, verdict]
     LANG_OUT --> RUNTIME_PARSE[Разбор runtime\nROUTERFW_RUNTIME / --runtime / -r\nauto, docker, podman]
     RUNTIME_PARSE --> RUNTIME_RESOLVE{resolve_runtime\nDocker или Podman compose?}
     RUNTIME_RESOLVE --> |нет| EXIT_RUNTIME[RUNTIME error\nread, exit 1]
     RUNTIME_RESOLVE --> |да| DOCKER_CFG{runtime = Docker?}
-    DOCKER_CFG --> |да| DOCKER_FIX[Исправление Docker credentials\n.docker_tmp/config.json\nудаление credsStore/credHelpers]
+    DOCKER_CFG --> |да| DOCKER_FIX["Bash + нативный Docker: временный DOCKER_CONFIG\nconfig.json → python3 на хосте; без auths, credsStore, credHelpers"]
     DOCKER_CFG --> |нет| UNPACK_NEED{Нужна распаковка?\nbootstrap / repair / missing core}
     DOCKER_FIX --> UNPACK_NEED
-    UNPACK_NEED --> |да| RUN_UNPACK[_unpacker.sh / _unpacker.bat\nстрогая проверка MD5/Base64]
+    UNPACK_NEED --> |да| RUN_UNPACK["_unpacker.sh / _unpacker.bat<br/>Распаковщик выбирает режим"]
+    MANUAL_UNPACK["Ручной запуск нового распаковщика"] --> UNPACK_ROUTE{"Проверка установки"}
+    UNPACK_ROUTE --> |нет установки| UNPACK_FRESH["Полный комплект"]
+    UNPACK_ROUTE --> |тот же релиз| UNPACK_REPAIR["Восстановить служебные файлы<br/>personal.flag сохраняет набор профилей"]
+    UNPACK_ROUTE --> |распознана старая версия| UNPACK_UPGRADE["План служебных замен<br/>Конфликты: B с копией или отмена"]
+    UNPACK_UPGRADE --> |нет конфликтов или B| UNPACK_APPLY["Резервные копии и журнал<br/>Добавить только отсутствующие SRC_PREBUILT*"]
+    UNPACK_UPGRADE --> |отмена| UNPACK_CANCEL["Без изменений"]
+    UNPACK_ROUTE --> |незавершённое обновление| UNPACK_RECOVER["Завершить или откатить по журналу"]
+    UNPACK_ROUTE --> |не распознано или понижение| UNPACK_REJECT["Не менять установку"]
     UNPACK_NEED --> |нет| INIT_DIRS
     RUN_UNPACK --> INIT_DIRS[check_dir\nprofiles, custom_files, firmware_output\ncustom_packages, src_packages, custom_patches\n+ imagebuilder/, sourcebuilder/\n+ imagebuilder/<id>, sourcebuilder/<id>]
     INIT_DIRS --> PATCH_ARCH[patch_architectures\nтолько если SRC_ARCH отсутствует]
@@ -61,8 +69,10 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{Режим IMAGE?}
     A_MODE --> |нет| A_BLOCKED[Source build-all отключён\nвозврат в меню]
-    A_MODE --> |да| A_RUN[Каталог логов: firmware_output/.build_logs/<ts>\nBash: параллельно, лимит ROUTERFW_JOBS\nWindows: CLI последовательно, меню A предлагает выбрать лимит (по умолчанию 6)]
-    A_RUN --> A_WAIT[Спиннер, ожидание всех\nрезультат и время по профилю]
+    A_MODE --> |да| A_RUN["BAT / SH: число одновременных сборок<br/>Enter → ROUTERFW_JOBS или 6; 0 → назад"]
+    A_RUN --> |0| MENU
+    A_RUN --> |1…N| A_PREP["Подготовка образов modern / legacy<br/>firmware_output/.build_logs/"]
+    A_PREP --> A_WAIT["В сборке и в очереди; результат и время по профилю<br/>profiles.tsv"]
     A_WAIT --> MENU
 
     CHOICE --> |K| K_CHECK{Режим\nSOURCE?}
@@ -93,8 +103,13 @@ flowchart TD
     CHOICE --> |F| F_RUN[Check All\nобновить checksum:MD5 во всех файлах unpacker]
     F_RUN --> MENU
 
-    CHOICE --> |P| P_RUN[Вызвать _packer.bat / _packer.sh\nупаковка ресурсов]
+    CHOICE --> |P| P_RUN["_packer.bat / _packer.sh"]
     P_RUN --> MENU
+    CHOICE --> |T| T_RUN["scripts/testgate.bat (Windows / WSL)"]
+    CHOICE --> |Z| Z_RUN["scripts/firmware-check.bat / .sh"]
+    T_RUN & Z_RUN --> MENU
+    T_RUN & Z_RUN --> |нет файла| TOOL_MISSING["Неверное действие"]
+    TOOL_MISSING --> MENU
 
     CHOICE --> |S| S_CHECK2{Режим\nIMAGE?}
     S_CHECK2 --> |нет| MENU
@@ -241,14 +256,15 @@ flowchart TD
     LEGACY --> |нет src| NEW_SRC["builder-src-openwrt\nUbuntu 24.04"]
 
     OLD_IMG & NEW_IMG --> IB["ib_builder.sh\nтома: cache, ipk-cache\noverlay_files, input_packages"]
-    IB --> IB_STEPS["Скачать/кэш SDK\nРаспаковка, OpenSSL fix\nкопирование .ipk, ROOTFS/KERNEL\nCUSTOM_KEYS, CUSTOM_REPOS\nmake image x2"]
+    IB --> IB_STEPS["Скачать/кэш ImageBuilder\nРаспаковка, OpenSSL fix\nкопирование .ipk / .apk, ROOTFS/KERNEL\nCUSTOM_KEYS, CUSTOM_REPOS\nmake image: до 2 попыток"]
     IB_STEPS --> IB_OUT["Копирование в\nfirmware_output/imagebuilder/<id>/<ts>"]
     IB_OUT --> IB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     IB_CHOWN --> BR_END([return])
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nтома: workdir, dl-cache, ccache\npatches, overlay_files"]
-    SB --> SB_STEPS["chown; проверка upstream и точного Git-коммита\nfeeds: SHA256 конфигурации + TTL 24 ч\npatches → files/ overlay → hooks.sh/откат
-SHA256 файлов + ownership новых каталогов\nудаление только пустых управляемых каталогов; .config\nПрофили репозитория: SRC_PREBUILT=auto; мастер: off; закреплённые инструменты проверяются и готовятся до download\nauto — безопасный fallback только в чистом workdir; required — отказ при любой ошибке\nmake download; установка выбранных компонентов; сборка:\n-j1 V=s (если SRC_CORES=debug)\n-jN (параллельно, с откатом на debug при сбое)"]
+    SB --> SB_CHECK["Проверка рабочего дерева и входов<br/>При смене хука / патча в auto: новое дерево, сохранить dl и CCache"]
+    SB_CHECK --> SB_GIT["Git: source-v1 / origin → checkout<br/>src_workdir.py sync → package/custom-imports/<br/>feeds → patches → files/ → hooks.sh"]
+    SB_GIT --> SB_STEPS["make defconfig → Vermagic<br/>SRC_PREBUILT: профили auto, мастер off<br/>Проверить и подготовить GCC / LLVM по условиям профиля<br/>required: отказ без перехода на штатные инструменты<br/>make download → make -jN / debug: make -j1 V=s"]
     SB_STEPS --> SB_OUT["Копирование в\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"Сборка\nуспешна?"}
@@ -315,13 +331,13 @@ flowchart TD
     K_START([K → run_menuconfig\nпрофиль])
     K_START --> K_GEN[Генерация\n_menuconfig_runner.sh\nв firmware_output/sourcebuilder/id/]
     K_GEN --> K_RUN[run_compose run\n--rm -it\nскрипт runner]
-    K_RUN --> K_RUNNER[git init/checkout при необходимости\nвнедрение src_packages\nподготовка .config\nmake menuconfig\nmake defconfig, diffconfig\n→ manual_config]
+    K_RUN --> K_RUNNER["src_workdir.py menu → package/custom-imports/<br/>feeds install -a → .config → make menuconfig<br/>make defconfig → diffconfig.sh → manual_config"]
     K_RUNNER --> K_OUT[Выход из контейнера]
     K_OUT --> K_HAVE{manual_config\nсуществует?}
     K_HAVE --> |нет| K_CLEAN[rm _menuconfig_runner.sh\nPress Enter]
     K_HAVE --> |да| K_APPLY[Вопрос: Применить к\nпрофилю? Y/n]
     K_APPLY --> K_YES{Y?}
-    K_YES --> |да| K_PERL[perl замена\nSRC_EXTRA_CONFIG в профиле\nmv manual_config → applied_config_ts.bak]
+    K_YES --> |да| K_PERL[SH: Perl / BAT: PowerShell — замена\nSRC_EXTRA_CONFIG в профиле\nmv manual_config → applied_config_ts.bak]
     K_YES --> |нет| K_DISC[mv manual_config\n→ discarded_config_ts.bak]
     K_PERL --> K_CLEAN
     K_DISC --> K_CLEAN
@@ -342,4 +358,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=1281aa6f6ac594190c5a3cbe0dd35350
+# checksum:MD5=ff70fe6d0a2ffd58bb92133f2e060598

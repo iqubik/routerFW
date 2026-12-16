@@ -14,6 +14,10 @@
 
 ## Ограничения сборок
 
+### Bash: `[ROUTERFW_RUNTIME] error=docker-config`
+
+Ошибка возникает до сборки. Оболочка создаёт временную конфигурацию нативного клиента `docker` без данных авторизации в реестре. Если существует `${DOCKER_CONFIG:-$HOME/.docker}/config.json`, проверьте `command -v python3`, доступ на чтение и корректность JSON (объект). Проверьте, что `${TMPDIR:-/tmp}` доступен для записи. Не удаляйте исходный конфиг и не публикуйте его содержимое. Для `docker.exe` из WSL эта обработка пропускается; к Python внутри сборочного контейнера ошибка не относится.
+
 ### Source Builder: сбой хранилища вместо ошибки компиляции
 
 **Признаки:** после `make ... Error 1` появляются `Read-only file system`, `No space left on device`, `Input/output error`, невозможность записи в `/tmp` или ошибки Git. Сам по себе `Error 1` **не доказывает** повреждение тома и не указывает на неправильный профиль.
@@ -63,4 +67,4 @@ make target/linux/install -j1 V=s 2>&1 | tee /tmp/image_build.log
 *   Установка на RAX3000M eMMC и проблемы overlay/U-Boot — [Урок 6](06-rax3000m-emmc-flash.md).
 
 Вернуться к [оглавлению уроков](index.md).
-# checksum:MD5=9cc7cdb74a13b3095acc9ed1e61a3ece
+# checksum:MD5=1052036b43bbc06e3785344903f6e981

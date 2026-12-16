@@ -51,6 +51,27 @@ class RescueAuditTest(unittest.TestCase):
         self.generic.unlink()
         self.assertIsNone(select(self.root, self.persistent, "persistent", metadata=self.metadata))
 
+    def test_tree_only_preserves_strict_rescue_manifest_verdict(self):
+        manifest = self.root / (self.image.name + ".manifest")
+        report = self.root / "audit.json"
+        argv = ["run_audit", "--artifact-dir", str(self.root), "--repo", str(self.root),
+                "--profile-id", "p", "--image", str(self.image), "--checks", "tree",
+                "--report", str(report), "--tree-report", str(self.root / "tree.json")]
+        real_tmp = tempfile.TemporaryDirectory
+        with (patch.object(sys, "argv", argv), patch.object(sys, "path", sys.path.copy()),
+              patch.object(audit.tempfile, "TemporaryDirectory", side_effect=lambda **_: real_tmp()),
+              patch.object(audit, "extract", return_value=self.root)):
+            for contents, status in ((None, "unverified"), ("test - 1\n", "pass"),
+                                     ("test\n", "fail"), ("test - 1\ntest - 1\n", "fail")):
+                with self.subTest(contents=contents):
+                    if contents is not None:
+                        manifest.write_text(contents, encoding="utf-8")
+                    self.assertEqual(audit.main(), 1)
+                    rows = json.loads(report.read_text(encoding="utf-8"))["results"]
+                    self.assertEqual([r["status"] for r in rows if r["check"] == "package manifest"], [status])
+                    self.assertEqual([r["status"] for r in rows if r["check"] == "current profile packages"],
+                                     ["not_applicable"])
+
     def test_runner_separates_rescue_and_persistent_checks(self):
         normal_verify = [("package manifest", True, "exists"),
                          ("current profile packages", False, "drift"), ("snapshot profile", True, "ok")]

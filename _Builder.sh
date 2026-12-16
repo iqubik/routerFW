@@ -2,7 +2,12 @@
 # file: _Builder.sh
 # Гарантируем, что мы работаем в папке скрипта
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$PROJECT_DIR"
+cd -- "$PROJECT_DIR" || exit 1
+
+if [[ -e .routerfw-update/pending.json || -L .routerfw-update/pending.json ]]; then
+    printf '[UPDATE_PENDING] %s\n' './_unpacker.sh' >&2
+    exit 4
+fi
 
 VER_NUM="4.80"
 if [ -f "system/version.env" ]; then
@@ -989,7 +994,7 @@ NEED_UNPACKER=0
 
 if [[ -z "${ROUTERFW_TEST_MODE:-}" ]] && [ "$NEED_UNPACKER" -eq 1 ] && [ -f "_unpacker.sh" ]; then
     echo -e "$L_INIT_UNPACK"
-    bash _unpacker.sh
+    bash _unpacker.sh || exit $?
     select_language_dictionary
 fi
 # Do not trigger an old unpacker just to look for a new optional dictionary.
@@ -2072,7 +2077,9 @@ add_checksum_to_file() {
     # 2. Сравнение
     local status_msg=""
     if [ "$old_hash" != "$hash" ]; then
-        status_msg=" ${C_VAL}(CHANGED)${C_RST}"
+        local mark="$L_CHKSUM_NEW_MARK"
+        [[ -z "$old_hash" ]] || mark="$L_CHKSUM_CHANGED_MARK"
+        status_msg=" ${C_VAL}$mark${C_RST}"
         WAS_CHANGED=1
     fi
 
@@ -2086,7 +2093,7 @@ add_checksum_to_file() {
         rm -f -- "$staged"
         return 1
     fi
-    echo -e "  ${C_GRY}-${C_RST} File: ${C_VAL}${file}${C_RST} ${C_GRY}MD5=${C_KEY}${hash}${C_RST}${status_msg}"
+    echo -e "  ${C_GRY}-${C_RST} ${L_CHKSUM_FILE} ${C_VAL}${file}${C_RST} ${C_GRY}MD5=${C_KEY}${hash}${C_RST}${status_msg}"
 }
 
 extract_files_from_unpacker() {
@@ -2117,7 +2124,7 @@ do_checksum_all() {
             if [ "$WAS_CHANGED" == "1" ]; then ((++c)); fi
         fi
     done
-    echo -e "${C_OK}$L_CHKSUM_DONE $n${C_RST} ${C_LBL}Changed: $c${C_RST}"
+    echo -e "${C_OK}$L_CHKSUM_DONE $n${C_RST} ${C_LBL}${L_CHKSUM_CHANGED} $c${C_RST}"
 }
 
 do_checksum_profile() {
@@ -2164,7 +2171,7 @@ remove_checksum_from_file() {
         rm -f -- "$staged"
         return 1
     fi
-    echo -e "  ${C_GRY}-${C_RST} Cleared: ${C_VAL}${file}${C_RST}"
+    echo -e "  ${C_GRY}-${C_RST} ${L_CHKSUM_CLEARED} ${C_VAL}${file}${C_RST}"
 }
 
 do_checksum_clear() {
@@ -2307,7 +2314,7 @@ run_menuconfig() {
 
     # Quote localized strings as shell data before writing the runner.
     local text_key
-    for text_key in L_K_SAVE L_K_SAVED L_K_STR L_K_EMPTY_DIFF L_K_FINAL L_K_STAY L_K_SHELL_H1 L_K_SHELL_H2 L_K_SHELL_H3 L_MC_READ_PROFILE L_MC_INIT_GIT L_MC_CUSTOM_PACKAGES L_MC_PREPARE L_MC_RESTORE L_MC_FROM_PROFILE L_MC_EXPLICIT_DEVICE L_MC_CCACHE_FAILED L_MC_LAUNCH; do
+    for text_key in L_K_SAVE L_K_SAVED L_K_STR L_K_EMPTY_DIFF L_K_FINAL L_K_STAY L_K_SHELL_H1 L_K_SHELL_H2 L_K_SHELL_H3 L_MC_READ_PROFILE L_MC_PREPARE L_MC_RESTORE L_MC_FROM_PROFILE L_MC_EXPLICIT_DEVICE L_MC_CCACHE_FAILED L_MC_LAUNCH; do
         declare "q_$text_key"
         printf -v "q_$text_key" '%q' "${!text_key}"
     done
@@ -2320,15 +2327,6 @@ cd /home/build/openwrt
 # BEGIN MENUCONFIG WORKDIR
 source /routerfw-lang/helper.sh
 hui_init "\$SYS_LANG" build
-exec 9<.
-flock -n 9 || { echo "[SOURCE ERROR] \$(hui Sb_InUse)" >&2; exit 1; }
-[ -f Makefile ] || {
-    other=\$(find . -mindepth 1 -maxdepth 1 -not -name dl -print -quit) || exit 1
-    if [ -n "\$other" ]; then
-        echo "[SOURCE SAFETY] \$(hui Sb_OriginHint)" >&2
-        exit 1
-    fi
-}
 # END MENUCONFIG WORKDIR
 
 # Menuconfig is a transaction: a rejected edit must never change the persistent
@@ -2354,26 +2352,7 @@ printf '[INIT] %s %s\n' $q_L_MC_READ_PROFILE "\$CONF_FILE"
 cat "/profiles/\$CONF_FILE" | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/env.sh
 source /tmp/env.sh
 
-# --- 2. Check Git State ---
-if [ ! -f "Makefile" ]; then
-    printf '[GIT] %s\n' $q_L_MC_INIT_GIT
-    git init
-    git remote add origin "\$SRC_REPO"
-    git fetch origin "\$SRC_BRANCH"
-    git checkout -f FETCH_HEAD
-    git reset --hard FETCH_HEAD
-    ./scripts/feeds update -a
-    ./scripts/feeds install -a
-fi
-
-# --- 2.5 Inject Custom Packages ---
-if [ -d "/input_packages" ] && [ -n "\$(ls -A /input_packages 2>/dev/null)" ]; then
-    printf '[PKG] %s\n' $q_L_MC_CUSTOM_PACKAGES
-    mkdir -p package/custom-imports
-    cp -rf /input_packages/* package/custom-imports/
-    rm -rf tmp/.packageinfo tmp/.targetinfo
-    ./scripts/feeds install -a
-fi
+python3 -B /src_workdir.py menu "\$SRC_REPO" "\$SRC_BRANCH" /input_packages
 
 # --- 3. Prepare Configuration ---
 printf '[CONFIG] %s\n' $q_L_MC_PREPARE
@@ -2471,10 +2450,8 @@ EOF
     chmod 666 "$out_path/_menuconfig_runner.sh"
 
     # 4. ФАКТИЧЕСКИЙ ЗАПУСК КОНТЕЙНЕРА
-    local run_cmd="chown -R build:build /home/build/openwrt && chown build:build /output && tr -d '\r' < /output/_menuconfig_runner.sh > /tmp/r.sh && chmod +x /tmp/r.sh && sudo -E -u build bash /tmp/r.sh"
-    
     local menuconfig_status=0
-    run_compose_interactive "system/docker-compose-src.yaml" -p "srcbuild_$p_id" run --rm -it "$service" /bin/bash -c "$run_cmd" || menuconfig_status=$?
+    run_compose_interactive "system/docker-compose-src.yaml" -p "srcbuild_$p_id" run --rm -it "$service" /bin/bash /src_builder.sh --menuconfig || menuconfig_status=$?
     if [ "$menuconfig_status" -ne 0 ]; then
         rm -f -- "$out_path/_menuconfig_runner.sh"
         echo "[ERROR] $L_MENUCONFIG_EXIT $menuconfig_status" >&2
@@ -3133,7 +3110,7 @@ dispatch_cli() {
             printf "  %-29s %-22s %s\n" "menuconfig, k" "<id>" "$L_CLI_DESC_MENUCONFIG"
             printf "  %-29s %-22s %s\n" "import, i" "<id>" "$L_CLI_DESC_IMPORT"
             printf "  %-29s %-22s %s\n" "wizard, w" "" "$L_CLI_DESC_WIZARD"
-            printf "  %-29s %-22s %s\n" "clean, c" "[1-6/1-3] [id/All]" "$L_CLI_DESC_CLEAN"
+            printf "  %-29s %-22s %s\n" "clean, c" "[1-6/1-3] [id/A]" "$L_CLI_DESC_CLEAN"
             printf "  %-29s %-22s %s\n" "state, s" "" "$L_CLI_DESC_STATE"
             printf "  %-29s %-22s %s\n" "check-all" "" "$L_CLI_DESC_CHKSUM_ALL"
             printf "  %-29s %-22s %s\n" "check-clear" "[id/All]" "$L_CLI_DESC_CHKSUM_CLEAR"
@@ -3276,6 +3253,7 @@ dispatch_cli() {
                     echo ""
                     echo -e "${C_VAL}[${L_ACTION}]${C_RST} ${C_VAL}profiles/$sel_conf${C_RST} ${L_IN_EDITOR}"
                     "${EDITOR:-nano}" "profiles/$sel_conf"
+                    exit $?
                 fi
                 exit 0
             fi
@@ -3300,7 +3278,7 @@ dispatch_cli() {
             echo ""
             echo -e "${C_VAL}[${L_ACTION}]${C_RST} ${C_VAL}profiles/$sel_conf${C_RST} ${L_IN_EDITOR}"
             "${EDITOR:-nano}" "profiles/$sel_conf"
-            exit 0
+            exit $?
             ;;
         MENUCONFIG)
             if [ "$BUILD_MODE" != "SOURCE" ]; then
@@ -3904,4 +3882,4 @@ while true; do
             ;;
     esac
 done
-# checksum:MD5=e6ec21529ae3007c7cdfaff8b57d1075
+# checksum:MD5=4faf5235934d3af9fc40158f080fcf1f

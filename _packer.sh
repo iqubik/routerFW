@@ -40,6 +40,7 @@ FILES=(
     "system/ib_download.py"
     "system/src_builder.sh"
     "system/sb_download_cache.py"
+    "system/src_workdir.py"
     "system/src_prebuilt.sh"
     "system/overlay_permissions.sh"
     "system/dockerfile"
@@ -50,6 +51,9 @@ FILES=(
     "system/import_ipk.sh"
     "system/apk_scanner.sh"
     "system/version.env"
+    "system/update_install.sh"
+    "system/update_managed.sh.txt"
+    "system/update_baseline.sh.tsv"
     "system/check_update.sh"
     "system/lang/ru.env"
     "system/lang/en.env"
@@ -159,6 +163,8 @@ cleanup() {
 trap cleanup EXIT
 
 # --- 2. Генерация шапки распаковщика ---
+unpack_version=$(sed -n 's/^ROUTERFW_VERSION=//p' system/version.env | tr -d '\r')
+[[ "$unpack_version" =~ ^[A-Za-z0-9._-]+$ ]] || exit 1
 echo -e "[PACKER] $(hui Packer_Structure)"
 
 {
@@ -167,6 +173,7 @@ echo -e "[PACKER] $(hui Packer_Structure)"
 #  Unpacker (Smart Edition v${PACKER_VER} SH)
 # ========================================================="
     echo ""
+    printf 'unpack_version=%q\n' "$unpack_version"
     cat << 'EOF'
 release_lang="${SYS_LANG:-${ROUTERFW_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}"
 release_lang="${release_lang%%[-_.@]*}"
@@ -195,7 +202,59 @@ EOF
 cat << 'EOF' >> "$NEW_UNPACKER"
 set -e
 
-cd "$(dirname "$0")"
+unpack_self="$(cd -P -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
+cd -P -- "$(dirname -- "$unpack_self")"
+
+# При незавершённой транзакции сначала возвращаем согласованное состояние.
+installed_version_file=system/version.env
+update_mode=
+repair_current=0
+if [[ "${ROUTERFW_UPDATE_STAGE:-0}" == 1 ]]; then
+    if [[ -e .routerfw-update/pending.json || -L .routerfw-update/pending.json ||
+          -e "$installed_version_file" || -L "$installed_version_file" ||
+          -e profiles/personal.flag || -L profiles/personal.flag || -e _Builder.sh || -L _Builder.sh ]]; then
+        release_text Unpack_CleanFolder >&2
+        exit 1
+    fi
+else
+    if [[ -e .routerfw-update/pending.json || -L .routerfw-update/pending.json ]]; then
+        update_mode=recover
+    elif [[ ( -e _Builder.bat || -L _Builder.bat ) &&
+            ! ( -f _Builder.sh && -f _packer.sh && -f _packer.bat ) ]]; then
+        release_text Unpack_WrongPlatform >&2
+        exit 1
+    elif [[ -e "$installed_version_file" || -L "$installed_version_file" ]]; then
+        if [[ -L "$installed_version_file" || ! -f "$installed_version_file" ]] ||
+           ! installed_version=$(sed -n 's/^ROUTERFW_VERSION=//p' "$installed_version_file" | tr -d '\r') ||
+           [[ ! "$installed_version" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            release_text Unpack_CleanFolder >&2
+            exit 1
+        fi
+        [[ "$installed_version" == "$unpack_version" ]] || update_mode=apply
+    elif [[ -e profiles/personal.flag || -L profiles/personal.flag || -e _Builder.sh || -L _Builder.sh ]]; then
+        update_mode=apply
+    fi
+fi
+if [[ -n "$update_mode" ]]; then
+    # Сначала восстанавливаем проверенный payload в пустой временной папке.
+    # До выбора обновлятора архив не пишет в существующую установку.
+    tmp_root=$(cd -P -- "${TMPDIR:-/tmp}" && pwd)
+    if [[ "$tmp_root/" == "$PWD/"* ]]; then release_text Unpack_CleanFolder >&2; exit 1; fi
+    stage=$(mktemp -d -- "$tmp_root/routerfw-update.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    cp -- "$unpack_self" "$stage/_unpacker.sh"
+    ROUTERFW_UPDATE_STAGE=1 ROUTERFW_REPAIR=0 bash "$stage/_unpacker.sh" >/dev/null
+    if [[ ! -f "$stage/system/update_install.sh" ]]; then release_text Unpack_CleanFolder >&2; exit 1; fi
+    update_status=0
+    bash "$stage/system/update_install.sh" "$update_mode" "$PWD" || update_status=$?
+    [[ "$update_mode" == apply && "$update_status" == 11 ]] || exit "$update_status"
+    if [[ -e .routerfw-update/pending.json || -L .routerfw-update/pending.json ||
+          -e "$installed_version_file" || -L "$installed_version_file" ]]; then
+        release_text Unpack_CleanFolder >&2
+        exit 1
+    fi
+    repair_current=1
+fi
 
 # До извлечения каталогов распаковщик не зависит от файлов проекта.
 if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR+x}" ]]; then
@@ -210,7 +269,9 @@ else
 fi
 
 SKIP_DEFAULTS=0
-if [ -f "profiles/personal.flag" ]; then
+if [[ "${ROUTERFW_UPDATE_STAGE:-0}" == 1 || "$repair_current" == 1 ]]; then
+    SKIP_DEFAULTS=1
+elif [ -f "profiles/personal.flag" ]; then
     release_text Unpack_Personal
     SKIP_DEFAULTS=1
 fi
@@ -226,6 +287,10 @@ decode_file() {
             actual_hash=$(md5sum "$target" | cut -d' ' -f1)
             actual_hash="${actual_hash,,}"
             if [ "$actual_hash" = "$hash" ]; then
+                # Repair возвращает право запуска даже при совпадающем содержимом.
+                if [[ ${ROUTERFW_REPAIR:-0} == 1 && "$target" == *.sh && ! -x "$target" ]]; then
+                    chmod u+x -- "$target" || return 1
+                fi
                 return 0
             fi
             if [ "${ROUTERFW_REPAIR:-0}" != "1" ]; then
@@ -242,12 +307,14 @@ decode_file() {
 
     release_text Unpack_Recover "$target - md5( $hash )"
 
-    tmp=$(mktemp) || return 1
+    # Создаём временный файл рядом с целью: rename будет в пределах одной ФС.
+    mkdir -p -- "$(dirname -- "$target")" || return 1
+    tmp=$(mktemp -- "${target}.routerfw.XXXXXXXX") || return 1
 
     # Извлекаем Base64 блок между маркерами во временный файл.
     # FIX: Используем строгое равенство (==) вместо match (~), 
     # чтобы избежать совпадения имен файлов (например, dockerfile и dockerfile.legacy)
-    if ! awk -v t="$target" '$0 == "# BEGIN_B64_ " t, $0 == "# END_B64_ " t' "$0" | \
+    if ! awk -v t="$target" '$0 == "# BEGIN_B64_ " t, $0 == "# END_B64_ " t' "$unpack_self" | \
         grep -v "BEGIN_B64_" | grep -v "END_B64_" | base64 -d > "$tmp"; then
         rm -f "$tmp"
         release_text Unpack_DecodeFailed "$target" >&2
@@ -269,7 +336,7 @@ decode_file() {
     # mktemp создаёт файл 0600. Задаём права поставки до атомарной замены.
     local mode=644
     [[ "$target" != *.sh ]] || mode=755
-    if ! chmod "$mode" "$tmp" || ! mkdir -p "$(dirname "$target")" || ! mv -fT -- "$tmp" "$target"; then
+    if ! chmod "$mode" "$tmp" || ! mv -fT -- "$tmp" "$target"; then
         rm -f -- "$tmp"
         return 1
     fi
@@ -442,6 +509,7 @@ done
 # 4.2 Завершение скрипта
 cat << 'EOF' >> "$NEW_UNPACKER"
 
+[[ "${ROUTERFW_UPDATE_STAGE:-0}" != 1 ]] || exit 0
 mkdir -p profiles
 if [ ! -f "profiles/personal.flag" ]; then
     echo "Initial setup done" > "profiles/personal.flag"
@@ -510,4 +578,4 @@ echo -e "  $(hui Packer_Updated) _unpacker.sh"
 echo -e "  $(hui Packer_Archived)  $ARCHIVE_NAME"
 echo -e "  $(hui Packer_Done) (v${PACKER_VER} SH)"
 hui_ui_rule
-# checksum:MD5=db78e41991e5245660042b4e6f05feef
+# checksum:MD5=2c62d373700f15616bbc74950464ba89

@@ -1,3 +1,5 @@
+<p align="center"><b>Русский</b> | <a href="09-file-permissions.en.md"><b>English</b></a> | <a href="09-file-permissions.fa.md"><b>فارسی</b></a> | <a href="09-file-permissions.zh.md"><b>简体中文</b></a></p>
+
 # Урок 9: права файлов `custom_files` (IB / SB)
 
 ## Зачем нужна политика
@@ -42,4 +44,4 @@
 После сборки проверь права и содержимое непосредственно в SquashFS внутри `sysupgrade.itb`: тестовый `/etc/routerfw/overlay-probe.txt` должен иметь `0644`, каталог — `0755`, `/etc/uci-defaults/99-permissions.sh` — `0644`. Для проверки SB используй тот же persistent Docker volume (в том числе повторные ON → OFF и v1 → v2). Старые прошивки автоматически не изменяются: требуется новая сборка.
 
 Offline-регрессии: `python3 -B -m unittest tests.test_overlay_permissions` и `bash tests/test_src_builder_lifecycle.sh`. Публикаторы `_packer.sh` и `_packer.bat` включают общий модуль и эту документацию в `_unpacker`.
-# checksum:MD5=7fd561fe134ae5c1d8fc52b1aaae3cff
+# checksum:MD5=8ebfd6533cb9aa498cc945cad13b6e3a

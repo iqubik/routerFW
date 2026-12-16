@@ -107,6 +107,30 @@ class CliSurfaceParity(unittest.TestCase):
             (CLI_FIXTURE / directory).mkdir(parents=True)
         seed_permissions(CLI_FIXTURE, "fixture")
 
+    @unittest.skipUnless(os.name == "nt", "CMD absolute entrypoint")
+    def test_batch_absolute_launcher_uses_only_its_own_worktree(self):
+        with tempfile.TemporaryDirectory() as work:
+            scratch = Path(work)
+            own = scratch / "own install"
+            other = scratch / "other install"
+            shutil.copytree(CLI_FIXTURE, own)
+            (other / ".routerfw-update").mkdir(parents=True)
+            (other / ".routerfw-update/pending.json").write_text("{}")
+            (other / "system").mkdir()
+            (other / "system/version.env").write_bytes(b"ROUTERFW_VERSION=9.91\n")
+            env = dict(os.environ, ROUTERFW_TEST_MODE="1", ROUTERFW_NO_CLS="1")
+            cmd = ["cmd.exe", "/d", "/c", "call", str(own / "_Builder.bat"), "--lang=EN", "help"]
+            wanted = subprocess.run(cmd, cwd=own, env=env, capture_output=True, timeout=15)
+            actual = subprocess.run(cmd, cwd=other, env=env, capture_output=True, timeout=15)
+            self.assertEqual((wanted.returncode, actual.returncode), (0, 0), actual)
+            self.assertEqual(wanted.stdout, actual.stdout)
+            self.assertEqual((other / "system/version.env").read_bytes(), b"ROUTERFW_VERSION=9.91\n")
+            (own / ".routerfw-update").mkdir()
+            (own / ".routerfw-update/pending.json").write_text("{}")
+            blocked = subprocess.run(cmd, cwd=other, env=env, capture_output=True, timeout=15)
+            self.assertEqual(blocked.returncode, 4, blocked)
+            self.assertIn(b"[UPDATE_PENDING]", blocked.stderr)
+
     @classmethod
     def tearDownClass(cls):
         global CLI_FIXTURE
@@ -224,6 +248,8 @@ class CliSurfaceParity(unittest.TestCase):
                 with self.subTest(platform=platform, expected=expected):
                     self.assertIn(expected, p.stdout)
             self.assertNotIn("source build-all", p.stdout)
+            self.assertRegex(p.stdout, r"(?m)^[^\n]*clean, c\s+\[1-6/1-3\] \[id/A\]")
+            self.assertRegex(p.stdout, r"(?m)^[^\n]*check-clear\s+\[id/All\]")
 
     def test_batch_soft_clean_needs_makefile_and_propagates_make_failure(self):
         bat = (REPO / "_Builder.bat").read_text(encoding="utf-8-sig")
@@ -257,6 +283,28 @@ class CliSurfaceParity(unittest.TestCase):
                 if not choice:
                     self.assertEqual(p.returncode, 1, p.stdout[-1200:])
                     self.assertIn("PROFILE EDITOR", p.stdout)
+
+    def test_sh_edit_propagates_editor_exit_code_for_id_and_picker(self):
+        for status in (0, 23):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                shutil.copytree(CLI_FIXTURE, root, dirs_exist_ok=True)
+                editor = root / "fixture-editor"
+                editor.write_bytes(f"#!/bin/bash\nexit {status}\n".encode())
+                editor.chmod(0o755)
+                # A relative path works in both native Bash and Git Bash on Windows.
+                with patch.dict(os.environ, {"EDITOR": "./fixture-editor"}):
+                    for args, selection in ((("edit", "fixture"), None), (("edit",), "1\n")):
+                        result = invoke("sh", *args, cwd=root, input_text=selection)
+                        self.assertEqual(result.returncode, status, result.stdout)
+
+    def test_bulk_build_rejects_reuse_of_an_acceptance_project(self):
+        cases = [(platform, ("build-all",), None) for platform in PLATFORMS]
+        with patch.dict(os.environ, {"ROUTERFW_ACCEPTANCE_PROJECT": "routerfw-accept-012345abcdef-r01"}):
+            for platform, _, _, p in invoke_cases(cases):
+                with self.subTest(platform=platform):
+                    self.assertEqual(p.returncode, 1, p.stdout)
+                    self.assertIn("An acceptance project cannot be reused", p.stdout)
 
     def test_helpers_propagate_real_failure_codes(self):
         helpers = {("wizard",): "create_profile", ("src", "import", "fixture"): "import_ipk"}

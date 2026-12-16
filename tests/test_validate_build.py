@@ -7,6 +7,7 @@ from io import StringIO
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -24,6 +25,39 @@ SPEC.loader.exec_module(validator)
 
 
 class FirmwareValidationTests(unittest.TestCase):
+    def test_quick_and_full_verification_reject_malformed_package_metadata(self):
+        with tempfile.TemporaryDirectory() as work:
+            output = Path(work)
+            manifest = output / "image.manifest"
+            for body, expected in (("base-files", False), ("base-files - ", False),
+                                   ("base-files - 1\nbase-files - 1", False),
+                                   ("base-files - 1", True)):
+                manifest.write_text(body + "\n", encoding="utf-8-sig")
+                for quick in (False, True):
+                    with self.subTest(body=body, quick=quick):
+                        results = dict((name, ok) for name, ok, _ in
+                                       validator.verify(output, None, metadata_only=quick))
+                        self.assertIs(results["package manifest"], expected)
+
+
+    def test_manifest_module_resolves_in_flat_audit_container_layout(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            mount = root / "repo/scripts/validate_build.py"
+            mount.parent.mkdir(parents=True)
+            shutil.copyfile(SCRIPT, mount)
+            flat = root / "opt/routerfw-audit"
+            flat.mkdir(parents=True)
+            shutil.copyfile(SCRIPT.parent / "firmware_audit/package_manifest.py", flat / "package_manifest.py")
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c",
+                 "import runpy,sys; sys.path.insert(0,sys.argv[1]); "
+                 "assert callable(runpy.run_path(sys.argv[2])['read_package_manifest'])",
+                 str(flat), str(mount)],
+                cwd=root, capture_output=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_explicit_package_exclusion_overrides_positive_selection(self):
         expected, excluded = validator.profile_packages({"SRC_PACKAGES": "keep remove -remove"})
         self.assertEqual(expected, {"keep"})
@@ -225,6 +259,17 @@ CONFIG_PACKAGE_wifi-tools=y'"""
                     base + ["capture", str(profile), "demo", str(capture),
                             f"custom_files={inputs}"], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                if mode == "sourcebuilder":
+                    verify = base + ["verify", str(capture), str(profile), f"custom_files={inputs}"]
+                    self.assertEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+                    probe = inputs / "probe.txt"
+                    original = probe.read_bytes()
+                    probe.write_bytes(b"changed while fetching")
+                    rejected = subprocess.run(verify, capture_output=True)
+                    self.assertNotEqual(rejected.returncode, 0, rejected)
+                    self.assertIn(b"SOURCE_INPUTS_CHANGED: custom_files", rejected.stderr)
+                    self.assertFalse((output / validator.SNAPSHOT).exists())
+                    probe.write_bytes(original)
                 result = subprocess.run(
                     base + ["finalize", str(capture), str(output), mode, str(config),
                             str(overlay), str(hook), "1" if mode == "sourcebuilder" else "0"],

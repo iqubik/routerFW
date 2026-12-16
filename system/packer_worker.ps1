@@ -54,7 +54,7 @@ try {
     }
 
     # Текст лицензии сохраняем побайтно: не меняем кодировку и не дописываем MD5-футер.
-    if ($FilePath -iin @('LICENSE', 'LICENSE.en')) {
+    if (($FilePath -replace '\\', '/') -iin @('LICENSE', 'LICENSE.en')) {
         $payload = [System.IO.File]::ReadAllBytes($FilePath)
     } else {
         $isPs1 = [bool]($FilePath -match '\.ps1$')

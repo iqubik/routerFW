@@ -29,6 +29,10 @@ class QueueWiringTests(unittest.TestCase):
         self.assertNotIn('ROUTERFW_QUEUE_RESULT', bat)
         scanner = bat.split('if defined ROUTERFW_BATCH_BAT (', 1)[1]
         self.assertIn('-CheckOnly <nul', scanner)
+        script = SCHEDULER.read_text(encoding="utf-8-sig")
+        main = script.rsplit("$prepareFailures = @{}", 1)[1]
+        self.assertLess(main.index("$batchTimer ="), main.index("Initialize-RouterFWQueueImages"))
+        self.assertLess(main.index("Initialize-RouterFWQueueImages"), main.index("Invoke-RouterFWBuildQueue"))
         packer = (ROOT / "_packer.bat").read_text(encoding="utf-8-sig")
         self.assertEqual(packer.count('call :ADD_FILE "system/build_queue.ps1"'), 1)
         for locale in ("en", "ru", "fa", "zh"):

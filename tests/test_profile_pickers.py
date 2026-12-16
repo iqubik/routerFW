@@ -361,7 +361,23 @@ class ProfilePickers(unittest.TestCase):
                                           input=b"t\n\n0\nY\n" if present else b"T\n0\nY\n",
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=25)
                     if use_pty:
-                        before = proc.stdout.split(b"GATE_MARKER EN", 1)[0]
+                        marker = b"GATE_MARKER EN"
+                        if proc.stdout.count(marker) != 1:
+                            detail = ""
+                            if kind == "bridge":
+                                # Separate a failed cmd.exe bridge/fixture from a redraw failure.
+                                try:
+                                    probe = subprocess.run(
+                                        ["cmd.exe", "/d", "/c", "call", r"scripts\testgate.bat", "--lang", "EN"],
+                                        cwd=root, env=bash_environment(env), stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8,
+                                    )
+                                    detail = f"\nDirect bridge probe: exit={probe.returncode}, output={probe.stdout[-512:]!r}"
+                                except (OSError, subprocess.TimeoutExpired) as error:
+                                    detail = f"\nDirect bridge probe error: {error}"
+                            tail = ANSI.sub("", proc.stdout.decode("utf-8", "replace"))[-8192:]
+                            self.fail(f"{kind}: expected one TestGate marker, exit={proc.returncode}\n{tail}{detail}")
+                        before = proc.stdout.split(marker, 1)[0]
                         args = ["clear"] if any(env.get(k) for k in (
                             "WT_SESSION", "WSL_INTEROP", "WSL_DISTRO_NAME")) else ["clear", "-x"]
                         clear = subprocess.check_output(args, env=env)

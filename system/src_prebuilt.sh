@@ -182,8 +182,8 @@ source_prebuilt_resolve() {
     }
 
     if [[ "$host" == off ]]; then SRC_PREBUILT_HOST_IMAGE=''; fi
-    if [[ "$cross" == off ]]; then SRC_PREBUILT_TOOLCHAIN_FILE=''; fi
-    if [[ "$llvm" == off ]]; then SRC_PREBUILT_LLVM_FILE=''; fi
+    if [[ "$cross" == off ]]; then SRC_PREBUILT_TOOLCHAIN_FILE=''; SRC_PREBUILT_TOOLCHAIN_SHA256=''; fi
+    if [[ "$llvm" == off ]]; then SRC_PREBUILT_LLVM_FILE=''; SRC_PREBUILT_LLVM_SHA256=''; fi
     [[ "$host:$cross:$llvm" != off:off:off ]] || return 1
     source_prebuilt_is_release || {
         source_prebuilt_error "$(hui Pb_Auto)"
@@ -233,6 +233,7 @@ source_prebuilt_resolve() {
                 if ! grep -Fxq CONFIG_NEED_BPF_TOOLCHAIN=y "$config" ||
                     ! grep -Eq '^CONFIG_BPF_TOOLCHAIN_(BUILD_LLVM|PREBUILT)=y$' "$config"; then
                     SRC_PREBUILT_LLVM_FILE=''
+                    SRC_PREBUILT_LLVM_SHA256=''
                     printf '[PREBUILT] %s\n' "$(hui Pb_NoLlvm)"
                     continue
                 fi
@@ -261,7 +262,7 @@ source_prebuilt_resolve() {
         if [[ -n "$problem" ]]; then
             source_prebuilt_error "$kind: $problem." || :
             failed=1
-            if [[ "$kind" == cross ]]; then SRC_PREBUILT_TOOLCHAIN_FILE=''; fi
+            if [[ "$kind" == cross ]]; then SRC_PREBUILT_TOOLCHAIN_FILE=''; SRC_PREBUILT_TOOLCHAIN_SHA256=''; fi
         fi
     done
     [[ "$PREBUILT_MODE" != required || "$failed" == 0 ]] || return 1
@@ -294,8 +295,8 @@ source_prebuilt_select_and_prepare() {
             fi
             case "$status" in
                 21) SRC_PREBUILT_HOST_IMAGE='' ;;
-                22) SRC_PREBUILT_TOOLCHAIN_FILE='' ;;
-                23) SRC_PREBUILT_LLVM_FILE='' ;;
+                22) SRC_PREBUILT_TOOLCHAIN_FILE=''; SRC_PREBUILT_TOOLCHAIN_SHA256='' ;;
+                23) SRC_PREBUILT_LLVM_FILE=''; SRC_PREBUILT_LLVM_SHA256='' ;;
                 *) break ;;
             esac
             printf '[PREBUILT] %s\n' "$(hui Pb_Retry)"
@@ -816,7 +817,8 @@ source_prebuilt_toolchain() {
     local toolchain="${candidates[0]}"
     # OpenWrt GCC specs append $STAGING_DIR/usr/include. An unset staging
     # directory can pick up native libc headers during the compiler probes.
-    mkdir -- "$base/probe-staging" || return 1
+    [[ ! -L "$base/probe-staging" ]] &&
+        mkdir -p -- "$base/probe-staging" || return 1
     candidates=("$toolchain"/bin/*-openwrt-linux-musl*-gcc)
     [[ "${#candidates[@]}" == 1 && -x "${candidates[0]}" ]] || return 1
     gcc="${candidates[0]}"
@@ -872,7 +874,7 @@ source_prebuilt_toolchain() {
 }
 
 source_prebuilt_libgcc_runtime_spec() {
-    local token result='' mode
+    local token result=''
     local -A seen=()
     for token in $1; do
         # ext-toolchain.sh emits concrete paths rooted at ./; reject traversal,
@@ -957,6 +959,158 @@ source_prebuilt_state_directory_safe() {
        ( ! -e .routerfw-prebuilt-build || -d .routerfw-prebuilt-build ) ]]
 }
 
+# Узкое правило для GCC: разрешена подмена только результата расчёта .vermagic,
+# а не текста остальных рецептов ядра. Это проверка совместимости, не sandbox хуков.
+source_prebuilt_vermagic_only() {
+    local kernel=include/kernel-defaults.mk changed index_flags patch_root=$1
+    [[ -f "$kernel" && ! -L "$kernel" && "$(git rev-parse --verify HEAD)" == "$SOURCE_COMMIT" ]] || return 1
+    git diff --cached --quiet --no-ext-diff --no-textconv "$SOURCE_COMMIT" -- || return 1
+    index_flags=$(git ls-files -v) || return 1
+    if grep -Eq '^[a-zS] ' <<< "$index_flags"; then return 1; fi
+    changed=$(git -c core.filemode=true diff --name-only --no-ext-diff --no-textconv "$SOURCE_COMMIT" --) || return 1
+    case "$changed" in
+        "$kernel"|$'feeds.conf.default\ninclude/kernel-defaults.mk') ;;
+        *) return 1 ;;
+    esac
+    python3 -B - "$SOURCE_COMMIT" "$kernel" "$patch_root/$kernel" <<'PY'
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+commit, name, declared_path = sys.argv[1:]
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+mode = git("ls-tree", commit, "--", name).split()[0]
+path = Path(name)
+if mode != b"100644" or not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_mode & 0o111:
+    sys.exit(1)
+original = git("show", commit + ":" + name)
+pattern = rb"(?m)^(\tgrep '=\[ym\]' \$\(LINUX_DIR\)/\.config\.set \| LC_ALL=C sort \| )\$\(MKHASH\) md5( > \$\(LINUX_DIR\)/\.vermagic)$"
+replacement = pattern.replace(rb"\$\(MKHASH\) md5", rb"echo ([a-f0-9]{32})")
+actual = path.read_bytes()
+declared = Path(declared_path)
+if declared.is_symlink() or not declared.is_file() or declared.read_bytes().replace(b"\r\n", b"\n") != actual:
+    sys.exit(1)
+matches = list(re.finditer(replacement, actual))
+if len(matches) != 1:
+    sys.exit(1)
+expected, count = re.subn(pattern, lambda m: m[1] + b"echo " + matches[0][2] + m[2], original)
+if count != 1 or actual != expected:
+    sys.exit(1)
+feeds = Path("feeds.conf.default")
+if b"feeds.conf.default" in git("ls-tree", commit, "--", "feeds.conf.default"):
+    if feeds.is_symlink() or not feeds.is_file() or feeds.stat().st_mode & 0o111:
+        sys.exit(1)
+    upstream = git("show", commit + ":feeds.conf.default")
+    mirrors = upstream if b"immortalwrt" in upstream else upstream.replace(
+        b"https://git.openwrt.org/feed/", b"https://github.com/openwrt/").replace(
+        b"https://git.openwrt.org/project/", b"https://github.com/openwrt/")
+    if feeds.read_bytes() not in (upstream, mirrors):
+        sys.exit(1)
+PY
+}
+
+source_prebuilt_build_inputs() {
+    local host="${1:-}" llvm="${2:-}" cross="${3:-}"
+    local -a build_inputs=(tools toolchain include scripts rules.mk Config.in Makefile config target
+                           package/Makefile package/libs/toolchain .gitignore version)
+    local extra_inputs patch_root="${ROUTERFW_PATCH_SOURCE:-/patches}" patch_nodes=''
+    if [[ -d "$patch_root" ]]; then
+        patch_nodes=$(find "$patch_root" -mindepth 1 ! -type d -printf '%P\n') || return 1
+    fi
+    # Произвольный shell-hook может изменить не только Git дерево (PATH,
+    # ccache, staging и скачанные артефакты). Дифф не является доказательством
+    # его безопасности. Узкое разрешение относится к декларативной накладке.
+    if [[ "$HOOKS_EXECUTED" != 0 ]]; then
+        source_prebuilt_error "$(hui Pb_Hooks)"
+        return 1
+    fi
+    if [[ -n "$patch_nodes" ]]; then
+        if [[ -z "$cross" || "$patch_nodes" != include/kernel-defaults.mk ]] ||
+           ! source_prebuilt_vermagic_only "$patch_root"; then
+            source_prebuilt_error "$(hui Pb_Hooks)"
+            return 1
+        fi
+        if [[ -n "$host" ]]; then return 21; fi
+        if [[ -n "$llvm" ]]; then return 23; fi
+        build_inputs+=(':(exclude)include/kernel-defaults.mk' ':(exclude)include/kernel-defaults.mk.bak')
+        # Backup не входит в make; если присутствует, он должен быть точной копией upstream.
+        if [[ -e include/kernel-defaults.mk.bak || -L include/kernel-defaults.mk.bak ]]; then
+            [[ -f include/kernel-defaults.mk.bak && ! -L include/kernel-defaults.mk.bak ]] &&
+                cmp -s -- include/kernel-defaults.mk.bak <(git show "$SOURCE_COMMIT:include/kernel-defaults.mk") || return 1
+        fi
+    fi
+    # defconfig creates ignored Kconfig build products under scripts/config.
+    extra_inputs=$(git ls-files --others --exclude-standard -- "${build_inputs[@]}") || return 1
+    if ! git diff --quiet --no-ext-diff --no-textconv "$SOURCE_COMMIT" -- "${build_inputs[@]}" || [[ -n "$extra_inputs" ]]; then
+        source_prebuilt_error "$(hui Pb_Inputs)"
+        return 1
+    fi
+    return 0
+}
+
+source_prebuilt_apply_llvm() {
+    local root=$1
+    cp -- .config "$root/before-llvm" || return 1
+    sed -i -E '/^(# )?CONFIG_BPF_TOOLCHAIN_(NONE|HOST|PREBUILT|BUILD_LLVM)[ =]/d' .config || return 1
+    printf '%s\n' 'CONFIG_BPF_TOOLCHAIN_PREBUILT=y' >> .config || return 1
+    if ! make defconfig || ! grep -Fxq CONFIG_USE_LLVM_PREBUILT=y .config ||
+        ! source_prebuilt_config_check "$root/before-llvm" .config llvm; then
+        source_prebuilt_error "$(hui Pb_LlvmRejected)"
+        return 1
+    fi
+}
+
+source_prebuilt_apply_host() {
+    local root=$1
+    cp -- .config "$root/before-host" || return 1
+    # OpenWrt выбирает формат stamp готовых инструментов через AUTOREMOVE.
+    if ! sed -i -E '/^(# )?CONFIG_AUTOREMOVE[ =]/d' .config ||
+       ! printf '%s\n' CONFIG_AUTOREMOVE=y >> .config ||
+       ! make defconfig || ! grep -Fxq CONFIG_AUTOREMOVE=y .config ||
+       ! source_prebuilt_config_check "$root/before-host" .config host; then
+        source_prebuilt_error "$(hui Pb_HostRejected)"
+        return 1
+    fi
+}
+
+source_prebuilt_resume() {
+    local root="$PWD/.routerfw-prebuilt-build" selection
+    local -a components
+    selection=$(python3 -B /src_workdir.py prebuilt-components && printf ".") || return 1
+    # Пустые поля обязательны, в том числе если LLVM не использовался.
+    mapfile -t components <<< "$selection"
+    SRC_PREBUILT_HOST_IMAGE=${components[0]}
+    SRC_PREBUILT_TOOLCHAIN_FILE=${components[1]}
+    SRC_PREBUILT_TOOLCHAIN_SHA256=${components[2]}
+    SRC_PREBUILT_LLVM_FILE=${components[3]}
+    SRC_PREBUILT_LLVM_SHA256=${components[4]}
+    source_prebuilt_build_inputs "$SRC_PREBUILT_HOST_IMAGE" "$SRC_PREBUILT_LLVM_FILE" "$SRC_PREBUILT_TOOLCHAIN_FILE" || return 1
+    # Разрешаем пересобрать состав пакетов и overlay; инструментарий и ABI
+    # должны остаться прежними. Переигрываем только штатные настройки prebuilt.
+    local abi='^CONFIG_(ARCH|ARCH_PACKAGES|TARGET_BOARD|TARGET_SUBTARGET|CPU_TYPE|TARGET_OPTIMIZATION|TARGET_CFLAGS|GCC_VERSION|LIBC|USE_MUSL|USE_GLIBC|SOFT_FLOAT|HAS_FPU|NEED_BPF_TOOLCHAIN|BPF_TOOLCHAIN_[A-Z_]+|KERNEL_PATCHVER|EXTERNAL_TOOLCHAIN|NATIVE_TOOLCHAIN|TOOLCHAINOPTS|SDK|PACKAGE_TOOLCHAIN|IB)='
+    cmp -s <(grep -E "$abi" "$root/original" | sort) <(grep -E "$abi" .config | sort) || return 1
+    cp -- .config "$root/original" || return 1
+    if [[ -n "$SRC_PREBUILT_TOOLCHAIN_FILE" ]]; then
+        source_prebuilt_cross_toolchain_compatible "$SRC_PREBUILT_TOOLCHAIN_FILE" .config &&
+            source_prebuilt_toolchain "$root/cross" "$SRC_PREBUILT_TOOLCHAIN_FILE" &&
+            source_prebuilt_config_check "$root/original" .config cross || return 1
+    fi
+    if [[ -n "$SRC_PREBUILT_LLVM_FILE" ]]; then
+        "$root/llvm/llvm-bpf/bin/clang" --target=bpf -x c -c /dev/null -o /dev/null &&
+            source_prebuilt_apply_llvm "$root" || return 1
+    fi
+    if [[ -n "$SRC_PREBUILT_HOST_IMAGE" ]]; then
+        staging_dir/host/bin/cmake --version >/dev/null &&
+            source_prebuilt_apply_host "$root" || return 1
+    fi
+    cp -- .config "$root/config" || return 1
+    printf '[PREBUILT] %s\n' "$(hui Pb_Resumed)"
+}
+
 source_prepare_prebuilt() (
     local root="$PWD/.routerfw-prebuilt-build" stage='' complete=0 had_staging=0
     local origin archive
@@ -968,17 +1122,7 @@ source_prepare_prebuilt() (
         return 1
     fi
     origin="$PREBUILT_ORIGIN"
-    [[ "$HOOKS_EXECUTED" == 0 && -z "$(find /patches -mindepth 1 ! -type d -print -quit)" ]] ||
-        { source_prebuilt_error "$(hui Pb_Hooks)"; return 1; }
-    local -a build_inputs=(tools toolchain include scripts rules.mk Config.in Makefile config target
-                           package/Makefile package/libs/toolchain .gitignore version)
-    local extra_inputs
-    # defconfig creates ignored Kconfig build products under scripts/config.
-    extra_inputs=$(git ls-files --others --exclude-standard -- "${build_inputs[@]}") || return 1
-    if ! git diff --quiet "$SOURCE_COMMIT" -- "${build_inputs[@]}" || [[ -n "$extra_inputs" ]]; then
-        source_prebuilt_error "$(hui Pb_Inputs)"
-        return 1
-    fi
+    source_prebuilt_build_inputs "$host" "$llvm" "$cross" || return $?
     [[ -n "$host$cross$llvm" ]] || { source_prebuilt_error "$(hui Pb_Empty)"; return 1; }
     if [[ -n "$host" ]]; then
         local approved_host
@@ -1028,9 +1172,13 @@ source_prepare_prebuilt() (
            -z "$(find staging_dir -mindepth 1 -maxdepth 1 ! -name host -print -quit)" &&
            ! -e staging_dir/host/stamp ]] || return 1
     fi
-    mkdir -- "$root" || return 1
+    if declare -p PREBUILT_IDENTITY >/dev/null 2>&1; then
+        python3 -B /src_workdir.py prebuilt-claim -- "${PREBUILT_IDENTITY[@]}" || return 1
+    else
+        mkdir -- "$root" || return 1
+    fi
     if ! cp -- .config "$root/original"; then
-        rm -f -- "$root/original" && rmdir -- "$root"
+        rm -f -- "$root/original" "$root/claim.json" && rmdir -- "$root"
         return 1
     fi
     trap '
@@ -1081,7 +1229,6 @@ source_prepare_prebuilt() (
         fi
     fi
     if [[ -n "$llvm" ]]; then
-        cp -- .config "$root/before-llvm" || return 1
         source_prebuilt_archive "$origin/$llvm" "$llvm_sha" "$root/llvm" ||
             { source_prebuilt_error "$(hui Pb_LlvmArchive)"; return 23; }
         local llvm_version="${llvm#llvm-bpf-}"
@@ -1092,25 +1239,10 @@ source_prepare_prebuilt() (
             source_prebuilt_error "$(hui Pb_LlvmLayout)"
             return 23
         fi
-        sed -i -E '/^(# )?CONFIG_BPF_TOOLCHAIN_(NONE|HOST|PREBUILT|BUILD_LLVM)[ =]/d' .config || return 1
-        printf '%s\n' 'CONFIG_BPF_TOOLCHAIN_PREBUILT=y' >> .config || return 1
-        if ! make defconfig || ! grep -Fxq CONFIG_USE_LLVM_PREBUILT=y .config ||
-            ! source_prebuilt_config_check "$root/before-llvm" .config llvm; then
-            source_prebuilt_error "$(hui Pb_LlvmRejected)"
-            return 23
-        fi
+        source_prebuilt_apply_llvm "$root" || return 23
     fi
     if [[ -n "$host" ]]; then
-        cp -- .config "$root/before-host" || return 1
-        # Upstream's prebuilt tools use the reproducible stamp format selected
-        # by AUTOREMOVE. Without it make prepares the same tools again.
-        if ! sed -i -E '/^(# )?CONFIG_AUTOREMOVE[ =]/d' .config ||
-            ! printf '%s\n' CONFIG_AUTOREMOVE=y >> .config ||
-            ! make defconfig || ! grep -Fxq CONFIG_AUTOREMOVE=y .config ||
-            ! source_prebuilt_config_check "$root/before-host" .config host; then
-            source_prebuilt_error "$(hui Pb_HostRejected)"
-            return 21
-        fi
+        source_prebuilt_apply_host "$root" || return 21
     fi
     if [[ -n "$host" ]]; then
         [[ -x scripts/ext-tools.sh ]] ||
@@ -1170,7 +1302,8 @@ if llvm:
 (root / "evidence.json").write_text(json.dumps(evidence) + "\n")
 PY
     cp -- .config "$root/config" || return 1
+    python3 -B /src_workdir.py prebuilt-select -- "$host" "$cross" "$cross_sha" "$llvm" "$llvm_sha" || return 1
     complete=1
     printf '[PREBUILT] %s\n' "$(hui Pb_Prepared)"
 )
-# checksum:MD5=e37347b84d3cb5eab47d7a0b8bf9b19c
+# checksum:MD5=1044d343387d19174b03bd8a9dcd58ea

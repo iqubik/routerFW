@@ -12,6 +12,10 @@
 
 ## محدودیت‌های ساخت
 
+### Bash: `[ROUTERFW_RUNTIME] error=docker-config`
+
+این خطا پیش از ساخت رخ می‌دهد. اجراگر برای کلاینت بومی `docker` تنظیماتی موقت و بدون اطلاعات ورود به رجیستری می‌سازد. اگر `${DOCKER_CONFIG:-$HOME/.docker}/config.json` وجود دارد، خروجی `command -v python3`، دسترسی خواندن و معتبر بودن JSON (از نوع شیء) را بررسی کنید. نوشتن در `${TMPDIR:-/tmp}` باید مجاز باشد. فایل اصلی را حذف و محتوایش را منتشر نکنید. این مرحله با `docker.exe` در WSL اجرا نمی‌شود و خطا ارتباطی به Python داخل کانتینر ندارد.
+
 ### Source Builder: تفاوت خرابی ذخیره‌سازی با خطای کامپایل
 
 **نشانه‌ها:** پس از `make ... Error 1`، گزارش شامل `Read-only file system`، ‏`No space left on device`، ‏`Input/output error`، شکست نوشتن در `/tmp` یا خطاهای Git است. عبارت `Error 1` به‌تنهایی **نه خرابی ذخیره‌سازی را ثابت می‌کند و نه نامعتبر بودن پروفایل را**.
@@ -63,4 +67,4 @@ make target/linux/install -j1 V=s 2>&1 | tee /tmp/image_build.log
 *   نصب روی RAX3000M eMMC و مسائل overlay و U-Boot: [درس ۶](06-rax3000m-emmc-flash.fa.md).
 
 بازگشت به [فهرست درس‌ها](index.fa.md).
-# checksum:MD5=f4f97a374dbb931050b4e77ffae1bac6
+# checksum:MD5=870d16574cba3c9923382c9773136d60

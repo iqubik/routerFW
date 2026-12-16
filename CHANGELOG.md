@@ -128,6 +128,7 @@ asset:	OWRTrouterFW_Builder_v2.1.zip
 # Пример добавления в .conf файл
 SRC_EXTRA_CONFIG="CONFIG_TARGET_KERNEL_PARTSIZE=256 \
 CONFIG_PACKAGE_wpad-mbedtls=y"
+```
 
 
 ## ========== TAG: 2.4 ==========

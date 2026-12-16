@@ -82,6 +82,8 @@ class SourceZipTests(unittest.TestCase):
                      ".env", ".env.production", "credentials.json", "docs/secrets.txt",
                      ".ssh/id_rsa", "docs/local.settings.md"):
             self._write(name)
+        self._write(".routerfw-update/txn-001/backup/profiles/demo.conf")
+        self._write("system/version.env.routerfw.bak")
         self._write(".env.example")
         mod.create_source_zip(self.root, self.out)
         self.assertEqual(self._names(), {"README.md", ".env.example"})
@@ -93,6 +95,9 @@ class SourceZipTests(unittest.TestCase):
         self._write("custom_patches/a/001.patch")
         self._write("src_packages/a/Makefile")
         self._write("keys/public.pem")
+        self._write(".routerfw-update/pending.json")
+        self._write(".routerfw-update/txn-001/backup/profiles/demo.conf")
+        self._write("system/version.env.routerfw.bak")
         mod.create_source_zip(self.root, self.out, include_custom=True)
         self.assertEqual(self._names(), {"README.md", "custom_files/a/hooks.sh",
                                           "custom_patches/a/001.patch", "src_packages/a/Makefile"})
@@ -101,6 +106,8 @@ class SourceZipTests(unittest.TestCase):
         self.assertNotIn('custom_files/a/id_rsa', inventory)
         self.assertNotIn('custom_packages/a/firmware.ipk', inventory)
         self.assertNotIn('keys/public.pem', inventory)
+        self.assertNotIn('.routerfw-update', inventory)
+        self.assertNotIn('.routerfw.bak', inventory)
 
     def test_large_file_guard_skips_without_failing(self):
         self._write("docs/large.txt", "z" * (1024 * 1024 + 1))

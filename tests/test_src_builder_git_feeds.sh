@@ -258,6 +258,80 @@ mv "$TMP/saved-feeds.conf.default" feeds.conf.default
 pass 'missing feed config fails with actionable error'
 
 # Regression: tests must exercise functions that production actually invokes.
+# Холодный профиль, повторное использование другим профилем и восстановление архива.
+(
+    export ROUTERFW_SB_SOURCE_CACHE_ROOT="$TMP/source-archives"
+    mkdir -p "$ROUTERFW_SB_SOURCE_CACHE_ROOT" "$TMP/source-cold" "$TMP/source-warm" "$TMP/source-repair"
+    SRC_REPO="$TMP/origin-one"
+    ln -s source.txt "$SRC_REPO/source-link"
+    git -C "$SRC_REPO" add source-link
+    git -C "$SRC_REPO" commit -qm 'source metadata fixture'
+    MAIN_SHA=$(git -C "$SRC_REPO" rev-parse HEAD)
+    git -C "$SRC_REPO" tag -am 'signed-style annotated ref' routerfw-cache-tag "$MAIN_SHA"
+    SRC_BRANCH=refs/tags/routerfw-cache-tag
+    cd "$TMP/source-cold"
+    source_sync_git > "$TMP/source-cold.log" 2>&1 || { cat "$TMP/source-cold.log"; exit 1; }
+    assert_contains "$TMP/source-cold.log" '[SOURCE CACHE] STORE' 'cold source cache'
+    assert_eq "$(git rev-parse HEAD)" "$MAIN_SHA" 'annotated tag resolves to commit'
+    source_sync_git > "$TMP/source-tag-warm.log" 2>&1 || { cat "$TMP/source-tag-warm.log"; exit 1; }
+    if grep -Fq '[SOURCE CACHE]' "$TMP/source-tag-warm.log"; then fail 'unchanged release tag touched archive'; fi
+    mv "$SRC_REPO" "$SRC_REPO.offline"
+    SRC_BRANCH="$MAIN_SHA"
+    cd "$TMP/source-warm"
+    source_sync_git > "$TMP/source-warm.log" 2>&1 || { cat "$TMP/source-warm.log"; exit 1; }
+    assert_contains "$TMP/source-warm.log" '[SOURCE CACHE] HIT' 'offline exact checkout'
+    assert_eq "$(git rev-parse HEAD)" "$MAIN_SHA" 'cached HEAD'
+    assert_eq "$(git rev-parse 'refs/tags/routerfw-cache-tag^{commit}')" "$MAIN_SHA" 'cached annotated tag'
+    [[ -x scripts/feeds ]] || fail 'cached executable metadata lost'
+    [[ "$(readlink source-link)" == source.txt ]] || fail 'cached symlink metadata lost'
+    [[ ! -e feeds ]] || fail 'feeds leaked into source archive'
+    for acceptance in ROUTERFW_BUILD_RUN_ID ROUTERFW_ACCEPTANCE_FEEDS_LOCK; do
+        mkdir "$TMP/$acceptance"
+        if (cd "$TMP/$acceptance"; export "$acceptance=isolated"; source_sync_git > "$TMP/$acceptance.log" 2>&1); then
+            fail "$acceptance used pre-existing archive while origin was offline"
+        fi
+        if grep -Fq '[SOURCE CACHE]' "$TMP/$acceptance.log"; then fail 'acceptance touched archive'; fi
+    done
+    mv "$SRC_REPO.offline" "$SRC_REPO"
+    archive=("$ROUTERFW_SB_SOURCE_CACHE_ROOT/"*.tar.gz)
+    [[ "${#archive[@]}" == 1 ]] || fail 'expected one shared archive'
+    # Второй профиль восстанавливает ветку из того же архива, как обычный fetch.
+    mkdir "$TMP/source-branch"
+    (
+        cd "$TMP/source-branch"
+        git -C "$SRC_REPO" branch -f routerfw-cache-branch "$MAIN_SHA"
+        SRC_BRANCH=routerfw-cache-branch
+        # Предыдущий шаг повредил архив для теста repair, поэтому branch проверяем
+        # до его порчи (см. перенос ниже).
+        source_sync_git > "$TMP/source-branch.log" 2>&1 || { cat "$TMP/source-branch.log"; exit 1; }
+        assert_contains "$TMP/source-branch.log" '[SOURCE CACHE] HIT' 'branch archive reuse'
+        assert_eq "$(git rev-parse refs/remotes/origin/routerfw-cache-branch)" "$MAIN_SHA" 'initial branch tracking'
+        git -C "$SRC_REPO" branch -f routerfw-cache-branch "$ALT_SHA"
+        SRC_BRANCH="$ALT_SHA"
+        source_sync_git > "$TMP/source-other.log" 2>&1 || { cat "$TMP/source-other.log"; exit 1; }
+        SRC_BRANCH=routerfw-cache-branch
+        source_sync_git > "$TMP/source-forward.log" 2>&1 || { cat "$TMP/source-forward.log"; exit 1; }
+        assert_eq "$(git rev-parse HEAD)" "$ALT_SHA" 'available object new branch head'
+        assert_eq "$(git rev-parse refs/remotes/origin/routerfw-cache-branch)" "$ALT_SHA" 'advanced branch tracking'
+        git -C "$SRC_REPO" branch -f routerfw-cache-branch "$MAIN_SHA"
+        source_sync_git > "$TMP/source-rewind.log" 2>&1 || { cat "$TMP/source-rewind.log"; exit 1; }
+        assert_eq "$(git rev-parse HEAD)" "$MAIN_SHA" 'rewound branch HEAD'
+        assert_eq "$(git rev-parse refs/remotes/origin/routerfw-cache-branch)" "$MAIN_SHA" 'rewound branch tracking'
+        assert_eq "$(git rev-parse 'refs/tags/routerfw-cache-tag^{commit}')" "$MAIN_SHA" 'branch moves keep tag'
+    )
+    printf 'corrupt\n' > "${archive[0]}"
+    mkdir "$TMP/source-repair-concurrent"
+    (cd "$TMP/source-repair-concurrent"; export GIT_CONFIG_GLOBAL="$TMP/gitconfig-parallel"; source_sync_git > "$TMP/source-repair-concurrent.log" 2>&1) &
+    worker=$!
+    cd "$TMP/source-repair"
+    source_sync_git > "$TMP/source-repair.log" 2>&1 || { cat "$TMP/source-repair.log"; exit 1; }
+    wait "$worker" || { cat "$TMP/source-repair-concurrent.log"; exit 1; }
+    cat "$TMP/source-repair.log" "$TMP/source-repair-concurrent.log" > "$TMP/source-parallel.log"
+    assert_eq "$(grep -Fc '[SOURCE CACHE] STORE' "$TMP/source-parallel.log")" 1 'one publisher'
+    assert_eq "$(grep -Fc '[SOURCE CACHE] HIT' "$TMP/source-parallel.log")" 1 'one parallel reader'
+    assert_contains "$TMP/source-parallel.log" '[SOURCE CACHE] REPAIR' 'corrupt central cache'
+)
+pass 'source archive preserves source metadata, works offline by exact SHA and self-heals'
 grep -Fq "source_measure 'git fetch and checkout' source_sync_git || exit 1" "$ROOT/system/src_builder.sh" || fail 'production Git call site missing'
 grep -Fq "source_measure 'feeds refresh/check' source_sync_feeds || exit 1" "$ROOT/system/src_builder.sh" || fail 'production feeds call site missing'
 pass 'production code actually invokes tested Git and feeds helpers'

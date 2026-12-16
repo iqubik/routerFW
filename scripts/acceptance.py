@@ -235,10 +235,17 @@ def audit_inventory():
     report_dirs = ([root] if root.is_dir() else [])
     if acceptance.is_dir():
         report_dirs.extend(path for path in acceptance.rglob("firmware_audit") if path.is_dir())
-    report_paths = sorted({path for directory in report_dirs for path in directory.glob("*.json")})
-    for path in report_paths:
-        if path.name.endswith(".rootfs-tree.json") or path.is_symlink():
-            continue
+    # Время в имени задаёт audit_firmware.run. Копирование архива или имя
+    # каталога приёмки не должно делать старый отчёт новее последней проверки.
+    def report_order(path):
+        match = re.search(r"-(\d{8}T\d{12}Z)\.json\Z", path.name)
+        stamp = match[1] if match else datetime.fromtimestamp(
+            path.stat().st_mtime, timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        return stamp, path.as_posix()
+
+    report_paths = {path for directory in report_dirs for path in directory.glob("*.json")
+                    if not path.name.endswith(".rootfs-tree.json") and not path.is_symlink() and path.is_file()}
+    for path in sorted(report_paths, key=report_order):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
@@ -345,14 +352,15 @@ def attach_audit_evidence(item, reports):
                isinstance(report.get("image_sha256"), str) and
                report["image_sha256"].lower() == item["sha256"].lower() and
                report.get("profile_id") == item.get("profile_id") and
+               report.get("image") == item.get("name") and
                report.get("collection") == item.get("collection")]
     if not matched:
         item.update({"audit_status": "UNVERIFIED", "extract_status": "UNVERIFIED",
                      "rootfs_recognized": False,
-                     "reason": "no audit report bound by image SHA256, profile, and collection"})
+                     "reason": "no audit report bound by image name, SHA256, profile, and collection"})
         return item
-    passing = [report for report in matched if report.get("status") == "pass"]
-    report = (passing or matched)[-1]
+    # audit_inventory возвращает от старых к новым, без приоритета PASS.
+    report = matched[-1]
     item.update({"audit_status": report.get("status", "UNVERIFIED"),
                  "extract_status": report.get("extract_status") or "UNVERIFIED",
                  "rootfs_recognized": report.get("rootfs_recognized", False),
@@ -361,10 +369,36 @@ def attach_audit_evidence(item, reports):
     return item
 
 
+def _audit_rows(audit, *, legacy_smoke=False):
+    """Проверить структуру доказательств до интерпретации общего вердикта."""
+    expected = {"pass": True, "warning": True, "not_applicable": True,
+                "fail": False, "unverified": False}
+    rows = audit.get("results") if isinstance(audit, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("firmware audit has no result rows")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("invalid firmware audit result")
+        name, status = row.get("check"), row.get("status")
+        if not isinstance(name, str) or not name.strip() or name.strip() in seen:
+            raise ValueError(f"invalid or duplicate firmware audit check: {name}")
+        seen.add(name.strip())
+        # Старые smoke-отчёты иногда опускали ok для явного fail.
+        if legacy_smoke and status == "fail" and "ok" not in row:
+            continue
+        if not isinstance(status, str) or status not in expected or row.get("ok") is not expected[status]:
+            raise ValueError(f"firmware audit verdict contradicts check: {name}")
+    return rows
+
+
 def smoke_audit_status(report, exit_code):
     if exit_code == 2:
         return "FAIL"
-    results = report.get("results") if isinstance(report.get("results"), list) else []
+    try:
+        results = _audit_rows(report, legacy_smoke=True)
+    except ValueError:
+        return "FAIL"
     failures = [item for item in results if isinstance(item, dict) and item.get("status") == "fail"]
     actionable = [item for item in failures if not (
         item.get("check") == "build snapshot" and item.get("detail", "").startswith("missing; available"))]
@@ -373,7 +407,8 @@ def smoke_audit_status(report, exit_code):
     if failures or report.get("status") in {"partial", "warning"} or any(
             isinstance(item, dict) and item.get("status") in {"warning", "unverified"} for item in results):
         return "UNVERIFIED"
-    return "PASS" if exit_code == 0 and report.get("status") == "pass" else "FAIL"
+    return ("PASS" if exit_code == 0 and report.get("status") == "pass"
+            and any(row["status"] == "pass" for row in results) else "FAIL")
 
 
 def validate_postconditions(items):
@@ -1201,6 +1236,7 @@ def compose_file(scenario, stage, run_root, docker_cli="docker", *, prebuilt_req
     if builder == "sourcebuilder":
         mounts.insert(2, (stage / "patches", "/patches", "ro"))
         mounts.append((ROOT / "system" / "src_prebuilt.sh", "/src_prebuilt.sh", "ro"))
+        mounts.append((ROOT / "system" / "src_workdir.py", "/src_workdir.py", "ro"))
         if observe:
             evidence_dir = run_root / "compiler-observation"
             evidence_dir.mkdir()
@@ -1578,6 +1614,27 @@ def preflight(scenario_id, online=True):
             "checks": checks, "blockers": blockers, "failures": failures}
 
 
+def _smoke_binding_status(report, by_name, report_path, image, profile, collection):
+    """Связать положительный smoke с точным файлом и сохранённым деревом."""
+    required = ("SHA256 manifest", "profiles.json images", "selected firmware image",
+                "OpenWrt rootfs identity", "rootfs tree")
+    if any(by_name.get(name, {}).get("status") != "pass" for name in required):
+        return "UNVERIFIED"
+    artifact = report.get("image_artifact")
+    if not isinstance(artifact, dict) or not {"name", "size", "sha256", "collection"} <= artifact.keys():
+        return "UNVERIFIED"
+    if (report.get("profile_id") != profile or report.get("image") != image.name
+            or artifact["name"] != image.name or artifact["collection"] != collection
+            or type(artifact["size"]) is not int or artifact["size"] != image.stat().st_size
+            or artifact["sha256"] != sha256(image)):
+        raise ValueError("smoke audit does not match the selected image or profile")
+    tree_path = report_path.with_name(report_path.stem + ".rootfs-tree.json")
+    if tree_path.is_symlink() or not tree_path.is_file() or not report.get("rootfs_tree_sha256"):
+        return "UNVERIFIED"
+    validate_inventory(json.loads(tree_path.read_text(encoding="utf-8")), report["rootfs_tree_sha256"])
+    return "PASS"
+
+
 def smoke_run(run_id):
     started = perf_counter()
     report_root = acceptance_run_dir(run_id, create=True)
@@ -1604,15 +1661,21 @@ def smoke_run(run_id):
         if scenario_id == "R06":
             expected = ["*radxa_rock-5t*ext4-sysupgrade.img.gz",
                         "*radxa_rock-5t*squashfs-sysupgrade.img.gz"]
+        # Маски заводских образов широкие; манифесты и контрольные суммы не образы.
+        image_suffixes = (".bin", ".img", ".img.gz", ".itb", ".tar", ".tar.gz", ".trx", ".ubi")
         image_paths = sorted(path for path in collection.iterdir() if path.is_file() and not path.is_symlink()
+                             and path.name.lower().endswith(image_suffixes)
                              and any(fnmatch.fnmatchcase(path.name, pattern) for pattern in expected))
+        missing_patterns = [pattern for pattern in expected
+                            if not any(fnmatch.fnmatchcase(path.name, pattern) for path in image_paths)]
         if not image_paths:
             results.append({"scenario_id": scenario_id, "status": "UNVERIFIED",
                              "collection": collection.relative_to(ROOT).as_posix(),
-                             "reason": "no image matches declared smoke patterns"})
+                             "reason": "no image matches declared smoke patterns",
+                             "missing_patterns": missing_patterns})
             continue
         scenario_result = {"scenario_id": scenario_id, "collection": collection.relative_to(ROOT).as_posix(),
-                           "images": []}
+                           "images": [], "missing_patterns": missing_patterns}
         for image in image_paths:
             before = set(audit_dir.glob("*.json"))
             try:
@@ -1625,14 +1688,18 @@ def smoke_run(run_id):
                 if len(reports) != 1:
                     raise RuntimeError("audit did not produce exactly one new report")
                 report_path = reports[0]
+                if report_path.is_symlink():
+                    raise ValueError("symlinked smoke audit report")
                 report = json.loads(report_path.read_text(encoding="utf-8"))
-                extraction = next((item for item in report.get("results", [])
-                                   if item.get("check") == "rootfs extraction"), None)
-                identity = next((item for item in report.get("results", [])
-                                 if item.get("check") == "OpenWrt rootfs identity"), None)
-                evidence = report.get("image_artifact", {})
-                extracted = bool(identity and identity.get("status") == "pass")
+                rows = _audit_rows(report, legacy_smoke=True)
+                by_name = {item["check"]: item for item in rows}
+                extraction = by_name.get("rootfs extraction")
+                identity = by_name.get("OpenWrt rootfs identity")
+                evidence = report.get("image_artifact") if isinstance(report.get("image_artifact"), dict) else {}
                 status = smoke_audit_status(report, exit_code)
+                if status == "PASS":
+                    status = _smoke_binding_status(report, by_name, report_path, image, scenario["profile"],
+                                                   scenario_result["collection"])
                 scenario_result["images"].append({
                     "image": image.name, "sha256": evidence.get("sha256"), "size": evidence.get("size"),
                     "audit_report": report_path.relative_to(ROOT).as_posix(), "audit_status": report.get("status"),
@@ -1645,7 +1712,7 @@ def smoke_run(run_id):
                                                   "reason": str(error)})
         image_statuses = [item["status"] for item in scenario_result["images"]]
         scenario_result["status"] = ("FAIL" if "FAIL" in image_statuses else
-                                      "UNVERIFIED" if "UNVERIFIED" in image_statuses else "PASS")
+                                      "UNVERIFIED" if missing_patterns or "UNVERIFIED" in image_statuses else "PASS")
         results.append(scenario_result)
     statuses = [item["status"] for item in results]
     report = {"schema": 1, "run_id": run_id, "type": "existing-image-smoke",
@@ -2051,14 +2118,12 @@ def _matrix_image_paths(scenario, collection, entry):
 
 def _check_audit_verdict(scenario_id, audit):
     # Исключение R10 касается только module vermagic, не прочих ошибок прошивки.
-    for row in audit.get("results", []):
-        if not isinstance(row, dict):
-            raise ValueError("invalid firmware audit result")
-        if (scenario_id == "R10" and row.get("check") == "module vermagic"
-                and row.get("status") == "unverified" and row.get("ok", False) is False):
+    for row in _audit_rows(audit):
+        if (scenario_id == "R10" and row["check"] == "module vermagic"
+                and row["status"] == "unverified"):
             continue
-        if row.get("status", "pass") not in ("pass", "warning") or row.get("ok", True) is not True:
-            raise ValueError(f"firmware audit verdict contradicts check: {row.get('check')}")
+        if row["status"] not in ("pass", "warning"):
+            raise ValueError(f"firmware audit verdict contradicts check: {row['check']}")
 
 
 def _matrix_validate_run(scenario, run_path, run_report, entry, recheck=None, *, verified=None):
@@ -3305,7 +3370,7 @@ def routerfw_build_provenance(root=None):
         "system/podman-compose.yaml", "system/podman-compose-src.yaml",
         "system/dockerfile", "system/dockerfile.legacy", "system/src.dockerfile",
         "system/src.dockerfile.legacy", "system/openssl.cnf",
-        "system/ib_builder.sh", "system/ib_download.py", "system/src_builder.sh", "system/src_prebuilt.sh",
+        "system/ib_builder.sh", "system/ib_download.py", "system/src_builder.sh", "system/src_prebuilt.sh", "system/src_workdir.py",
         "system/overlay_permissions.sh", "system/lang/helper.sh",
         "system/lang/build.en.env", "system/lang/build.ru.env",
         "system/lang/build.fa.env", "system/lang/build.zh.env",
@@ -3314,6 +3379,7 @@ def routerfw_build_provenance(root=None):
         "scripts/acceptance.py", "scripts/acceptance/observe_compilers.sh",
         "scripts/acceptance/run_observed_build.sh",
         "scripts/audit_firmware.py", "scripts/validate_build.py",
+        "scripts/firmware_audit/install-python-deps.sh",
         "system/lang/operator.py",
         "system/lang/cli.en.env", "system/lang/cli.ru.env",
         "system/lang/cli.fa.env", "system/lang/cli.zh.env",

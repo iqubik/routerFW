@@ -190,19 +190,15 @@ def main():
                                    "pass" if ok else "fail",
                          "detail": detail}
                         for name, ok, detail in collection_checks
-                        if not rescue or name not in ("package manifest", "current profile packages")]
+                        # Для rescue проверяем собственный манифест через тот же строгий
+                        # разбор. Нельзя сравнивать его с набором пакетов sysupgrade.
+                        if not rescue or (name != "current profile packages"
+                                          and (manifest is not None or name != "package manifest"))]
                 if rescue:
                     items.append({"check": "current profile packages", "ok": True, "status": "not_applicable",
                                   "detail": "persistent package selection does not apply to rescue"})
                     if manifest is None:
                         items.append(_unverified("package manifest", "no exact rescue package manifest"))
-                    else:
-                        nonempty = (manifest.is_file() and any(
-                            line.strip() for line in manifest.read_text(encoding="utf-8", errors="replace").splitlines()))
-                        items.append({"check": "package manifest", "ok": nonempty,
-                                      "status": "pass" if nonempty else "fail",
-                                      "detail": f"{manifest.name}: image-specific rescue manifest"
-                                                if nonempty else "rescue package manifest is missing or empty"})
                 return items
 
             try:

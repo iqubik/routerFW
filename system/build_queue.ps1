@@ -581,6 +581,8 @@ Write-RouterFWQueueRule
 Write-Host ''
 $env:ROUTERFW_QUEUE_COMPOSE_OVERRIDE = ''
 $prepareFailures = @{}
+# Общее время включает предсборку образов, как в SH.
+$batchTimer = [Diagnostics.Stopwatch]::StartNew()
 if ($env:CONTAINER_EXE -and -not $env:ROUTERFW_TEST_MODE) {
     $env:ROUTERFW_QUEUE_COMPOSE_OVERRIDE = Initialize-RouterFWQueueImages $root $profiles $logDir $env:CONTAINER_EXE $prepareFailures
 }
@@ -614,8 +616,6 @@ $queueState = {
     param($activeProfiles, $pendingProfiles)
     Write-RouterFWQueuePanel $panel $activeProfiles $pendingProfiles
 }
-# Общее время — от запуска очереди, а не сумма параллельных задач.
-$batchTimer = [Diagnostics.Stopwatch]::StartNew()
 try {
     $result = Invoke-RouterFWBuildQueue $profiles $maxJobs $startBuild $readStatus $report -OnQueueState $queueState -PrepareFailures $prepareFailures
 } finally {
@@ -624,4 +624,4 @@ try {
 $batchTimer.Stop()
 Write-RouterFWBuildSummary @($profiles | ForEach-Object { $results[$_] }) $batchTimer.Elapsed $logDir
 exit $result
-# checksum:MD5=36cc076cfb5ea5228129e8abb8937607
+# checksum:MD5=009e10182595bc306ace8cefcfd9c67a

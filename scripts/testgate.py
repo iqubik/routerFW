@@ -345,12 +345,21 @@ def wsl_suite_command(linux_root, log, jobs, locale, compact, *, ci=False):
     ]
 
 
+def suite_job_limits(requested: int | None, logical_cpu: int) -> tuple[int, int]:
+    """Return BAT/WSL budgets; an explicit value overrides both lanes."""
+    if requested is not None:
+        return requested, requested
+    # BAT запускает много коротких PowerShell/cmd процессов и заканчивает позже.
+    # На крупных ПК отдаём ему свободные слоты, не разгоняя WSL одновременно.
+    return max(4, min(8, logical_cpu - 4)), 4
+
+
 def _run(argv: list[str] | None) -> int:
     global WSL_DISTRO
     parser = argparse.ArgumentParser(description=text("gate_desc"))
     add_locale_option(parser)
     parser.add_argument("--wsl-distro", default=WSL_DISTRO, help=text("gate_help_distro", default=WSL_DISTRO))
-    parser.add_argument("--jobs", type=int, default=os.environ.get("ROUTERFW_TEST_JOBS", "4"),
+    parser.add_argument("--jobs", type=int, default=os.environ.get("ROUTERFW_TEST_JOBS"),
                         help=text("gate_help_jobs"))
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                         help=text("gate_help_color"))
@@ -364,7 +373,9 @@ def _run(argv: list[str] | None) -> int:
         try:
             print_frame(text("gate_menu_title"), color=color_enabled(args.color))
             args.wsl_distro = input(text("gate_menu_distro", distro=args.wsl_distro) + " ").strip() or args.wsl_distro
-            jobs = input(text("gate_menu_jobs", jobs=args.jobs) + " ").strip()
+            limits = suite_job_limits(args.jobs, os.cpu_count() or 1)
+            shown_jobs = str(limits[0]) if limits[0] == limits[1] else f"BAT {limits[0]} / WSL {limits[1]}"
+            jobs = input(text("gate_menu_jobs", jobs=shown_jobs) + " ").strip()
             if jobs:
                 args.jobs = int(jobs)
             if input(text("gate_menu_confirm") + " ").strip().lower() not in {"y", "д"}:
@@ -373,7 +384,7 @@ def _run(argv: list[str] | None) -> int:
             return 130
         except ValueError:
             parser.error(text("gate_jobs_invalid"))
-    if args.jobs < 1:
+    if args.jobs is not None and args.jobs < 1:
         parser.error(text("gate_jobs_invalid"))
     WSL_DISTRO = args.wsl_distro
     ansi = color_enabled(args.color)
@@ -382,7 +393,7 @@ def _run(argv: list[str] | None) -> int:
         print_frame(text("gate_menu_title"), color=ansi)
     print(text("gate_logs", path=artifacts), flush=True)
     gate_started = time.perf_counter()
-    suite_jobs = str(args.jobs)
+    bat_jobs, wsl_jobs = map(str, suite_job_limits(args.jobs, os.cpu_count() or 1))
     suite_locale = language()
     compact = "0" if args.verbose else "1"
 
@@ -418,7 +429,7 @@ def _run(argv: list[str] | None) -> int:
         try:
             linux_root = wsl_repo_path()
             wsl_command = wsl_suite_command(linux_root, native_logs["wsl"].relative_to(ROOT).as_posix(),
-                                            suite_jobs, suite_locale, compact, ci=args.ci)
+                                            wsl_jobs, suite_locale, compact, ci=args.ci)
             launch("wsl", wsl_command, suite_environment())
             emit("wsl", text("gate_wsl_start", distro=WSL_DISTRO), ansi=ansi)
         except (OSError, RuntimeError) as error:
@@ -433,7 +444,7 @@ def _run(argv: list[str] | None) -> int:
             launch(
                 "bat", ["cmd.exe", "/d", "/c", "call", r"scripts\tester.bat"],
                 suite_environment() | {"ROUTERFW_TEST_LOG": str(native_logs["bat"]),
-                              "ROUTERFW_TEST_JOBS": suite_jobs, "SYS_LANG": suite_locale,
+                              "ROUTERFW_TEST_JOBS": bat_jobs, "SYS_LANG": suite_locale,
                               "ROUTERFW_TEST_COMPACT": compact},
             )
             emit("bat", text("gate_bat_start"), ansi=ansi)

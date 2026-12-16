@@ -19,19 +19,27 @@
 
 ```mermaid
 flowchart TD
-    START([_Builder.sh / _Builder.bat]) --> TRAP[قلاب‌های پاک‌سازی\ntrap در Bash یا پاک‌سازی ویندوز\nrelease_locks ALL, rm .docker_tmp]
+    START([_Builder.sh / _Builder.bat]) --> TRAP["Bash: trap EXIT → cleanup_runtime\nSIGINT / SIGTERM → cleanup_interrupt"]
     TRAP --> COLORS[رنگ‌های ANSI\nC_KEY, C_LBL, C_ERR, C_RST...]
     COLORS --> LANG_DET[تشخیص زبان\nامتیازهای RU: LANG +4، locale +3، TZ +2\nWSL: +5 Get-WinSystemLocale → SYS_LANG]
-    LANG_DET --> LOAD_LANG[load_lang\nsystem/lang/ru.env, en.env, fa.env, zh.env → L_*, H_*]
+    LANG_DET --> LOAD_LANG["system/lang: ru.env, en.env, fa.env, zh.env → L_*, H_*"]
     LOAD_LANG --> LANG_OUT[نمایش نتیجهٔ تشخیص\nامتیاز و نتیجه]
     LANG_OUT --> RUNTIME_PARSE[پردازش محیط اجرا\nROUTERFW_RUNTIME / --runtime / -r\nauto, docker, podman]
     RUNTIME_PARSE --> RUNTIME_RESOLVE{resolve_runtime\nDocker یا Podman Compose؟}
     RUNTIME_RESOLVE --> |خیر| EXIT_RUNTIME[خطای RUNTIME\nخواندن ورودی، exit 1]
     RUNTIME_RESOLVE --> |بله| DOCKER_CFG{محیط اجرا Docker است؟}
-    DOCKER_CFG --> |بله| DOCKER_FIX[اصلاح اعتبارنامهٔ Docker\n.docker_tmp/config.json\nحذف credsStore/credHelpers]
+    DOCKER_CFG --> |بله| DOCKER_FIX["Bash و Docker بومی: DOCKER_CONFIG موقت\nconfig.json با python3 میزبان بدون auths، credsStore، credHelpers"]
     DOCKER_CFG --> |خیر| UNPACK_NEED{بازکردن لازم است؟\nآغاز، ترمیم یا نبود فایل اصلی}
     DOCKER_FIX --> UNPACK_NEED
-    UNPACK_NEED --> |بله| RUN_UNPACK[_unpacker.sh / _unpacker.bat\nبررسی سخت‌گیرانهٔ MD5/Base64]
+    UNPACK_NEED --> |بله| RUN_UNPACK["_unpacker.sh / _unpacker.bat<br/>بازکننده حالت را انتخاب می‌کند"]
+    MANUAL_UNPACK["اجرای مستقیم بازکنندهٔ جدید"] --> UNPACK_ROUTE{"بررسی نصب"}
+    UNPACK_ROUTE --> |بدون نصب| UNPACK_FRESH["نصب بستهٔ کامل"]
+    UNPACK_ROUTE --> |همان انتشار| UNPACK_REPAIR["ترمیم فایل‌های برنامه<br/>personal.flag مجموعهٔ پروفایل‌ها را حفظ می‌کند"]
+    UNPACK_ROUTE --> |نسخهٔ قدیمی شناخته‌شده| UNPACK_UPGRADE["طرح جایگزینی فایل‌های برنامه<br/>در تداخل: B با پشتیبان یا لغو"]
+    UNPACK_UPGRADE --> |بی‌تداخل یا B| UNPACK_APPLY["پشتیبان‌گیری و ثبت تغییرها<br/>افزودن فقط SRC_PREBUILT* غایب"]
+    UNPACK_UPGRADE --> |لغو| UNPACK_CANCEL["بدون تغییر"]
+    UNPACK_ROUTE --> |ارتقای نیمه‌تمام| UNPACK_RECOVER["تکمیل یا بازگردانی از روی دفتر ثبت"]
+    UNPACK_ROUTE --> |نصب ناشناس یا بازگشت به نسخهٔ قدیمی| UNPACK_REJECT["نصب دست‌نخورده بماند"]
     UNPACK_NEED --> |خیر| INIT_DIRS
     RUN_UNPACK --> INIT_DIRS[check_dir\nprofiles, custom_files, firmware_output\ncustom_packages, src_packages, custom_patches\n+ imagebuilder/, sourcebuilder/\n+ imagebuilder/<id>, sourcebuilder/<id>]
     INIT_DIRS --> PATCH_ARCH[patch_architectures\nفقط در نبود SRC_ARCH]
@@ -61,8 +69,10 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{حالت IMAGE؟}
     A_MODE --> |خیر| A_BLOCKED[ساخت دسته‌ای Source غیرفعال است\nبازگشت به منو]
-    A_MODE --> |بله| A_RUN[پوشهٔ گزارش: firmware_output/.build_logs/<ts>\nBash: موازی، با محدودیت ROUTERFW_JOBS\nویندوز: خط فرمان ترتیبی؛ منوی A شمار ساخت هم‌زمان را می‌پرسد (پیش‌فرض ۶)]
-    A_RUN --> A_WAIT[نشانگر انتظار تا پایان همه\nنتیجه و زمان هر پروفایل]
+    A_MODE --> |بله| A_RUN["BAT / SH: تعداد ساخت‌های هم‌زمان<br/>Enter: ROUTERFW_JOBS یا ۶؛ 0: بازگشت"]
+    A_RUN --> |0| MENU
+    A_RUN --> |1…N| A_PREP["آماده‌سازی تصویرهای modern / legacy<br/>firmware_output/.build_logs/"]
+    A_PREP --> A_WAIT["در حال ساخت، در صف، نتیجه و زمان هر پروفایل<br/>profiles.tsv"]
     A_WAIT --> MENU
 
     CHOICE --> |K| K_CHECK{حالت SOURCE؟}
@@ -93,8 +103,13 @@ flowchart TD
     CHOICE --> |F| F_RUN[بررسی همه\nبه‌روزرسانی checksum:MD5 در همهٔ فایل‌های بازکننده]
     F_RUN --> MENU
 
-    CHOICE --> |P| P_RUN[Run _packer.bat / _packer.sh\nبسته‌بندی منابع]
+    CHOICE --> |P| P_RUN["_packer.bat / _packer.sh"]
     P_RUN --> MENU
+    CHOICE --> |T| T_RUN["scripts/testgate.bat (Windows / WSL)"]
+    CHOICE --> |Z| Z_RUN["scripts/firmware-check.bat / .sh"]
+    T_RUN & Z_RUN --> MENU
+    T_RUN & Z_RUN --> |نبود اجراگر| TOOL_MISSING["عمل نامعتبر"]
+    TOOL_MISSING --> MENU
 
     CHOICE --> |S| S_CHECK2{Mode\nIMAGE?}
     S_CHECK2 --> |خیر| MENU
@@ -241,14 +256,15 @@ flowchart TD
     LEGACY --> |no src| NEW_SRC["builder-src-openwrt\nUbuntu 24.04"]
 
     OLD_IMG & NEW_IMG --> IB["ib_builder.sh\nحجم‌ها: cache, ipk-cache\noverlay_files, input_packages"]
-    IB --> IB_STEPS["دریافت یا کش SDK\nبازکردن و اصلاح OpenSSL\nکپی .ipk، ROOTFS/KERNEL\nCUSTOM_KEYS, CUSTOM_REPOS\nmake image x2"]
+    IB --> IB_STEPS["دریافت یا کش ImageBuilder\nبازکردن و اصلاح OpenSSL\nکپی .ipk / .apk، ROOTFS/KERNEL\nCUSTOM_KEYS, CUSTOM_REPOS\nmake image: تا ۲ تلاش"]
     IB_STEPS --> IB_OUT["کپی به\nfirmware_output/imagebuilder/<id>/<ts>"]
     IB_OUT --> IB_CHOWN["chown بر اساس محیط اجرا\nHOST_OUTPUT_DIR"]
     IB_CHOWN --> BR_END([بازگشت])
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nحجم‌ها: workdir, dl-cache, ccache\npatches, overlay_files"]
-    SB --> SB_STEPS["chown؛ تأیید بالادست و کامیت دقیق Git\nخوراک‌ها: SHA256 پیکربندی و TTL بیست‌وچهارساعته\nوصله‌ها ← پوشش files/ ← hooks.sh یا بازگردانی
-فایل SHA256 و مالکیت پوشه‌های جدید\nحذف فقط پوشهٔ خالیِ مدیریت‌شده؛ .config\nپروفایل‌های مخزن: SRC_PREBUILT=auto؛ راهنما: off؛ ابزارهای تثبیت‌شده پیش از دانلود تأیید و آماده می‌شوند\nauto فقط در پوشهٔ کاری تمیز به روش جایگزین می‌رود؛ required با هر خطا شکست می‌خورد\nmake download؛ نصب اجزای انتخابی؛ ساخت:\n-j1 V=s (اگر SRC_CORES=debug)\n-jN (موازی، با تکرار تشخیصی در صورت خطا)"]
+    SB --> SB_CHECK["بررسی درخت کاری و ورودی‌ها<br/>تغییر هوک یا وصله در auto: درخت تازه با حفظ dl و CCache"]
+    SB_CHECK --> SB_GIT["Git: source-v1 / origin → checkout<br/>src_workdir.py sync → package/custom-imports/<br/>feeds → patches → files/ → hooks.sh"]
+    SB_GIT --> SB_STEPS["make defconfig → Vermagic<br/>SRC_PREBUILT: پروفایل‌ها auto، راهنما off<br/>بررسی و آماده‌سازی GCC و LLVM سازگار<br/>required: توقف بدون بازگشت به ابزار داخلی<br/>make download → make -jN / debug: make -j1 V=s"]
     SB_STEPS --> SB_OUT["کپی به\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["chown بر اساس محیط اجرا\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"ساخت موفق؟"}
@@ -315,13 +331,13 @@ flowchart TD
     K_START([K → run_menuconfig\nprofile])
     K_START --> K_GEN[تولید _menuconfig_runner.sh\nin firmware_output/sourcebuilder/id/]
     K_GEN --> K_RUN[run_compose run\n--rm -it\nاسکریپت راه‌انداز]
-    K_RUN --> K_RUNNER[git init/checkout در صورت نیاز\nافزودن src_packages\nآماده‌سازی .config\nmake menuconfig\nmake defconfig, diffconfig\n→ manual_config]
+    K_RUN --> K_RUNNER["src_workdir.py menu → package/custom-imports/<br/>feeds install -a → .config → make menuconfig<br/>make defconfig → diffconfig.sh → manual_config"]
     K_RUNNER --> K_OUT[خروج از کانتینر]
     K_OUT --> K_HAVE{manual_config\nموجود است؟}
     K_HAVE --> |خیر| K_CLEAN[rm _menuconfig_runner.sh\nEnter را بزنید]
     K_HAVE --> |بله| K_APPLY[در پروفایل اعمال شود؟ Y/n]
     K_APPLY --> K_YES{Y?}
-    K_YES --> |بله| K_PERL[جایگزینی با perl\nSRC_EXTRA_CONFIG در پروفایل\nmv manual_config → applied_config_ts.bak]
+    K_YES --> |بله| K_PERL[SH: Perl / BAT: PowerShell — جایگزینی با perl\nSRC_EXTRA_CONFIG در پروفایل\nmv manual_config → applied_config_ts.bak]
     K_YES --> |خیر| K_DISC[mv manual_config\n→ discarded_config_ts.bak]
     K_PERL --> K_CLEAN
     K_DISC --> K_CLEAN
@@ -342,4 +358,4 @@ flowchart TD
 | X | `custom_patches/<id>` خالی نیست. |
 | OI | `firmware_output/imagebuilder/<id>` فایل دارد. |
 | OS | `firmware_output/sourcebuilder/<id>` فایل دارد. |
-# checksum:MD5=4facf5a3d6893d131623ea736c3dd638
+# checksum:MD5=a8ffd623fcd43946704bb76d0b9086db

@@ -308,6 +308,13 @@ class TestgateTests(unittest.TestCase):
                     native = folder / f"tester.{ext}.native.md"
                     self.assertEqual(native.exists(), suite == bad_suite and bad_log is not None)
 
+    def test_conditional_bat_and_wsl_job_budgets(self):
+        for logical, expected in ((2, (4, 4)), (8, (4, 4)), (10, (6, 4)),
+                                  (12, (8, 4)), (32, (8, 4))):
+            with self.subTest(logical=logical):
+                self.assertEqual(testgate.suite_job_limits(None, logical), expected)
+                self.assertEqual(testgate.suite_job_limits(2, logical), (2, 2))
+
     def test_parallel_suite_limit_is_shared_with_bat_and_wsl(self):
         cases = [
             ([], {}, [], "4", "Debian", "RU"),
@@ -324,6 +331,7 @@ class TestgateTests(unittest.TestCase):
 
                 with patch.object(testgate, "ROOT", root), \
                         patch.object(testgate, "WSL_DISTRO", "Debian"), \
+                        patch.object(testgate.os, "cpu_count", return_value=8), \
                         patch.dict(os.environ, env, clear=True), \
                         patch.object(testgate.sys, "argv", ["testgate.py", *args]), \
                         patch.object(testgate.sys, "stdout", io.StringIO()), \

@@ -78,7 +78,9 @@ The `custom_files/%ID%/hooks.sh` script (indicator **H**) runs inside the contai
 
 #### 🛡️ Vermagic check
 
-Enable or remove the Vermagic override by adding or removing `hooks.sh` or the explicit `include/kernel-defaults.mk` patch in the profile. Source Builder uses the current checkout and the supplied patch, never a stale `.bak`. If the effective file changes, it cleans kernel build outputs, keeps CCache, and archives recognized bookkeeping files when the hook is removed.
+Enable or remove the Vermagic override by adding or removing `hooks.sh` or the explicit `include/kernel-defaults.mk` patch in the profile. Source Builder uses the current checkout and the supplied patch, never a stale `.bak`. In `off`, if the effective file changes, it cleans kernel build outputs, keeps CCache, and archives recognized bookkeeping files when the hook is removed.
+
+In `auto`, adding, changing, or removing a hook or patch prepares a fresh worktree while keeping `dl` and CCache. For the narrow declarative case without `hooks.sh`, place the **full** file from the exact source version at `custom_patches/<profile>/include/kernel-defaults.mk` and replace only `$(MKHASH) md5` on the line that writes `.vermagic` with `echo <32-character vermagic>`. A compatible official GCC can then be reused after the usual target-configuration and archive checks. This rule does not extend to host tools or LLVM. Arbitrary `hooks.sh` and other patches still work in `auto` by falling back to building the tools from source; `required` does not fall back. Unrecognized files from the previous worktree remain in a recovery archive whose path is logged; a normal warm build does not scan the previous outputs for cleanup, but still verifies prebuilt tools as usual.
 
 An unrecognized marker, a symlink, or an unexplained modification stops the build. Save any valuable data, reset only this profile’s `src-workdir` in the Cleanup Wizard and rebuild. Arbitrary side effects of third-party hooks are not automatically reverted.
 
@@ -97,7 +99,7 @@ Control CPU load via the `SRC_CORES` variable in your `.conf` file:
 
 ### 🧰 Prebuilt Source Builder components (SRC_PREBUILT)
 
-Both wizards and all shipped profiles set the prebuilt master switch to `off`. Component selectors take effect after explicitly enabling prebuilt mode:
+The BAT and SH wizards create new profiles with the prebuilt switch set to `off`. Existing repository profiles and the bundled examples use `auto`. Component selectors take effect when the master switch is not `off`:
 
 ```bash
 SRC_PREBUILT="off"             # off, auto, required
@@ -122,13 +124,25 @@ The resolver reads the family, version, target, and subtarget from the selected 
 
 Prebuilt host tools are disabled until OCI producer provenance and release compatibility are established. Set `SRC_PREBUILT_HOST_TOOLS=off` for `required` trials. Forks, snapshots and arbitrary branches use the standard build in `auto`.
 
-For experimental acceptance, select exactly one prebuilt component and set `SRC_PREBUILT=required`, so an unverified or failed preparation cannot silently fall back. For A1 (LLVM-only), use `SRC_PREBUILT_HOST_TOOLS=off`, `SRC_PREBUILT_TOOLCHAIN=off`, and `SRC_PREBUILT_LLVM=auto`, while keeping `CONFIG_IB=y`. For B1 (GCC-only), use `SRC_PREBUILT_HOST_TOOLS=off`, `SRC_PREBUILT_TOOLCHAIN=auto`, and `SRC_PREBUILT_LLVM=off`; IB/SDK/toolchain export are disabled for B1. Each prebuilt build uses a fresh `src-workdir`. Archives in `src-dl-cache` are verified again. Before extraction, the builder validates archive structure, entry types, links, and permissions: setuid/setgid/sticky bits and group/world write are rejected, and directories and files must remain accessible to their owner. Extraction takes place in a private `0700` directory: verified file modes are preserved, while archive ownership is not restored. After extraction, the builder checks actual entry types and modes, hardlinks, and symlink containment. For external GCC, OpenWrt builds `libgcc1` from `CONFIG_LIBGCC_FILE_SPEC`; routerFW keeps only the versioned `libgcc_s.so.N` runtime. The unversioned `libgcc_s.so` is a link-time linker script and is excluded from rootfs. Firmware audit checks ELF interpreters and libraries, including every directory traversed on symlink paths. System runtime libraries must be accessible to unprivileged processes, while intentionally root-only applications are allowed. Static builds report dynamic-loader checking as not applicable. The APK-specific `libgcc1.list` contract is checked for APK releases and is not applicable to OPKG. The snapshot records preparation, while consumption acceptance remains `UNVERIFIED`.
+For experimental acceptance, select exactly one prebuilt component and set `SRC_PREBUILT=required`, so an unverified or failed preparation cannot silently fall back. For A1 (LLVM-only), use `SRC_PREBUILT_HOST_TOOLS=off`, `SRC_PREBUILT_TOOLCHAIN=off`, and `SRC_PREBUILT_LLVM=auto`, while keeping `CONFIG_IB=y`. For B1 (GCC-only), use `SRC_PREBUILT_HOST_TOOLS=off`, `SRC_PREBUILT_TOOLCHAIN=auto`, and `SRC_PREBUILT_LLVM=off`; IB/SDK/toolchain export are disabled for B1. Use a fresh `src-workdir` for each independent experiment.
+
+A compatible workdir can be reused after a successful publication: packages and overlay files can be added and removed. In `auto`, do not reset the volume just to change a hook or patch. If the builder cannot verify worktree compatibility (e.g. after changing mode or ABI), back up your data before resetting `src-workdir` with **[C] → [2]** in Source mode. Do not remove state markers by hand. Keep the download and CCache volumes.
+
+Archives in `src-dl-cache` are verified again. Before extraction, the builder validates archive structure, entry types, links, and permissions: setuid/setgid/sticky bits and group/world write are rejected, and directories and files must remain accessible to their owner. Extraction takes place in a private `0700` directory: verified file modes are preserved, while archive ownership is not restored. After extraction, the builder checks actual entry types and modes, hardlinks, and symlink containment. For external GCC, OpenWrt builds `libgcc1` from `CONFIG_LIBGCC_FILE_SPEC`; routerFW keeps only the versioned `libgcc_s.so.N` runtime. The unversioned `libgcc_s.so` is a link-time linker script and is excluded from rootfs. Firmware audit checks ELF interpreters and libraries, including every directory traversed on symlink paths. System runtime libraries must be accessible to unprivileged processes, while intentionally root-only applications are allowed. Static builds report dynamic-loader checking as not applicable. The APK-specific `libgcc1.list` contract is checked for APK releases and is not applicable to OPKG. The snapshot records preparation, while consumption acceptance remains `UNVERIFIED`.
 
 For a single BAT or SH invocation, use the corresponding environment variables: `ROUTERFW_SRC_PREBUILT`, `ROUTERFW_SRC_PREBUILT_HOST_TOOLS`, `ROUTERFW_SRC_PREBUILT_TOOLCHAIN`, and `ROUTERFW_SRC_PREBUILT_LLVM`. Environment values override the profile.
 
 ---
 
 ### 🧹 6. Cache Management & Maintenance (CLEAN)
+
+**What can profiles share?** Each profile has its own `src-workdir`, `src-dl-cache` and `src-ccache` volumes on the selected engine. Ordinary BAT and SH `src build` runs also use `firmware_output/.sb-download-cache/`:
+
+* `source-v1/` — sources. Each `.tar.gz` contains a single `source.bundle` file with Git objects, not a checked-out tree. The key combines the repository URL and exact commit. Branches and tags are resolved against the remote first. Look for `[SOURCE CACHE] STORE` (saved), `HIT` (reused) or `REPAIR` (recovery attempted). A warm tree may use its local commit without reading the archive. Feeds refresh separately.
+* `prebuilt-v1/` — verified prebuilt archives, reusable for matching components.
+* `v1/` — a separate cache for compatible `download.pl` calls, enabled with `ROUTERFW_SB_SHARED_DL=1`. This setting is not needed for `source-v1`.
+
+Profile volume cleanup does not clear this shared directory. Menuconfig does not use the source archive. Runs with `ROUTERFW_BUILD_RUN_ID` or `ROUTERFW_ACCEPTANCE_FEEDS_LOCK` bypass these shared caches.
 
 If a build fails or acts strangely, use the **[C] CLEAN** menu in `SOURCE BUILDER` mode. Global runtime-wide cleanup is not available:
 
@@ -187,4 +201,4 @@ If you just want to clean cache of package, you can use:
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=9a33d40cdc3d17c6db8385e9b2c5de46
+# checksum:MD5=8d02a0137abc17ba27b0c012f0fe87b7

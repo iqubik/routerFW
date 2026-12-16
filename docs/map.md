@@ -1,6 +1,6 @@
 # file: docs\map.md
 <p align="center">
-  <b>🇷🇺 Русский</b> | <a href="map.en.md"><b>🇺🇸 English</b></a>
+  <b>🇷🇺 Русский</b> | <a href="map.en.md"><b>🇺🇸 English</b></a> | <a href="map.fa.md"><b>فارسی</b></a> | <a href="map.zh.md"><b>简体中文</b></a>
 </p>
 
 ---
@@ -150,7 +150,7 @@
 - **Профили:** Универсальные `.conf` (IMAGE_*, SRC_*, общие); миграция PKGS/EXTRA_IMAGE_NAME при старте.
 - **Кастомизация:** custom_files, custom_packages, src_packages, custom_patches, hooks.sh.
 - **Форки:** OpenWrt, ImmortalWrt (в т.ч. ветки mt798x 6.6), несколько зеркал IB и vermagic.
-- **Качество:** текущий CI проверяет Linux/Windows тестеры, Bash syntax, ShellCheck, локализацию, версию, BOM, запрет global prune, packer determinism и unpacker smoke. Он не запускает реальные сборки прошивок и в текущем workflow не содержит отдельных Docker/Podman container-build smoke jobs.
+- **Качество:** в историческом срезе 4.71 проверялись тестеры Linux/Windows, синтаксис Bash, ShellCheck, локализация, версия, BOM и упаковка. В [текущем CI](https://github.com/iqubik/routerFW/blob/main/.github/workflows/tests.yml) есть отдельные Windows native/Python, Linux и smoke-проверки Docker и Podman. Реальные прошивки этот workflow не собирает.
 
 Карта может обновляться при появлении новых тегов, релиз-нот и записей в CHANGELOG.
 
@@ -202,4 +202,12 @@
 
 ---
 *Эта карта отражает эволюцию RouterFW от простого скрипта до мощного комбайна для создания профессиональных прошивок.*
-# checksum:MD5=214a24548ca5d41b21a5626c7de975c0
+
+## 4.80 (в разработке)
+
+Версия 4.71 выше описана на момент выпуска. Для рабочей версии см. [установку и перенос профилей](01-introduction.md) и [настройку Source Builder](04-adv-source-build.md).
+
+### Общий кэш исходников Source Builder
+
+`src build` в BAT и SH использует `firmware_output/.sb-download-cache/source-v1`. Ключ архива `.tar.gz` включает адрес upstream и точный коммит; ветки и теги сначала сверяются с upstream. Git работает внутри контейнера, устанавливать его на хосте не нужно. Кэш общий для профилей, но рабочие деревья, feeds, настройки и патчи не смешиваются. Menuconfig и прогоны приёмки этот кэш не используют. Очистка отдельного профиля архивы не удаляет; если нужно освободить место, удалите `source-v1` после остановки сборок.
+# checksum:MD5=ccdca64d77376960152c919b4fd0df39

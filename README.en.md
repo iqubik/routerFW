@@ -23,19 +23,21 @@ The entire project is contained in **one self-extracting file**, `_unpacker`. Yo
 
 *   **Preparation:** Install a supported container runtime: `Docker` or `Podman`. By default the builder uses `ROUTERFW_RUNTIME=auto`.
 
-## 🌍 International Unpacker
-The project is deployed via a **unified international unpacker** `_unpacker`. All system messages during deployment have been translated into English to ensure clarity for global users.
-
 ### Choose your download method:
-*   🔥 **[Download _unpacker.bat (Latest version)](https://github.com/iqubik/routerFW/raw/main/_unpacker.bat)** — The most up-to-date Windows code.
-*   🔥 **[Download _unpacker.sh (Latest version)](https://github.com/iqubik/routerFW/raw/main/_unpacker.sh)** — The most up-to-date Linux code.
+*   **[Download _unpacker.bat (Windows, main)](https://github.com/iqubik/routerFW/raw/main/_unpacker.bat)**
+*   **[Download _unpacker.sh (Linux, main)](https://github.com/iqubik/routerFW/raw/main/_unpacker.sh)**
 *   📦 **[Releases Section](https://github.com/iqubik/routerFW/releases)** — Verified versions with changelogs.
 
-> **How to run:**
-> 1. Place `_unpacker` in an **empty folder** (e.g., `C:\OpenWrtBuilder`) with no Cyrillic characters in the path.
-> 2. Run it — it will deploy the project structure.
-> 3. Run the resulting `_Builder`.
-> 4. If needed, pin the runtime with `--runtime=docker`, `--runtime=podman`, or the `ROUTERFW_RUNTIME` environment variable.
+> **Install and run 4.80**
+>
+> * **Fresh install:** put the unpacker in an empty folder such as `C:\OpenWrtBuilder`. It installs the full set of bundled profiles.
+> * **Upgrade:** let builds finish, close Builder, and run the new unpacker directly in the recognized older installation's folder. Use BAT to upgrade BAT and SH to upgrade SH.
+> * **What to run:** Windows: `_unpacker.bat`, then `_Builder.bat`. Linux: `bash ./_unpacker.sh`, then `bash ./_Builder.sh`.
+> * If needed, select the runtime with `--runtime=docker`, `--runtime=podman`, or the `ROUTERFW_RUNTIME` environment variable.
+
+Use a running Docker or Podman engine with Compose. Git and `src_workdir.py` run in the container; BAT needs no system Python. On Linux/WSL, native `docker` with an existing `config.json` uses local `python3` to process the client settings. See [troubleshooting](docs/07-troubleshooting-faq.en.md).
+
+**During an upgrade,** the unpacker backs up program files before replacing them. If it finds modified program files, it lists the conflicts: `B` backs up and replaces them; `Enter` or `0` cancels. It neither overwrites your profiles with bundled defaults nor restores ones you removed. It only adds missing `SRC_PREBUILT*` settings to existing profiles. Caches, volumes and existing firmware are left in place. If interrupted, run the same new unpacker again. See [lesson 1](docs/01-introduction.en.md) for details and same-version repair.
 
 ## 🖥 Interface
 
@@ -50,7 +52,7 @@ The project is deployed via a **unified international unpacker** `_unpacker`. Al
 ### 📊 Profile Indicator System
 The main menu features a "surgical" resource panel **`[F P S M H X | OI OS]`** for instant profile assessment:
 *   **F (Files)** — File overlay detected (`custom_files`).
-*   **P (Packages)** — External `.ipk` packages present.
+*   **P (Packages)** — External `.ipk` / `.apk` packages present.
 *   **S (Source)** — Package source code found (`src_packages`).
 *   **M (Manual Config)** — Active Menuconfig diff file detected.
 *   **H (Hooks)** — Automation script `hooks.sh` detected.
@@ -66,6 +68,7 @@ Built-in scanner for automatic validation and renaming of `.apk` files before bu
 *   **noarch/all:** Packages with universal architecture (scripts, LuCI, configs) are now correctly passed for any device.
 *   **Auto-launch:** Runs before the selected Compose runtime starts in IB mode when `.apk` files are present in `custom_packages/`.
 *   **Manual launch:** **`[S] APK Scanner`** button in the main menu — profile selection, scan, report.
+*   In Image Builder, **[S] → [A]** checks all profiles without renaming files. In Source Builder, **[I] → [A]** imports IPK/APK packages with individual confirmations. Both show a summary by profile and package.
 
 👉 **[Lesson 8: Embedding APK/IPK in Image Builder](docs/08-ib-apk-import-embed.en.md)** — step-by-step guide, real-world issues, and FAQ.
 
@@ -97,7 +100,7 @@ You can run the builder with arguments **without entering the interactive menu**
 | `build-all` | `a`, `all` | — | Build all Image Builder profiles; Bash runs in parallel; the Windows CLI runs sequentially. In both menus, **A** asks how many workers to run (default six or `ROUTERFW_JOBS`); a value larger than the queue starts all profiles. Slots refill as workers exit. Workers have no separate windows or prompts; logs go to `firmware_output/.build_logs`. If one builder image cannot be prepared, profiles using the other image still run |
 | `edit` | `e` | [id] | Profile editor |
 | `menuconfig` | `k` | \<id\> | Menuconfig (Source only) |
-| `import` | `i` | \<id\> | Import IPK (Source only) |
+| `import` | `i` | \<id\> | Import IPK/APK (Source only) |
 | `wizard` | `w` | — | Profile creation wizard |
 | `clean` | `c` | [type] [target] | Clean (type 1–6 SRC / 1–3 IMG); global prune item 9 is disabled |
 | `state` | `s` | — | Profile table with flags (F,P,S,M,H,X,OI,OS) |
@@ -142,7 +145,7 @@ Builds run in isolated **Docker or Podman containers**. Work data and caches liv
 #### 1. 🐇 Image Builder (Fast)
 *   **Speed:** depends on the profile and cache state; see the RAX3000M baseline test measurements below.
 *   **Purpose:** Add packages (`luci`, `vpn`), embed Wi-Fi/PPPoE configs.
-*   **Features:** **Atomic Downloads** (protection against network failures), smart caching, integration of third-party `.ipk` files (from the `custom_packages` folder), **APK Scanner** (automatic validation and renaming of packages before build).
+*   **Features:** **Atomic Downloads** (protection against network failures), smart caching, integration of third-party `.ipk` / `.apk` files (from the `custom_packages` folder), **APK Scanner** (automatic validation and renaming of packages before build).
 
 #### 2. 🐢 Source Builder (Powerful)
 *   **Speed:** depends on the profile and **CCache** state; see the RAX3000M baseline test measurements below.
@@ -150,7 +153,7 @@ Builds run in isolated **Docker or Podman containers**. Work data and caches liv
 *   **Features:**
     *   **Vermagic Hack:** attempts to align vermagic with the official repository and can improve compatibility with matching `kmod-*` packages. It cannot guarantee compatibility with every kernel, configuration, or ABI.
     *   **Persistence:** Isolated folders and caches for each profile.
-    *   **Binary-to-Source Import:** Allows embedding ready-made `.ipk` packages (even without source code) directly into firmware compiled from source.
+    *   **Binary-to-Source Import:** Allows embedding ready-made `.ipk` / `.apk` packages (even without source code) directly into firmware compiled from source.
     *   Support for any Git branches and forks (ImmortalWrt, Padavan).
 
 ### RAX3000M baseline test profile measurements (four builds total)
@@ -185,10 +188,10 @@ The **[C] CLEAN** button invokes the granular cleaning wizard:
 | :--- | :--- | :--- |
 | **Soft Clean** | Runs `make clean`. | If there are package linking errors. |
 | **Hard Reset** | Deletes `src-workdir`, keeping `dl`. | If the Toolchain or Git tree is broken. |
-| **Clean DL** | Deletes the source code archive. | To free up disk space. |
+| **Clean DL** | Removes the selected profile’s `src-dl-cache` volume. | To free up disk space. |
 | **Clean Ccache** | Resets the compiler cache. | When changing architecture or GCC version. |
 | **Clean tmp (Package Index)** | Clears package index cache. | Fixes "stuck" package versions. |
-| **Factory Reset** | Deletes **EVERYTHING** for the profile. | Complete reset to "factory" state. |
+| **Full reset** | Removes build volumes and output for the selected profiles in the current mode, not the `.conf` files. | Back up needed images and `manual_config` first. |
 
 ---
 
@@ -211,9 +214,9 @@ Forgot your router's architecture or afraid of syntax errors? Use the **[W] Prof
 
 *   `docs/` — Offline copy of the knowledge base.
 *   `profiles/` — Your universal `.conf` files.
-*   `custom_files/profile_name/` — File overlay (everything here goes to the router's root).
+*   `custom_files/<id>/` — filesystem overlay. The top-level `hooks.sh` is a Source Builder script, not a file to install on the router.
 *   `custom_packages/profile_name/` — Folder for `.ipk/apk` packages. Used in **ImageBuilder** (direct inclusion, auto-scanner validation) and as a source for import in **SourceBuilder**.
-*   `src_packages/profile_name/` — For source code. Used for third-party packages from GitHub and as the **output folder** for `.ipk` files processed by the importer.
+*   `src_packages/profile_name/` — For source code. Used for third-party packages from GitHub and as the **output folder** for `.ipk` / `.apk` files processed by the importer.
 *   `firmware_output/` — Ready firmwares and build logs.
 *   `system/` — Builder engines, Dockerfiles, Docker/Podman Compose files, scripts, localization, and version metadata.
 
@@ -223,7 +226,7 @@ Forgot your router's architecture or afraid of syntax errors? Use the **[W] Prof
 
 This feature allows you to directly modify the OpenWrt source code before compilation. It works on a **"mirror overlay"** principle. Any file you place in the `custom_patches/<PROFILE_ID>/` directory will overwrite the original file, preserving the path structure. This is perfect for replacing `Makefiles` and, most importantly, for applying `.patch` files **natively**. The build system automatically picks up patches for the kernel or packages if they are placed in the correct directory, **eliminating the need for `hooks.sh` in most cases**.
 
-> **Persistent-worktree limitation:** the overlay is currently copied with `rsync -a` (without `--delete`). If you remove a file from `custom_patches`, a previously copied untracked file may remain in the worktree. Removing it from the overlay alone does not guarantee rollback; use the profile-scoped `src-workdir` cleanup when a reset is required.
+> **Removed a patch?** Rebuild the same profile. When reusing a tree, the builder checks the SHA-256 of files it added, removes unchanged leftovers and stops on a conflict. In `auto`, changing patches or a hook triggers fresh worktree preparation. Do not reset the volume preemptively: check the log and save your own edits first.
 
 The system **automatically converts Windows line endings (CRLF)** to Unix (LF), so you can edit files in any text editor without worrying about breaking the build.
 
@@ -276,7 +279,9 @@ The package includes the `scripts/hooks.sh` template. To enable it for a profile
 
 Starting with version 4.09, the builder's architecture has been significantly redesigned with a focus on predictability and stability.
 
-*   **Vermagic check:** Enable or remove the Vermagic override by adding or removing `hooks.sh` or the explicit `include/kernel-defaults.mk` patch in the profile. Source Builder uses the current checkout and the supplied patch, never a stale `.bak`. If the effective file changes, it cleans kernel build outputs, keeps CCache, and archives recognized bookkeeping files when the hook is removed.
+*   **Vermagic check:** Enable or remove the Vermagic override by adding or removing `hooks.sh` or the explicit `include/kernel-defaults.mk` patch in the profile. Source Builder uses the current checkout and the supplied patch, never a stale `.bak`. In `off`, if the effective file changes, it cleans kernel build outputs, keeps CCache, and archives recognized bookkeeping files when the hook is removed.
+
+In `auto`, adding, changing, or removing a hook or patch prepares a fresh worktree while keeping `dl` and CCache. For the narrow declarative case without `hooks.sh`, place the **full** file from the exact source version at `custom_patches/<profile>/include/kernel-defaults.mk` and replace only `$(MKHASH) md5` on the line that writes `.vermagic` with `echo <32-character vermagic>`. A compatible official GCC can then be reused after the usual target-configuration and archive checks. This rule does not extend to host tools or LLVM. Arbitrary `hooks.sh` and other patches still work in `auto` by falling back to building the tools from source; `required` does not fall back. Unrecognized files from the previous worktree remain in a recovery archive whose path is logged; a normal warm build does not scan the previous outputs for cleanup, but still verifies prebuilt tools as usual.
 
 *   **Container storage on WSL/Linux:** persistent volumes and WSL/Docker/Podman virtual disks depend on healthy storage and sufficient free space. `EROFS`, `EIO`, or a full disk cannot be repaired by retrying `make`; inspect the runtime, volume, filesystem, and host disk first.
 
@@ -301,7 +306,7 @@ Version 3.3 introduced the ability to fine-tune the kernel and packages via the 
 The build system now automatically determines the configuration strategy:
 
 *   **Automatic Mode (Default):** If the `manual_config` file is not present in the firmware output folder, the builder generates `.config` on the fly using variables from your profile (`SRC_PACKAGES`, `SRC_EXTRA_CONFIG`, `COMMON_LIST`).
-*   **Manual Mode (Priority):** If the `manual_config` file is found in the output folder, the builder **IGNORES** the package lists and kernel options from the `.conf` file. Instead, it applies your saved config "as is" (adding only caching settings).
+*   **Manual Mode (Priority):** `manual_config` replaces the profile’s package lists and kernel options. The builder applies its own settings, runs `make defconfig` and adjusts the working `.config` for prebuilt tools when needed. A normal build leaves `manual_config` unchanged.
 
 > **How to return to auto-build?** Simply delete or rename the `manual_config` file in the `firmware_output` folder.
 
@@ -330,18 +335,18 @@ If you are using specific repositories with their own set of drivers (e.g., for 
 
 ---
 
-### ⚙️ Automatic `.ipk` Package Import (Binary-to-Source)
+### ⚙️ Automatic `.ipk` / `.apk` Package Import (Binary-to-Source)
 
-This is one of the **key features** of `Source Builder` v3.8+, solving a difficult problem: how to embed a ready-made `.ipk` package into the firmware for which you **do not have the source code**.
+This is one of the **key features** of `Source Builder` v3.8+, solving a difficult problem: how to embed a ready-made `.ipk` / `.apk` package into the firmware for which you **do not have the source code**.
 
 **The Problem:**
-Normally, adding a package to a `Source` build requires writing a complex `Makefile`. If you only have a binary `.ipk` (e.g., a closed-source driver or an old program), integrating it becomes a nightmare: you have to manually unpack archives, define paths, fix permissions, and hope the build system doesn't corrupt the files.
+Normally, adding a package to a `Source` build requires writing a complex `Makefile`. If you only have a binary `.ipk` / `.apk` (e.g., a closed-source driver or an old program), integrating it becomes a nightmare: you have to manually unpack archives, define paths, fix permissions, and hope the build system doesn't corrupt the files.
 
 **The Solution in Builder — Full Automation:**
 Instead of manual work, you simply use the built-in importer:
 
-1.  **Place the `.ipk`** in the `custom_packages/your_profile_name/` folder.
-2.  **Select `[I] Import IPK`** in the main menu.
+1.  **Place the `.ipk` / `.apk`** in the `custom_packages/your_profile_name/` folder.
+2.  In Source Builder select **[I]**, then a profile or **[A]**. Review the package list and confirm the import.
 3.  **Done!**
 
 The script will do all the dirty work:
@@ -363,9 +368,8 @@ This feature turns closed-source software integration from a complex engineering
 > *   **SourceBuilder:** (20–60+ minutes). Necessary for deep modding: creating firmware for 4MB flash drives (compression), changing kernel settings, integrating specific drivers, or creating firmware with non-standard partition sizes (e.g., 16MB mod).
 
 ### ❓ Is parallel building of multiple profiles safe?
-> **Yes, completely.** Image Builder coordinates shared downloads/cache access and supports bounded concurrency.
-> *   If several Image Builder profiles need the same SDK, cache coordination is intended to avoid redundant concurrent downloads.
-> *   Other builds can reuse the completed cache. This reduces races but does not eliminate failures caused by storage, filesystem, memory, or runtime problems.
+> Menu **A** in BAT and SH asks how many IB profiles to run at once. Enter accepts `ROUTERFW_JOBS` or 6; `0` goes back. A value above the profile count starts all profiles. Check available memory and disk space. The Windows CLI runs `ib build-all` sequentially; Bash runs it in parallel.
+> The queue prepares each required builder image (modern/legacy) once. A failed image does not block profiles using the other image. Verified ImageBuilder archives can be reused from the shared cache. See `firmware_output/.build_logs/` for preparation logs, per-profile logs and `profiles.tsv`.
 
 ### ❓ What to do in case of network errors (wget error 4)?
 > The system is adapted for unstable communication channels thanks to **Smart Retries**:
@@ -377,9 +381,9 @@ This feature turns closed-source software integration from a complex engineering
 ### 🔍 Quick Solutions (Troubleshooting)
 
 *   **Error `Package not found`?**
-    *   Ensure you placed the required `.ipk` files in the `custom_packages` folder or check the package name spelling in your `.conf` file.
+    *   Ensure you placed the required `.ipk` / `.apk` files in the `custom_packages` folder or check the package name spelling in your `.conf` file.
 *   **How to check if Vermagic Hack is working?**
-    *   After flashing the router, try installing any kernel module from the official repository, for example: `opkg update && opkg install kmod-fs-btrfs`. If the installation proceeds without an *Exec format error*, the hack is active.
+    *   For the standard `hooks.sh`, check the Source Builder log for the official hash and a successful `Makefile` change. Installing a package does not prove that the patch was applied or that the module is compatible with the kernel.
 *   **Dependency conflict (e.g., dnsmasq)?**
     *   When installing extended versions of packages (full/crypto), always remove the base version first.
     *   *Example in config:* `-dnsmasq dnsmasq-full`.
@@ -441,4 +445,4 @@ Release visualization (CHANGELOG) — timeline, heatmap, activity river, pulse b
 ---
 
 Project audit https://github.com/iqubik/routerFW/blob/main/docs/audit.md
-# checksum:MD5=be84b37739f5e980a6a65c7dfc7eb42c
+# checksum:MD5=3b28270a1049f2bfb5d877538272d59e

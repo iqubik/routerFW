@@ -7,7 +7,7 @@
 
 # معماری و جریان پردازش routerFW
 
-> نسخهٔ مرجع: 4.80؛ آخرین به‌روزرسانی معماری پایه: 2026-11.
+> نسخهٔ مرجع: 4.80؛ آخرین به‌روزرسانی معماری پایه: 2026-12.
 
 ---
 
@@ -45,7 +45,7 @@
 
 **مجوزهای فایل در IB/SB:** [درس ۹](09-file-permissions.fa.md) سیاست مشترک مجوز `custom_files`، استثناهای امن و اعتبارسنجی محیط آماده‌سازی را توضیح می‌دهد.
 
-**آزمون محلی و CI:** GitHub Actions همان `scripts/tester.bat` و `scripts/tester.sh` را اجرا می‌کند و نسخهٔ جداگانه‌ای از آزمون‌ها در YAML ندارد. برچسب سیستم‌عامل میزبان به `ubuntu-24.04` و `windows-2025` محدود است، ولی این خانوادهٔ ایمیج‌ها همچنان به‌روز می‌شوند. هر دو مجموعه، CLI و چرخهٔ بسته‌بندی و استخراج یک فایل آزمایشی را بررسی می‌کنند. مجموعهٔ Bash نحو و ShellCheck را نیز بررسی می‌کند؛ `shellcheck` باید نصب شده باشد.
+**آزمون محلی و CI.** در GitHub Actions، اسکریپت `scripts/tester.sh` روی `ubuntu-24.04` اجرا می‌شود. در `windows-2025` دو بخش `scripts/tester.bat` با `--ci-native-only` و `"Python Regression Suite"` اجرا می‌شوند. موفقیت `windows-tests` مستلزم موفقیت هر دو است. در آزمون‌های جداگانهٔ کانتینر، Docker از کش BuildKit و نمونه‌های قالب rootfs استفاده می‌کند و Podman با کش مستقل لایه‌ها از طریق `.github/scripts/podman-smoke.sh` اجرا می‌شود.
 
 - ویندوز: `scripts/tester.bat` مجموعهٔ کامل ویندوز را اجرا می‌کند. `ROUTERFW_TEST_SKIP_PACKER=1` عمداً بسته‌بندی را رد می‌کند و نتیجه کامل نیست.
 - لینوکس: `bash ./scripts/tester.sh` بدون راه‌اندازی کانتینر بررسی می‌کند؛ `bash ./scripts/tester.sh --ci` کل مجموعه، شامل Docker و Podman، را اجرا می‌کند.
@@ -60,7 +60,7 @@
 ```
 آغاز
   │
-  ├─ [1] مدیریت Ctrl+C (cleanup_exit → release_locks ALL → rm .docker_tmp/)
+  ├─ [1] Bash: trap EXIT → cleanup_runtime; SIGINT/SIGTERM → cleanup_interrupt
   │
   ├─ [2] تشخیص زبان: گزینهٔ CLI، localeهای FA/ZH و امتیازدهی RU (LANG +4، locale +3، منطقهٔ زمانی +2؛ WSL: Get-WinSystemLocale +5)
   │        └─ بارگذاری system/lang/{ru|en|fa|zh}.env ← مقداردهی L_* / H_*
@@ -72,11 +72,17 @@
   │        Podman: podman compose / podman-compose / podman.exe compose
   │        auto: در حالت تعاملی، اگر هر دو موتور حاضر باشند از کاربر بپرس
   │
-  ├─ [5] اصلاح اعتبارنامه‌ها فقط در Docker
-  │        (.docker_tmp/config.json با حذف credsStore/credHelpers)
+  ├─ [5] Bash و Docker بومی: DOCKER_CONFIG موقت با حفظ زمینه و TLS
+  │        در صورت وجود config.json، حذف auths و credsStore و credHelpers با python3 میزبان
+  │        docker.exe بدون این مرحله از تنظیمات ویندوز استفاده می‌کند
   │
   ├─ [6] بازکردن گزینشی (_unpacker.sh / _unpacker.bat):
-  │        فقط در راه‌اندازی، ROUTERFW_REPAIR=1 یا نبود فایل کلیدی
+  │        در راه‌اندازی، با ROUTERFW_REPAIR=1 یا وقتی فایل کلیدی وجود ندارد.
+  │        برای ارتقا، کاربر Builder را می‌بندد و بازکنندهٔ تازه را مستقیم اجرا می‌کند.
+  │        بازکننده نسخه را تشخیص می‌دهد، پشتیبان می‌گیرد و تغییرها را در
+  │        .routerfw-update/ ثبت می‌کند. در تداخل، B تأیید و Enter/0 لغو می‌کند.
+  │        فقط SRC_PREBUILT* غایب به پروفایل‌های موجود اضافه می‌شود؛
+  │        پروفایل‌های حذف‌شده، کش و ولوم‌های ساخت دست‌نخورده می‌مانند.
   │
   ├─ [7] ایجاد پوشه‌ها (profiles/، custom_files/، firmware_output/، custom_packages/،
   │                  src_packages/، custom_patches/؛
@@ -116,8 +122,12 @@
   │               [S] → [A]  همهٔ پروفایل‌ها: فقط بررسی، بدون تغییر نام
   ├─ [F]          به‌روزرسانی checksum:MD5 همهٔ فایل‌های بازکننده
   ├─ [P]          اجرای _packer.bat / _packer.sh برای بسته‌بندی منابع
+  ├─ [T]          TestGate → scripts/testgate.bat (Windows / WSL)
+  ├─ [Z]          بررسی میان‌افزار → scripts/firmware-check.bat / .sh
   └─ [0]          خروج
 ```
+
+**فرمان‌های پنهان.** `F` مقدار MD5 فایل‌های فهرست بازکننده را به‌روز می‌کند، نه آنکه میان‌افزار را بررسی کند. `P` به بسته‌ساز متناظر در ریشه نیاز دارد. بدون اجراگرهای `scripts/`، فرمان‌های `T` و `Z` نامعتبرند. این ابزارهای توسعه در توزیع عادی نیستند. در WSL، فرمان `T` از طریق `cmd.exe` ابزار TestGate ویندوز را اجرا می‌کند؛ در لینوکس بومی از `bash ./scripts/tester.sh` در مخزن استفاده کنید.
 
 ### نشانگرهای پروفایل `[F P S M H X | OI OS]`
 
@@ -222,23 +232,23 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │     │  اتصال حجم‌ها:
   │     │    imagebuilder-cache:/cache
   │     │    ipk-cache:/builder_workspace/dl
-  │     │    custom_packages/<profile>:/input_packages     ← فایل‌های .ipk [خصوصی]
+  │     │    custom_packages/<profile>:/input_packages     ← فایل‌های .ipk/.apk [خصوصی]
   │     │    custom_files/<profile>:/overlay_files         ← پوشش فایل [خصوصی]
   │     │    firmware_output:/output
   │     │    profiles:/profiles
   │     │
   │     └─ اجرا: /bin/bash /ib_builder.sh
   │
-  │  امنیت: make فعلی در IB بررسی امضای APK را برای پذیرش فایل محلیِ بی‌امضا
-  │  غیرفعال می‌کند؛ بررسی امضای APK شبکه نیز تحت تأثیر است.
+  │  بررسی امضای APK به‌طور پیش‌فرض حتی برای بسته‌های شبکه خاموش است.
+  │  با VERIFY_APK_SIGNATURES=1 فعال می‌شود؛ پویشگر فراداده جایگزین آن نیست.
   │               │
   │               ├─ [1] عادی‌سازی پروفایل (حذف BOM و \r)
-  │               ├─ [2] پاک‌سازی فضای کاری بدون حذف dl/ و دریافت یا کش SDK (.tar.zst یا .tar.xz)
-  │               │        URL شبکه → wget → /cache/
+  │               ├─ [2] پاک‌سازی فضای کاری بدون حذف dl/ و دریافت یا کش ImageBuilder (.tar.zst یا .tar.xz)
+  │               │        URL → ib_download.py → /cache/ + /output/.ib-archive-cache/v1
   │               │        مسیر محلی → firmware_output/... → /cache/
-  │               ├─ [3] بازکردن SDK (tar -I zstd یا tar -xJf، --strip-components=1)
+  │               ├─ [3] بازکردن ImageBuilder (tar -I zstd یا tar -xJf، --strip-components=1)
   │               ├─ [4] اصلاح OpenSSL (کپی openssl.cnf برای SSL قدیمی)
-  │               ├─ [5] کپی .ipk سفارشی به packages/ و پاک‌سازی محتاطانهٔ نمایهٔ بستهٔ محلی
+  │               ├─ [5] کپی .ipk/.apk سفارشی به packages/ و پاک‌سازی محتاطانهٔ نمایهٔ بستهٔ محلی
   │               ├─ [6] تنظیم ROOTFS_SIZE / KERNEL_SIZE در .config
   │               ├─ [7] دانلود کلیدهای امضا (CUSTOM_KEYS)
   │               ├─ [8] افزودن مخزن سفارشی (CUSTOM_REPOS → repositories.conf)
@@ -279,12 +289,14 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │     │    custom_patches/<profile>:/patches        ← وصله [خصوصی]
   │     │    custom_files/<profile>:/overlay_files   ← پوشش فایل [خصوصی]
   │     │    firmware_output/sourcebuilder/<profile>:/output
+  │     │    firmware_output/.sb-download-cache:/sb-download-cache
   │     │
   │     └─ اجرا: /bin/bash /src_builder.sh (ابتدا root، سپس sudo -u build)
   │               │
-  │               ├─ [1] اصلاح مجوز (chown -R build:build در اجرای نخست)
+  │               ├─ [1] flock src-workdir → source_fix_permissions (find … -exec chown -h build:build …)
   │               ├─ [2] اعتبارسنجی SRC_REPO/شاخه، دریافت و بررسی برابری کامیت HEAD با FETCH_HEAD
   │               │        تغییر بالادست در پوشهٔ کاریِ پُر بدون حذف داده رد می‌شود
+  │               │        /src_workdir.py sync /input_packages → package/custom-imports/
   │               ├─ [3] آینهٔ خوراک‌های استاندارد (git.openwrt.org → github.com)
   │               ├─ [4] تازه‌سازی و نصب feed: SHA256 پیکربندی + مخزن/شاخه/کامیت
   │               │        + TTL بیست‌وچهارساعته (SRC_FEEDS_MAX_AGE_HOURS)؛ شکست کش نمی‌شود
@@ -292,29 +304,29 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               ├─ [6] همگام‌سازی /overlay_files به files/ بدون --delete؛ به‌جز hooks.sh
   │               │        و پوشهٔ خالی منبع؛ پوشهٔ جدید در manifest جداشده با NUL ثبت می‌شود
   │               │        و تنها پوشهٔ خالیِ متعلق به سازنده با rmdir حذف می‌شود، نه پوشهٔ قدیمی ناشناخته
-  │               ├─ [7] بر اساس وجود hooks.sh:
-  │               │        اگر هست اجرا کن؛ اگر نیست نشانگرهای Vermagic را بررسی کن
-  │               │        و تغییرات پشتیبانی‌شده را بازگردان
+  │               ├─ [7] بررسی include/kernel-defaults.mk و نشانگرهای Vermagic؛
+  │               │        اجرای hooks.sh در صورت وجود. مرجع، نسخهٔ فعلی کد و وصلهٔ پروفایل است،
+  │               │        نه نسخهٔ قدیمی .bak
   │               ├─ [8] ردیابی فایل و پوشهٔ تولیدشده توسط قلاب و تولید .config از پروفایل
   │               │        (یا در صورت وجود از manual_config استفاده کن)
-  │               ├─ [9] make defconfig؛ کپی src_packages به package/
+  │               ├─ [9] make defconfig → تطبیق Vermagic
   │               ├─[10] ابزار آمادهٔ اختیاری (SRC_PREBUILT=off|auto|required)
-  │               │        راهنما و پروفایل‌های عادی: off؛ تثبیت به کامیت و هدف مشخص،
-  │               │        تأیید GPG OpenWrt یا نمایهٔ usign ImmortalWrt و digest OCI، ثبت در snapshot
-  │               │        auto فقط در پوشهٔ کاری تمیز و بدون حالت prebuilt پیشین برمی‌گردد؛
-  │               │        required یا حالت مبهم/ناقص به‌صورت ایمن شکست می‌خورد
+  │               │        پروفایل‌ها: auto؛ راهنما: off؛ بررسی کامیت، هدف و Kconfig
+  │               │        نمایهٔ OpenWrt GPG یا ImmortalWrt usign، بررسی SHA-256 و ثبت در snapshot
+  │               │        auto: بررسی امکان استفادهٔ مجدد یا آماده‌سازی تازه؛
+  │               │        required: در صورت خطا بازگشت به ابزار داخل درخت مجاز نیست
   │               ├─[11] make download با تلاش مجدد
-  │               ├─[12] نصب ابزار میزبان یا زنجیره‌ابزار خارجی قبل از ساخت کامل
+  │               ├─[12] برای GCC خارجی: make toolchain/install
   │               ├─[13] make -j<SRC_CORES> → یک بار make -j1 V=s پس از شکست موازی
   │               │        (مگر SRC_CORES=debug از ابتدا)؛ تکرار EROFS/EIO را رفع نمی‌کند
-  │               └─[14] صدور غیرتخریبی (cp، نه mv) → firmware_output/sourcebuilder/<profile>/<timestamp>/
+  │               └─[14] صدور غیرتخریبی (rsync -a، نه mv) → firmware_output/sourcebuilder/<profile>/<timestamp>/
   │
   ├─ اصلاح مجوز خروجی با UID میزبان و بر اساس محیط اجرا مانند Image Builder
   ├─ پس از ساخت: یک خروجی جدید + CONFIG_IB=y + آرشیو → پیشنهاد اصلاح IMAGEBUILDER_URL
   └─ پس از ساخت: پیشنهاد پوستهٔ تعاملی (run_compose run --rm -it /bin/bash)
 ```
 
-پروفایل‌های عرضه‌شده از `SRC_PREBUILT=auto` استفاده می‌کنند؛ راهنمای ساخت پروفایل همچنان `off` را تنظیم می‌کند. در حالت `auto`، یافتن زنجیره‌ابزار و LLVM بر هویت انتشار رسمی و نمایهٔ جمع کنترلی تأییدشده متکی است. ابزارهای میزبان OCI در انتظار مدرک منشأ تولیدکننده‌اند. هر اجرای prebuilt به حجم کاری تمیز نیاز دارد. [درس ۴](04-adv-source-build.fa.md#-prebuilt-source-builder-components-src_prebuilt) را ببینید.
+پروفایل‌های عرضه‌شده از `SRC_PREBUILT=auto` استفاده می‌کنند؛ راهنمای ساخت پروفایل همچنان `off` را تنظیم می‌کند. در حالت `auto`، یافتن زنجیره‌ابزار و LLVM بر هویت انتشار رسمی و نمایهٔ جمع کنترلی تأییدشده متکی است. ابزارهای میزبان OCI در انتظار مدرک منشأ تولیدکننده‌اند. پس از ساخت موفق می‌توان دوباره از درخت سازگار استفاده کرد. در `auto`، تغییر هوک یا وصله باعث آماده‌سازی درخت تازه با حفظ `dl` و CCache می‌شود. وضعیت ناشناخته بازنویسی نمی‌شود. کش‌های مشترک منبع، اجزای آماده و دانلودها از ولوم‌های پروفایل جدا هستند. [درس ۴](04-adv-source-build.fa.md#-prebuilt-source-builder-components-src_prebuilt) را ببینید.
 
 ---
 
@@ -332,9 +344,9 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   ├─ تولید firmware_output/sourcebuilder/<profile>/_menuconfig_runner.sh
   ├─ run_compose run --rm -it builder-src-openwrt /bin/bash
   │     │
-  │     └─ _menuconfig_runner.sh:
-  │           ├─ git init / checkout اگر پوشهٔ کاری خالی باشد
-  │           ├─ افزودن src_packages به package/custom-imports/
+  │     └─ src_builder.sh --menuconfig → _menuconfig_runner.sh:
+  │           ├─ /src_workdir.py menu: بررسی origin و نسخهٔ کد، به‌روزرسانی خوراک‌های ناقص
+  │           ├─ src_packages → package/custom-imports/; ./scripts/feeds install -a
   │           ├─ ساخت .config از متغیرهای پروفایل
   │           ├─ make menuconfig (رابط تعاملی متنی)
   │           ├─ make defconfig → diffconfig.sh → /output/manual_config
@@ -353,15 +365,12 @@ Menuconfig در همان محیط اجرا قفل `src-workdir` را با ساخ
 ```
 hooks.sh (HOOKS_VERSION=1.7؛ در کانتینر پیش از make defconfig اجرا می‌شود)
   │
-  ├─ بخش ۱: نمونهٔ تغییر فایل (وصلهٔ تکرارپذیر README)
-  ├─ بخش ۲: مدیریت خوراک (خوراک سفارشی → feeds.conf)
-  ├─ بخش ۳: افزودن بستهٔ منبع (پوشه‌های بستهٔ سفارشی)
-  ├─ بخش ۴: Vermagic Hack
-  │     ├─ استخراج هش vermagic از openwrt.org
-  │     ├─ پشتیبان‌گیری از include/kernel-defaults.mk
-  │     ├─ اعمال وصله برای تثبیت هش
-  │     └─ نوشتن نشانگر .last_vermagic برای بازگردانی
-   └─ پس از defconfig: در صورت تغییر ورودی‌ها، فقط خروجی‌های ساخت هسته پاک می‌شوند؛ CCache حفظ می‌شود
+  ├─ ۱: نمونهٔ ویرایش فایل؛ ۱.۱ تا ۱.۴: Wi-Fi و اصلاحات مشروط فلش، Rust و libxcrypt
+  ├─ ۲: تنظیم خوراک‌های اضافی
+  └─ ۳: تلاش برای هماهنگی Vermagic با نسخه
+        ├─ یافتن هش رسمی در صورت وجود برای شاخهٔ انتخابی
+        └─ هنگام اعمال، تغییر include/kernel-defaults.mk و ثبت .last_vermagic
+پس از defconfig خود Source Builder نتیجه را بررسی می‌کند. الگو سازگاری kmod را تضمین نمی‌کند.
 ```
 
 ---
@@ -431,4 +440,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## ۱۳. نقشهٔ کامل فرایند (Mermaid)
 
 [نمودارهای معماری](ARCHITECTURE_diagram_fa.md): **۱** آغاز، **۲** همهٔ گزینه‌های منوی اصلی، **۳** روال ساخت و کارهای پس از آن، **۴** پاک‌سازی، **۵** جریان Menuconfig و راهنما. [نمودارهای روسی](ARCHITECTURE_diagram_ru.md).
-# checksum:MD5=71a9761942e457d82c9d9add92cada76
+# checksum:MD5=5d95be8fd4454f2198816aadc3a7999a

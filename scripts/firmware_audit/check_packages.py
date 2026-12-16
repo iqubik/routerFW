@@ -10,6 +10,7 @@ import sys
 sys.dont_write_bytecode = True
 
 from common import check
+from package_manifest import read_package_manifest
 
 
 def _record(packages, name, version, conflicts):
@@ -65,13 +66,10 @@ def installed_providers(rootfs, manifest):
     actual, database = installed_packages(rootfs, conflicts=conflicts)
     if database != "opkg" or not actual or conflicts:
         return {}
-    expected = {}
-    for line in Path(manifest).read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.strip():
-            name, sep, version = line.partition(" - ")
-            if not sep or not name.strip() or not version.strip() or name.strip() in expected:
-                return {}
-            expected[name.strip()] = version.strip()
+    try:
+        expected = read_package_manifest(manifest)
+    except (OSError, ValueError):
+        return {}
     # Нельзя доказывать Provides по чужому манифесту даже при совпадении одного пакета.
     if expected != actual:
         return {}
@@ -110,19 +108,18 @@ def audit(rootfs, manifest):
         return check("installed packages", False, "rootfs has neither APK nor opkg installed-package database")
     if not Path(manifest).is_file():
         return check("installed packages", False, f"{database} database found, build package manifest is missing")
-    expected = {}
-    for line in Path(manifest).read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.strip():
-            name, separator, version = line.partition(" - ")
-            _record(expected, name.strip(), version.strip() if separator else "", conflicts)
-    if not expected or not actual:
-        return check("installed packages", False, f"{database} database or build manifest has no installed-package records")
+    try:
+        expected = read_package_manifest(manifest)
+    except (OSError, ValueError) as error:
+        return check("installed packages", False, str(error))
+    if not actual:
+        return check("installed packages", False, f"{database} database has no installed-package records")
     if conflicts:
         return check("installed packages", False,
-                     f"conflicting package versions in manifest or {database} database: {sorted(conflicts)[:40]}")
+                     f"conflicting package versions in {database} database: {sorted(conflicts)[:40]}")
     missing, extra = sorted(expected.keys() - actual.keys()), sorted(actual.keys() - expected.keys())
     versions = sorted((name, expected[name], actual[name]) for name in expected.keys() & actual.keys()
-                      if expected[name] and expected[name] != actual[name])
+                      if expected[name] != actual[name])
     return check("installed packages", not missing and not extra and not versions,
                  f"database={database} installed={len(actual)} manifest={len(expected)} missing={missing[:40]} extra={extra[:40]} version-mismatch={versions[:40]}")
 

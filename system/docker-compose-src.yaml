@@ -34,6 +34,7 @@ services:
       - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
       - ./sb_download_cache.py:/sb_download_cache.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ./src_workdir.py:/src_workdir.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
     command: /bin/bash /src_builder.sh
@@ -71,6 +72,7 @@ services:
       - ./src_builder.sh:/src_builder.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
       - ./sb_download_cache.py:/sb_download_cache.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - ../firmware_output/.sb-download-cache:/sb-download-cache${ROUTERFW_BIND_RW_SUFFIX:-:rw}
+      - ./src_workdir.py:/src_workdir.py${ROUTERFW_BIND_RO_SUFFIX:-:ro}
       - ./src_prebuilt.sh:/src_prebuilt.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
       - ./overlay_permissions.sh:/overlay_permissions.sh${ROUTERFW_BIND_RO_SUFFIX:-:rw}
     command: /bin/bash /src_builder.sh
@@ -79,4 +81,4 @@ volumes:
   src-dl-cache:
   src-workdir:
   src-ccache:
-# checksum:MD5=9639091954a862e5c2f9ab53e7750c46
+# checksum:MD5=2c73222e0460444272d1465bb08d3803

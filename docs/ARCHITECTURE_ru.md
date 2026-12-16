@@ -1,13 +1,13 @@
 # file: docs\ARCHITECTURE_ru.md
 <p align="center">
-  <b>🇷🇺 Русский</b> | <a href="ARCHITECTURE_en.md"><b>🇺🇸 English</b></a>
+  <b>🇷🇺 Русский</b> | <a href="ARCHITECTURE_en.md">🇺🇸 English</a> | <a href="ARCHITECTURE_fa.md">فارسی</a> | <a href="ARCHITECTURE_zh.md">简体中文</a>
 </p>
 
 ---
 
 # routerFW — Архитектура и поток процессов
 
-> Версия: 4.80. Обновлено: 2026-11.
+> Версия: 4.80. Обновлено: 2026-12.
 
 ---
 
@@ -43,7 +43,7 @@
 
 **Выбор контейнерного рантайма:** `--runtime=auto|docker|podman`, короткий ключ `-r auto|docker|podman` или переменная окружения `ROUTERFW_RUNTIME`. В режиме `auto`, если доступны и Docker, и Podman, интерактивный запуск спрашивает пользователя, что использовать; неинтерактивные команды выбирают доступный вариант без меню. В WSL Bash-версия умеет fallback на `docker.exe` / `podman.exe`, если нативный Linux CLI недоступен.
 
-**Локальные проверки и CI:** GitHub Actions вызывает те же `scripts/tester.bat` / `scripts/tester.sh`, без отдельных копий проверок в YAML. Runner ОС закреплён за `ubuntu-24.04` / `windows-2025`; сами образы GitHub по-прежнему получают обновления. Оба тестера проверяют CLI и упаковку с последующей распаковкой одного тестового файла. Bash-тестер также выполняет проверку синтаксиса и ShellCheck (требуется установленный `shellcheck`).
+**Локальные проверки и CI.** GitHub Actions запускает `scripts/tester.sh` на `ubuntu-24.04`. На `windows-2025` запускаются две части `scripts/tester.bat`: `--ci-native-only` и `"Python Regression Suite"`. Итоговый `windows-tests` требует успеха обеих. Отдельно проверяются контейнеры: Docker использует кэш BuildKit и проверяет извлечение нескольких форматов rootfs на фикстурах; Podman запускается через `.github/scripts/podman-smoke.sh` с отдельным кэшем слоёв.
 
 - Windows: `scripts/tester.bat` — полный Windows-набор. `ROUTERFW_TEST_SKIP_PACKER=1` пропускает упаковку и явно означает неполный прогон.
 - Linux: `bash ./scripts/tester.sh` — проверки без запуска контейнеров; `bash ./scripts/tester.sh --ci` — весь набор, включая Docker и Podman.
@@ -58,7 +58,7 @@ Smoke-проверки действительно собирают образы 
 ```
 СТАРТ
   │
-  ├─ [1] Ловушка Ctrl+C (cleanup_exit → release_locks ALL → rm .docker_tmp/)
+  ├─ [1] Bash: trap EXIT → cleanup_runtime; SIGINT/SIGTERM → cleanup_interrupt
   │
   ├─ [2] Детектор языка (взвешенная оценка: LANG env +4, locale +3, timezone +2; в WSL ещё +5 по Get-WinSystemLocale)
   │        └─ загружает system/lang/{ru|en|fa|zh}.env  →  устанавливает переменные L_* / H_*
@@ -70,11 +70,17 @@ Smoke-проверки действительно собирают образы 
   │        Podman: podman compose / podman-compose / podman.exe compose
   │        auto: при двух доступных движках интерактивно спрашивает пользователя
   │
-  ├─ [5] Исправление Docker credentials только для Docker runtime
-  │        (.docker_tmp/config.json, удаляет credsStore/credHelpers)
+  ├─ [5] Bash + нативный Docker: временный DOCKER_CONFIG; контекст и TLS сохраняются
+  │        если есть config.json: python3 на хосте исключает auths, credsStore и credHelpers
+  │        docker.exe использует конфигурацию Windows без этой обработки
   │
   ├─ [6] Выборочная распаковка (_unpacker.sh / _unpacker.bat):
-  │        только bootstrap / ROUTERFW_REPAIR=1 / отсутствующие ключевые файлы
+  │        при bootstrap, ROUTERFW_REPAIR=1 или если нет ключевых файлов.
+  │        Обновление пользователь запускает новым распаковщиком после закрытия Builder.
+  │        Распаковщик определяет версию, делает резервные копии служебных файлов и ведёт
+  │        журнал в .routerfw-update/. При конфликте замена требует B; Enter/0 отменяет.
+  │        В существующих профилях добавляются только недостающие SRC_PREBUILT*, без
+  │        восстановления удалённых профилей. Кэши и тома не участвуют в транзакции.
   │
   ├─ [7] Инициализация папок (profiles/, custom_files/, firmware_output/, custom_packages/,
   │                            src_packages/, custom_patches/;
@@ -88,7 +94,7 @@ Smoke-проверки действительно собирают образы 
           только для профилей, где SRC_ARCH отсутствует
 ```
 
-**Локализация (шаг [2]):** строки интерфейса вынесены в словари `system/lang/ru.env` и `system/lang/en.env` (единый псевдо-формат: `KEY={C_VAL}текст{C_RST}`, без кавычек; `#` — комментарий). Два независимых загрузчика подставляют плейсхолдеры цветов (`{C_VAL}`, `{C_RST}`, `{C_ERR}` и др.) в значения и присваивают переменные `L_*` / `H_*`:
+**Локализация (шаг [2]):** строки интерфейса вынесены в словари `system/lang/ru.env`, `system/lang/fa.env`, `system/lang/zh.env` и `system/lang/en.env` (единый псевдо-формат: `KEY={C_VAL}текст{C_RST}`, без кавычек; `#` — комментарий). Два независимых загрузчика подставляют плейсхолдеры цветов (`{C_VAL}`, `{C_RST}`, `{C_ERR}` и др.) в значения и присваивают переменные `L_*` / `H_*`:
 - **_Builder.sh** — функция `load_lang()`: построчное чтение, замена плейсхолдеров через `${val//\{C_VAL\}/$C_VAL}` и т.д., `printf -v "$key"` для установки переменных.
 - **_Builder.bat** — цикл `for /f` по файлу: `tokens=1,* delims==`, затем отложенная подстановка `!_v:{C_VAL}=%C_VAL%!` и т.д. (требуется `setlocal enabledelayedexpansion`). При отсутствии файла для выбранного языка используется `system/lang/en.env`.
 
@@ -114,8 +120,12 @@ Smoke-проверки действительно собирают образы 
   │               [S] → [A]  Все профили: только проверка, без переименования
   ├─ [F]         Check All — обновить checksum:MD5 во всех файлах unpacker
   ├─ [P]         Вызвать _packer.bat / _packer.sh (упаковка ресурсов)
+  ├─ [T]          TestGate → scripts/testgate.bat (Windows / WSL)
+  ├─ [Z]          Проверка прошивок → scripts/firmware-check.bat / .sh
   └─ [0]         Выход
 ```
+
+**Скрытые команды.** `F` обновляет MD5 в файлах из списка распаковщика, а не проверяет прошивку. `P` требует соответствующий пакер в корне. `T` и `Z` требуют лаунчеры в `scripts/`; без них ввод отклоняется. В обычной поставке этих инструментов разработки нет. В WSL `T` вызывает Windows TestGate через `cmd.exe`; в нативном Linux используйте `bash ./scripts/tester.sh` из репозитория.
 
 ### Система индикаторов профиля `[F P S M H X | OI OS]`
 
@@ -220,23 +230,23 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │     │  Монтирование томов:
   │     │    imagebuilder-cache:/cache
   │     │    ipk-cache:/builder_workspace/dl
-  │     │    custom_packages/<профиль>:/input_packages   ← .ipk файлы [ПРИВАТНО]
+  │     │    custom_packages/<профиль>:/input_packages   ← .ipk/.apk файлы [ПРИВАТНО]
   │     │    custom_files/<профиль>:/overlay_files       ← файловый оверлей [ПРИВАТНО]
   │     │    firmware_output:/output
   │     │    profiles:/profiles
   │     │
   │     └─ запускает: /bin/bash /ib_builder.sh
   │
-  │  Безопасность: текущий make-вызов IB отключает проверку APK-подписей для
-  │  локальных неподписанных APK; это также затрагивает проверку сетевых APK.
+  │  По умолчанию APK-подписи не проверяются, в том числе для сетевых APK.
+  │  VERIFY_APK_SIGNATURES=1 включает проверку; сканер метаданных её не заменяет.
   │               │
   │               ├─ [1] Нормализация профиля (удаление BOM, удаление \r)
-  │               ├─ [2] Очистка рабочей области без удаления dl/ и скачивание/кэширование SDK (.tar.zst или .tar.xz)
-  │               │        Сетевой URL → wget → /cache/
+  │               ├─ [2] Очистка рабочей области без удаления dl/ и скачивание/кэширование ImageBuilder (.tar.zst или .tar.xz)
+  │               │        URL → ib_download.py → /cache/ + /output/.ib-archive-cache/v1
   │               │        Локальный путь → firmware_output/... → /cache/
-  │               ├─ [3] Распаковка SDK (tar -I zstd или tar -xJf, --strip-components=1)
+  │               ├─ [3] Распаковка ImageBuilder (tar -I zstd или tar -xJf, --strip-components=1)
   │               ├─ [4] Исправление OpenSSL (копирование openssl.cnf для legacy SSL)
-  │               ├─ [5] Копирование .ipk → packages/ и аккуратная чистка локальных индексов пакетов
+  │               ├─ [5] Копирование .ipk/.apk → packages/ и аккуратная чистка локальных индексов пакетов
   │               ├─ [6] Установка ROOTFS_SIZE / KERNEL_SIZE в .config
   │               ├─ [7] Скачивание ключей подписи (CUSTOM_KEYS)
   │               ├─ [8] Добавление кастомных репозиториев (CUSTOM_REPOS → repositories.conf)
@@ -278,12 +288,14 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │     │    custom_patches/<профиль>:/patches        ← патчи [ПРИВАТНО]
   │     │    custom_files/<профиль>:/overlay_files   ← файловый оверлей [ПРИВАТНО]
   │     │    firmware_output/sourcebuilder/<профиль>:/output
+  │     │    firmware_output/.sb-download-cache:/sb-download-cache
   │     │
   │     └─ запускает: /bin/bash /src_builder.sh  (от root, затем sudo -u build)
   │               │
-  │               ├─ [1] Исправление прав (chown -R build:build при первом запуске)
+  │               ├─ [1] flock src-workdir → source_fix_permissions (find … -exec chown -h build:build …)
   │               ├─ [2] Проверка SRC_REPO/ветки, fetch, проверка HEAD == FETCH_HEAD commit
   │               │        смена upstream в заполненном workdir блокируется без удаления данных
+  │               │        /src_workdir.py sync /input_packages → package/custom-imports/
   │               ├─ [3] Зеркалирование стандартных фидов (git.openwrt.org → github.com)
   │               ├─ [4] Feeds update/install: SHA256 конфига + репозиторий/ветка/коммит
   │               │        + TTL 24 ч (SRC_FEEDS_MAX_AGE_HOURS); сбой не отмечается успешным
@@ -291,29 +303,29 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               ├─ [6] Синхронизация /overlay_files → files/ без --delete, исключая hooks.sh
   │               │        и пустые каталоги источника; новые каталоги записываются в NUL-манифест
   │               │        и удаляются через rmdir только пустыми. Старые неизвестные каталоги сохраняются.
-  │               ├─ [7] Ветвление по hooks.sh:
-  │               │        если есть — выполнить hook; если нет — проверить маркеры
-  │               │        Vermagic и при необходимости откатить поддерживаемое состояние
+  │               ├─ [7] Проверка include/kernel-defaults.mk и маркеров Vermagic;
+  │               │        выполнение hooks.sh, если он задан. Источник правки — текущий
+  │               │        checkout и патч профиля, а не старый файл .bak
   │               ├─ [8] Учёт новых файлов и каталогов hooks в files/; генерация .config из переменных профиля
   │               │        (или использование manual_config, если присутствует)
-  │               ├─ [9] make defconfig; копирование src_packages → package/
+  │               ├─ [9] make defconfig → сверка Vermagic
   │               ├─[10] Необязательные готовые инструменты (SRC_PREBUILT=off|auto|required)
-  │               │        профили и мастер используют off; при включении точная привязка к commit/target,
-  │               │        GPG-подпись OpenWrt или usign ImmortalWrt, плюс OCI digest, фиксация в snapshot
-  │               │        Ошибка auto откатывается только в чистом workdir без прежнего состояния prebuilt;
-  │               │        required и любые неоднозначные/частичные состояния завершаются отказом
+  │               │        профили: auto; мастер: off; сверка commit/target и Kconfig
+  │               │        индекс OpenWrt GPG / ImmortalWrt usign; SHA-256; запись в snapshot
+  │               │        auto: проверка повторного использования или подготовка заново;
+  │               │        required: без перехода к штатным инструментам при отказе
   │               ├─[11] make download (с повтором)
-  │               ├─[12] Установка выбранных host tools / внешних toolchain до полной сборки
+  │               ├─[12] Для внешнего GCC: make toolchain/install
   │               ├─[13] make -j<SRC_CORES> → одна попытка make -j1 V=s при ошибке параллельной сборки
   │               │        (кроме исходного SRC_CORES=debug); fallback не исправляет EROFS/EIO
-  │               └─[14] Безразрушительный экспорт артефактов (cp, не mv) → firmware_output/sourcebuilder/<профиль>/<метка времени>/
+  │               └─[14] Безразрушительный экспорт артефактов (rsync -a, не mv) → firmware_output/sourcebuilder/<профиль>/<метка времени>/
   │
   ├─ Runtime-aware исправление прав вывода под UID хоста, как в Image Builder
   ├─ После сборки: один новый каталог + CONFIG_IB=y + архив → предложение обновить IMAGEBUILDER_URL в профиле
   └─ После сборки: предложение интерактивной оболочки (run_compose run --rm -it /bin/bash)
 ```
 
-Поставляемые профили используют `SRC_PREBUILT=auto`, а мастер создаёт профили с `off`. В режиме `auto` cross-toolchain и LLVM подбираются по идентификатору официального релиза и проверенному индексу. OCI host tools ждут подтверждения происхождения. Каждый prebuilt-запуск требует чистого рабочего тома. Подробности в [уроке 4](04-adv-source-build.md#-готовые-компоненты-source-builder-src_prebuilt).
+Поставляемые профили используют `SRC_PREBUILT=auto`, а мастер создаёт профили с `off`. В режиме `auto` cross-toolchain и LLVM подбираются по идентификатору официального релиза и проверенному индексу. OCI host tools ждут подтверждения происхождения. После успешной сборки совместимое дерево можно переиспользовать. В `auto` смена хука или патча запускает подготовку чистого дерева с сохранением `dl` и CCache. Неопознанное состояние не перезаписывается. Общие кэши исходников, готовых инструментов и загрузок лежат отдельно от томов профиля. Подробности в [уроке 4](04-adv-source-build.md#-готовые-компоненты-source-builder-src_prebuilt).
 
 ---
 
@@ -331,9 +343,9 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   ├─ Генерирует firmware_output/sourcebuilder/<профиль>/_menuconfig_runner.sh
   ├─ run_compose run --rm -it builder-src-openwrt /bin/bash
   │     │
-  │     └─ _menuconfig_runner.sh:
-  │           ├─ git init / checkout (если рабочая директория пуста)
-  │           ├─ внедрение src_packages в package/custom-imports/
+  │     └─ src_builder.sh --menuconfig → _menuconfig_runner.sh:
+  │           ├─ /src_workdir.py menu: проверка origin и checkout, обновление неполных feeds
+  │           ├─ src_packages → package/custom-imports/; ./scripts/feeds install -a
   │           ├─ подготовка .config из переменных профиля
   │           ├─ make menuconfig  (интерактивный TUI)
   │           ├─ make defconfig → diffconfig.sh → /output/manual_config
@@ -352,15 +364,12 @@ Menuconfig удерживает ту же блокировку `src-workdir`, ч
 ```
 hooks.sh  (HOOKS_VERSION=1.7, запускается внутри контейнера перед make defconfig)
   │
-  ├─ БЛОК 1: Демонстрация правки файлов (идемпотентный патч README)
-  ├─ БЛОК 2: Управление фидами (кастомные фиды → feeds.conf)
-  ├─ БЛОК 3: Внедрение исходных пакетов (папки кастомных пакетов)
-  ├─ БЛОК 4: Vermagic Hack
-  │     ├─ Извлекает хэш vermagic с openwrt.org
-  │     ├─ Делает бэкап include/kernel-defaults.mk
-  │     ├─ Патчит его, прошивая хэш намертво
-  │     └─ Записывает маркер .last_vermagic (используется логикой отката)
-   └─ После defconfig: при изменении входов очистить только сборку ядра; сохранить CCache
+  ├─ 1: пример правки файлов; 1.1–1.4: Wi-Fi и условные исправления Flash, Rust, libxcrypt
+  ├─ 2: настройка дополнительных feeds
+  └─ 3: попытка согласовать Vermagic с релизом
+        ├─ получить официальный хеш, если он доступен для выбранной ветки
+        └─ при применении изменить include/kernel-defaults.mk и записать .last_vermagic
+После defconfig сам Source Builder сверяет результат. Шаблон не гарантирует совместимость kmod.
 ```
 
 ---
@@ -430,4 +439,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. Полная карта процессов (Mermaid)
 
 См. [ARCHITECTURE_diagram_ru.md](ARCHITECTURE_diagram_ru.md): **§1** Старт · **§2** Главное меню (все команды) · **§3** Сборка + пост-действия · **§4** Cleanup Wizard · **§5** Поток Menuconfig + легенда. EN-диаграммы: [ARCHITECTURE_diagram_en.md](ARCHITECTURE_diagram_en.md).
-# checksum:MD5=7e69a359617831b0c60a0fb5ee0fb799
+# checksum:MD5=6d2806ecaf174fe991df878853b029e8

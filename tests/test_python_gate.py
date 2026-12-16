@@ -155,7 +155,7 @@ class PythonGateTests(unittest.TestCase):
         # Управляем порядком завершения без sleep: после выхода CLI в Windows
         # очередь должна получить сразу два свободных слота, но не раньше.
         self.assertEqual(len(gate.ISOLATED), len(set(gate.ISOLATED)))
-        names = gate.ISOLATED[:8]
+        names = (*gate.ISOLATED[:8], "test_batch_wait")
         self.assertIn("test_cli_surface", names)
         modules = {name: [name + ".Fixture.test_once"] for name in names}
         for platform, jobs in (("nt", 4), ("posix", 4), ("nt", 2)):
@@ -167,7 +167,9 @@ class PythonGateTests(unittest.TestCase):
                 def submit(worker, name, ids, scratch, slots):
                     self.assertIs(worker, gate.run_module)
                     self.assertEqual(ids, modules[name])
-                    self.assertEqual(slots, 2 if windows_pair and name == "test_cli_surface" else 1)
+                    nested = (windows_pair and name == "test_cli_surface"
+                              or platform == "nt" and name == "test_batch_wait")
+                    self.assertEqual(slots, 2 if nested else 1)
                     task = Future()
                     active[task] = (name, slots)
                     self.assertLessEqual(sum(cost for _, cost in active.values()), jobs)
@@ -190,6 +192,43 @@ class PythonGateTests(unittest.TestCase):
                     self.assertEqual(output[:3], ["test_cli_surface", "test_profile_pickers", "test_locale_launchers"])
                 self.assertEqual(batches[:2], [jobs - int(windows_pair), jobs])
                 self.assertFalse(active)
+
+    def test_scheduler_reclaims_native_slots_only_after_completion(self):
+        from concurrent.futures import FIRST_COMPLETED, Future
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import run_unittest as gate
+
+        with tempfile.TemporaryDirectory() as work:
+            marker = Path(work) / "native.done"
+            names = gate.ISOLATED[:12]
+            modules = {name: [name + ".Fixture.test_once"] for name in names}
+            active = {}
+            reserved_peaks = []
+
+            def submit(worker, name, ids, scratch, slots):
+                self.assertIs(worker, gate.run_module)
+                self.assertEqual(ids, modules[name])
+                task = Future()
+                active[task] = (name, slots)
+                self.assertLessEqual(sum(cost for _, cost in active.values()), 8 if marker.exists() else 6)
+                return task
+
+            def finish_one(tasks, return_when):
+                self.assertEqual(return_when, FIRST_COMPLETED)
+                self.assertEqual(set(tasks), set(active))
+                reserved_peaks.append(sum(cost for _, cost in active.values()))
+                task = next(iter(active))
+                name, _ = active.pop(task)
+                task.set_result(name)
+                marker.touch()
+                return {task}, set(active)
+
+            with (patch.object(gate, "os", SimpleNamespace(name="nt")),
+                  patch("concurrent.futures.wait", finish_one)):
+                output = list(gate.scheduled_results(SimpleNamespace(submit=submit), modules, 8, marker))
+            self.assertCountEqual(output, names)
+            self.assertEqual(reserved_peaks[:2], [6, 8])
 
     @unittest.skipIf(os.name == "nt", "Bash harness is exercised on Linux/WSL")
     def test_missing_python_does_not_count_as_pass(self):

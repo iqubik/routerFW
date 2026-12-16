@@ -86,7 +86,9 @@
 <a name="-supported-vermagic-rollback-introduced-in-v409"></a>
 #### 🛡️ Vermagic 检查
 
-添加或移除配置中的 `hooks.sh` 或显式 `include/kernel-defaults.mk` 补丁，即可启用或停用 Vermagic 修改。Source Builder 使用当前检出的源码和提供的补丁，不会用旧的 `.bak` 覆盖源码。生效文件改变时，仅清理内核构建产物并保留 CCache；停用钩子时归档可识别的状态文件。
+添加或移除配置中的 `hooks.sh` 或显式 `include/kernel-defaults.mk` 补丁，即可启用或停用 Vermagic 修改。Source Builder 使用当前检出的源码和提供的补丁，不会用旧的 `.bak` 覆盖源码。在 `off` 模式下，生效文件改变时仅清理内核构建产物并保留 CCache；停用钩子时归档可识别的状态文件。
+
+在 `auto` 模式下，添加、更改或移除钩子或补丁时会重新准备工作树，并保留 `dl` 和 CCache。对于不使用 `hooks.sh` 的受限声明式用法，将精确源码版本的**完整文件**放入 `custom_patches/<profile>/include/kernel-defaults.mk`，仅将写入 `.vermagic` 的那一行中的 `$(MKHASH) md5` 替换为 `echo <32位vermagic>`。随后经正常的目标配置及存档检查，可复用兼容的官方 GCC。此规则不适用于主机工具或 LLVM。其他补丁和任意 `hooks.sh` 在 `auto` 模式下仍可使用，但会回退到从源码构建工具；`required` 不会回退。 旧工作树中未识别的文件保存在恢复档案中，日志会显示其路径；正常的增量构建不会为清理而扫描旧产物，但仍会按常规验证预构建工具。
 
 无法识别的标记、符号链接或无法验证的修改会阻止构建。请先保存重要数据，再通过清理向导仅重置该配置的 `src-workdir` 并重新构建。第三方钩子的其他副作用不会自动撤销。
 
@@ -107,7 +109,7 @@
 <a name="-prebuilt-source-builder-components-src_prebuilt"></a>
 ### 🧰 Source Builder 的预构建组件（SRC_PREBUILT）
 
-两个向导及随项目提供的配置均把预构建总开关设置为 `off`。显式启用预构建后，各组件的选项才生效：
+BAT 和 SH 向导创建的新配置使用 `off`；仓库现有配置和随发行包提供的示例使用 `auto`。总开关不为 `off` 时，各组件的选项才生效：
 
 ```bash
 SRC_PREBUILT="off"             # off, auto, required
@@ -132,7 +134,11 @@ SRC_PREBUILT_LLVM="auto"        # auto or off
 
 在确认 OCI 产物来源及发布版本的兼容性前，预构建宿主工具处于禁用状态。使用 `required` 试验时，请设定 `SRC_PREBUILT_HOST_TOOLS=off`。分支项目、快照和任意开发分支在 `auto` 下走标准构建流程。
 
-做实验验收时应只选一个预构建组件并设置 `SRC_PREBUILT=required`，以防准备未经验证或失败后悄悄回退。A1（仅 LLVM）使用 `SRC_PREBUILT_HOST_TOOLS=off`、`SRC_PREBUILT_TOOLCHAIN=off`、`SRC_PREBUILT_LLVM=auto`，同时保持 `CONFIG_IB=y`。B1（仅 GCC）使用 `SRC_PREBUILT_HOST_TOOLS=off`、`SRC_PREBUILT_TOOLCHAIN=auto`、`SRC_PREBUILT_LLVM=off`，并关闭 IB、SDK 和工具链导出。每次预构建实验都使用新的 `src-workdir`；`src-dl-cache` 中的归档会重新校验。解包前校验归档结构、条目类型、链接和权限：拒绝 setuid、setgid、sticky 位及组或全局写权限，文件和目录必须保持对属主可访问。解包在权限为 `0700` 的私有目录内进行，保留已校验的文件权限，但不恢复归档中的属主。解包后检查实际类型和权限、硬链接，以及符号链接是否指向范围内。使用外部 GCC 时，OpenWrt 根据 `CONFIG_LIBGCC_FILE_SPEC` 生成 `libgcc1`；routerFW 仅保留有版本号的运行库 `libgcc_s.so.N`。无版本号的 `libgcc_s.so` 是链接时脚本，不进入 rootfs。固件审计会检查 ELF 解释器和库，以及符号链接解析路径上的每一级目录。系统运行库必须允许无特权进程访问，应用程序则可以合法地限定为仅 root 可运行。静态构建的动态加载器检查记为不适用。特定于 APK 的 `libgcc1.list` 约束只在 APK 发行版上检查，在 OPKG 上不适用。快照会记录准备情况，但实际使用组件的验收状态仍为 `UNVERIFIED`。
+做实验验收时应只选一个预构建组件并设置 `SRC_PREBUILT=required`，以防准备未经验证或失败后悄悄回退。A1（仅 LLVM）使用 `SRC_PREBUILT_HOST_TOOLS=off`、`SRC_PREBUILT_TOOLCHAIN=off`、`SRC_PREBUILT_LLVM=auto`，同时保持 `CONFIG_IB=y`。B1（仅 GCC）使用 `SRC_PREBUILT_HOST_TOOLS=off`、`SRC_PREBUILT_TOOLCHAIN=auto`、`SRC_PREBUILT_LLVM=off`，并关闭 IB、SDK 和工具链导出。每次独立实验都使用新的 `src-workdir`。
+
+成功发布后，日常构建可以复用兼容的工作目录，并增删软件包或 overlay 文件。在 `auto` 模式下，改动钩子或补丁前无需重置卷。若构建器无法确认工作树的兼容性（如更改模式或 ABI 后），请先备份重要数据，再通过 Source 模式的 **[C] → [2]** 重置 `src-workdir`。不要手动删除标记，也不必清空下载卷和 CCache 卷。
+
+`src-dl-cache` 中的归档会重新校验。解包前校验归档结构、条目类型、链接和权限：拒绝 setuid、setgid、sticky 位及组或全局写权限，文件和目录必须保持对属主可访问。解包在权限为 `0700` 的私有目录内进行，保留已校验的文件权限，但不恢复归档中的属主。解包后检查实际类型和权限、硬链接，以及符号链接是否指向范围内。使用外部 GCC 时，OpenWrt 根据 `CONFIG_LIBGCC_FILE_SPEC` 生成 `libgcc1`；routerFW 仅保留有版本号的运行库 `libgcc_s.so.N`。无版本号的 `libgcc_s.so` 是链接时脚本，不进入 rootfs。固件审计会检查 ELF 解释器和库，以及符号链接解析路径上的每一级目录。系统运行库必须允许无特权进程访问，应用程序则可以合法地限定为仅 root 可运行。静态构建的动态加载器检查记为不适用。特定于 APK 的 `libgcc1.list` 约束只在 APK 发行版上检查，在 OPKG 上不适用。快照会记录准备情况，但实际使用组件的验收状态仍为 `UNVERIFIED`。
 
 仅对一次 BAT 或 SH 调用生效时，可使用对应的环境变量：`ROUTERFW_SRC_PREBUILT`、`ROUTERFW_SRC_PREBUILT_HOST_TOOLS`、`ROUTERFW_SRC_PREBUILT_TOOLCHAIN` 和 `ROUTERFW_SRC_PREBUILT_LLVM`。环境变量优先于配置值。
 
@@ -140,6 +146,14 @@ SRC_PREBUILT_LLVM="auto"        # auto or off
 
 <a name="-6-cache-management--maintenance-clean"></a>
 ### 🧹 6. 缓存管理和维护（CLEAN）
+
+**哪些内容可以跨配置复用？** 每个配置在所选引擎上各自拥有 `src-workdir`、`src-dl-cache` 和 `src-ccache` 卷。此外，BAT 和 SH 的普通 `src build` 还会使用共享目录 `firmware_output/.sb-download-cache/`：
+
+* `source-v1/`：源码。每个 `.tar.gz` 中只有一个 `source.bundle` 文件，里面是 Git 对象，而不是展开的工作树。缓存键由仓库 URL 和精确提交决定。分支或标签会先向远端查询。日志中的 `[SOURCE CACHE] STORE` 表示已保存，`HIT` 表示已复用，`REPAIR` 表示尝试修复。若本地工作树已有该提交，可以不读取归档。软件源单独更新。
+* `prebuilt-v1/`：经过验证的预构建归档，可供需要相同组件的配置复用。
+* `v1/`：兼容的 `download.pl` 下载使用的独立缓存，需设置 `ROUTERFW_SB_SHARED_DL=1`。`source-v1` 不需要此选项。
+
+清理配置卷不会删除此共享目录。Menuconfig 不使用源码归档。设置了 `ROUTERFW_BUILD_RUN_ID` 或 `ROUTERFW_ACCEPTANCE_FEEDS_LOCK` 的运行会绕过这些共享缓存。
 
 构建失败或行为异常时，请用 `SOURCE BUILDER` 模式下的 **[C] CLEAN** 菜单。不支持清理整个容器运行环境：
 
@@ -201,4 +215,4 @@ make package/luci-app-samba4/compile V=s
 ```bash
 make package/<package_name>/clean V=s
 ```
-# checksum:MD5=d641f887cbf714514f66e682bc180536
+# checksum:MD5=de936775762ea8bf4bfa6ce4ae944813

@@ -14,6 +14,10 @@ Common issues and limitations when building and using firmware from the builder 
 
 ## Build limitations
 
+### Bash: `[ROUTERFW_RUNTIME] error=docker-config`
+
+This occurs before the build. The launcher creates a temporary configuration for native `docker` without registry credentials. If `${DOCKER_CONFIG:-$HOME/.docker}/config.json` exists, check `command -v python3`, read access and valid JSON (an object). Verify that `${TMPDIR:-/tmp}` is writable. Do not delete the original file or post its contents. WSL using `docker.exe` skips this step; the error is unrelated to Python in the build container.
+
 ### Source Builder: storage failure vs compilation error
 
 **Symptoms:** after `make ... Error 1`, the log includes `Read-only file system`, `No space left on device`, `Input/output error`, failures to write to `/tmp`, or Git errors. `Error 1` alone does **not** establish a storage failure or an invalid profile.
@@ -63,4 +67,4 @@ On some builds (e.g. Padavanonly), Wi‑Fi readiness can be improved: if you set
 *   RAX3000M eMMC installation and overlay/U-Boot issues — [Lesson 6](06-rax3000m-emmc-flash.en.md).
 
 Back to [lessons index](index.en.md).
-# checksum:MD5=49884f3a3da74d1f8a6612fad8269e52
+# checksum:MD5=134639163dbbe42029b3a0400a6f45b8

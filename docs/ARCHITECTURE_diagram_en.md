@@ -1,6 +1,6 @@
 # file: docs/ARCHITECTURE_diagram_en.md
 <p align="center">
-  <a href="ARCHITECTURE_diagram_ru.md"><b>🇷🇺 Русский</b></a> | <b>🇺🇸 English</b>
+  <a href="ARCHITECTURE_diagram_ru.md">🇷🇺 Русский</a> | <b>🇺🇸 English</b> | <a href="ARCHITECTURE_diagram_fa.md">فارسی</a> | <a href="ARCHITECTURE_diagram_zh.md">简体中文</a>
 </p>
 
 ---
@@ -19,19 +19,27 @@
 
 ```mermaid
 flowchart TD
-    START([_Builder.sh / _Builder.bat]) --> TRAP[cleanup hooks\nBash trap / Windows cleanup\nrelease_locks ALL, rm .docker_tmp]
+    START([_Builder.sh / _Builder.bat]) --> TRAP["Bash: trap EXIT → cleanup_runtime\nSIGINT / SIGTERM → cleanup_interrupt"]
     TRAP --> COLORS[ANSI colors\nC_KEY, C_LBL, C_ERR, C_RST...]
     COLORS --> LANG_DET[Language detector\nLANG +4, locale +3, TZ +2\nWSL: +5 Get-WinSystemLocale → SYS_LANG]
-    LANG_DET --> LOAD_LANG[load_lang\nsystem/lang/ru.env or en.env → L_*, H_*]
+    LANG_DET --> LOAD_LANG["system/lang: ru.env, en.env, fa.env, zh.env → L_*, H_*"]
     LOAD_LANG --> LANG_OUT[Print detector result\nScore, verdict]
     LANG_OUT --> RUNTIME_PARSE[Runtime parse\nROUTERFW_RUNTIME / --runtime / -r\nauto, docker, podman]
     RUNTIME_PARSE --> RUNTIME_RESOLVE{resolve_runtime\nDocker or Podman compose?}
     RUNTIME_RESOLVE --> |no| EXIT_RUNTIME[RUNTIME error\nread, exit 1]
     RUNTIME_RESOLVE --> |yes| DOCKER_CFG{runtime = Docker?}
-    DOCKER_CFG --> |yes| DOCKER_FIX[Docker credentials fix\n.docker_tmp/config.json\nstrip credsStore/credHelpers]
+    DOCKER_CFG --> |yes| DOCKER_FIX["Bash + native Docker: temporary DOCKER_CONFIG\nconfig.json → host python3; omit auths, credsStore, credHelpers"]
     DOCKER_CFG --> |no| UNPACK_NEED{Unpack needed?\nbootstrap / repair / missing core}
     DOCKER_FIX --> UNPACK_NEED
-    UNPACK_NEED --> |yes| RUN_UNPACK[_unpacker.sh / _unpacker.bat\nstrict MD5/Base64 check]
+    UNPACK_NEED --> |yes| RUN_UNPACK["_unpacker.sh / _unpacker.bat<br/>Unpacker selects mode"]
+    MANUAL_UNPACK["Run the new unpacker directly"] --> UNPACK_ROUTE{"Inspect installation"}
+    UNPACK_ROUTE --> |no installation| UNPACK_FRESH["Install full bundle"]
+    UNPACK_ROUTE --> |same release| UNPACK_REPAIR["Restore program files<br/>personal.flag preserves profile selection"]
+    UNPACK_ROUTE --> |recognized older release| UNPACK_UPGRADE["Plan program file replacements<br/>Conflicts: B with backup or cancel"]
+    UNPACK_UPGRADE --> |no conflicts or B| UNPACK_APPLY["Back up and journal changes<br/>Append only missing SRC_PREBUILT*"]
+    UNPACK_UPGRADE --> |cancel| UNPACK_CANCEL["No changes"]
+    UNPACK_ROUTE --> |pending update| UNPACK_RECOVER["Finish or roll back using journal"]
+    UNPACK_ROUTE --> |unknown installation or downgrade| UNPACK_REJECT["Leave installation unchanged"]
     UNPACK_NEED --> |no| INIT_DIRS
     RUN_UNPACK --> INIT_DIRS[check_dir\nprofiles, custom_files, firmware_output\ncustom_packages, src_packages, custom_patches\n+ imagebuilder/, sourcebuilder/\n+ imagebuilder/<id>, sourcebuilder/<id>]
     INIT_DIRS --> PATCH_ARCH[patch_architectures\nonly when SRC_ARCH is missing]
@@ -61,8 +69,10 @@ flowchart TD
 
     CHOICE --> |A| A_MODE{IMAGE mode?}
     A_MODE --> |no| A_BLOCKED[Source build-all disabled\nreturn to menu]
-    A_MODE --> |yes| A_RUN[Log dir: firmware_output/.build_logs/<ts>\nBash: parallel, ROUTERFW_JOBS limit\nWindows: CLI sequential, menu A asks for a limit (default six)]
-    A_RUN --> A_WAIT[Spinner, wait all\nper-profile result + time]
+    A_MODE --> |yes| A_RUN["BAT / SH: concurrent builds<br/>Enter → ROUTERFW_JOBS or 6; 0 → back"]
+    A_RUN --> |0| MENU
+    A_RUN --> |1…N| A_PREP["Prepare modern / legacy images<br/>firmware_output/.build_logs/"]
+    A_PREP --> A_WAIT["Running, queued, per-profile result and time<br/>profiles.tsv"]
     A_WAIT --> MENU
 
     CHOICE --> |K| K_CHECK{SOURCE\nmode?}
@@ -93,8 +103,13 @@ flowchart TD
     CHOICE --> |F| F_RUN[Check All\nupdate checksum:MD5 in all unpacker files]
     F_RUN --> MENU
 
-    CHOICE --> |P| P_RUN[Run _packer.bat / _packer.sh\nresource packaging]
+    CHOICE --> |P| P_RUN["_packer.bat / _packer.sh"]
     P_RUN --> MENU
+    CHOICE --> |T| T_RUN["scripts/testgate.bat (Windows / WSL)"]
+    CHOICE --> |Z| Z_RUN["scripts/firmware-check.bat / .sh"]
+    T_RUN & Z_RUN --> MENU
+    T_RUN & Z_RUN --> |missing launcher| TOOL_MISSING["Invalid action"]
+    TOOL_MISSING --> MENU
 
     CHOICE --> |S| S_CHECK2{Mode\nIMAGE?}
     S_CHECK2 --> |no| MENU
@@ -239,14 +254,15 @@ flowchart TD
     LEGACY --> |no src| NEW_SRC["builder-src-openwrt\nUbuntu 24.04"]
 
     OLD_IMG & NEW_IMG --> IB["ib_builder.sh\nvolumes: cache, ipk-cache\noverlay_files, input_packages"]
-    IB --> IB_STEPS["Download/cache SDK\nExtract, OpenSSL fix\ncopy .ipk, ROOTFS/KERNEL\nCUSTOM_KEYS, CUSTOM_REPOS\nmake image x2"]
+    IB --> IB_STEPS["Download/cache ImageBuilder\nExtract, OpenSSL fix\ncopy .ipk / .apk, ROOTFS/KERNEL\nCUSTOM_KEYS, CUSTOM_REPOS\nmake image: up to 2 attempts"]
     IB_STEPS --> IB_OUT["Copy to\nfirmware_output/imagebuilder/<id>/<ts>"]
     IB_OUT --> IB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     IB_CHOWN --> BR_END([return])
 
     OLD_SRC & NEW_SRC --> SB["src_builder.sh\nvolumes: workdir, dl-cache, ccache\npatches, overlay_files"]
-    SB --> SB_STEPS["chown; upstream and exact Git commit verification\nfeeds: config SHA256 + 24h TTL\npatches → files/ overlay → hooks.sh/rollback
-SHA256 file + new-directory ownership\nprune only empty managed dirs; .config\nrepository profiles: SRC_PREBUILT=auto; wizards: off; pinned tools are verified and prepared before download\nauto safely falls back only in a clean workdir; required fails on any error\nmake download; install selected components; build:\n-j1 V=s (if SRC_CORES=debug)\n-jN (parallel, w/ debug retry on fail)"]
+    SB --> SB_CHECK["Validate worktree and inputs<br/>Hook / patch change in auto: fresh tree, retain dl and CCache"]
+    SB_CHECK --> SB_GIT["Git: source-v1 / origin → checkout<br/>src_workdir.py sync → package/custom-imports/<br/>feeds → patches → files/ → hooks.sh"]
+    SB_GIT --> SB_STEPS["make defconfig → Vermagic<br/>SRC_PREBUILT: profiles auto, wizard off<br/>Validate and prepare eligible GCC / LLVM<br/>required: stop instead of fallback<br/>make download → make -jN / debug: make -j1 V=s"]
     SB_STEPS --> SB_OUT["Copy to\nfirmware_output/sourcebuilder/<id>/<ts>"]
     SB_OUT --> SB_CHOWN["runtime-aware chown\nHOST_OUTPUT_DIR"]
     SB_CHOWN --> SB_OK{"Build\nsuccess?"}
@@ -313,13 +329,13 @@ flowchart TD
     K_START([K → run_menuconfig\nprofile])
     K_START --> K_GEN[Generate\n_menuconfig_runner.sh\nin firmware_output/sourcebuilder/id/]
     K_GEN --> K_RUN[run_compose run\n--rm -it\nrunner script]
-    K_RUN --> K_RUNNER[git init/checkout if needed\ninject src_packages\nprepare .config\nmake menuconfig\nmake defconfig, diffconfig\n→ manual_config]
+    K_RUN --> K_RUNNER["src_workdir.py menu → package/custom-imports/<br/>feeds install -a → .config → make menuconfig<br/>make defconfig → diffconfig.sh → manual_config"]
     K_RUNNER --> K_OUT[Exit container]
     K_OUT --> K_HAVE{manual_config\nexists?}
     K_HAVE --> |no| K_CLEAN[rm _menuconfig_runner.sh\nPress Enter]
     K_HAVE --> |yes| K_APPLY[Prompt: Apply to\nprofile? Y/n]
     K_APPLY --> K_YES{Y?}
-    K_YES --> |yes| K_PERL[perl replace\nSRC_EXTRA_CONFIG in profile\nmv manual_config → applied_config_ts.bak]
+    K_YES --> |yes| K_PERL[SH: Perl / BAT: PowerShell — replace\nSRC_EXTRA_CONFIG in profile\nmv manual_config → applied_config_ts.bak]
     K_YES --> |no| K_DISC[mv manual_config\n→ discarded_config_ts.bak]
     K_PERL --> K_CLEAN
     K_DISC --> K_CLEAN
@@ -340,4 +356,4 @@ flowchart TD
 | X | custom_patches/<id> non-empty |
 | OI | firmware_output/imagebuilder/<id> has files |
 | OS | firmware_output/sourcebuilder/<id> has files |
-# checksum:MD5=776389fcb3d83738d6361786447a9789
+# checksum:MD5=31738afbadedd68ac84732e8f83f184f

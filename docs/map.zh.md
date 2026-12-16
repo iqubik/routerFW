@@ -149,7 +149,15 @@
 - **配置：** 通用 `.conf`（IMAGE_*、SRC_*、共用字段）；启动时迁移 PKGS/EXTRA_IMAGE_NAME。
 - **自定义：** custom_files、custom_packages、src_packages、custom_patches、hooks.sh。
 - **派生版本：** OpenWrt、ImmortalWrt（包括 mt798x 6.6 分支）、多个 IB 和 vermagic 镜像源。
-- **质量：** 该快照的 CI 运行 Linux/Windows 测试器、Bash 语法检查、ShellCheck、本地化/版本/BOM 检查、全局 prune 防护、打包确定性和解包冒烟测试。没有真实固件构建，也没有独立的 Docker/Podman 容器构建冒烟作业。
+- **质量：** 4.71 快照运行 Linux/Windows 测试器以及 Bash 语法、ShellCheck、本地化、版本、BOM 和打包检查。[当前 CI](https://github.com/iqubik/routerFW/blob/main/.github/workflows/tests.yml) 分别运行 Windows 原生和 Python、Linux、Docker 和 Podman 冒烟检查，不构建真实固件。
 
 随着新标签、发布说明和 CHANGELOG 条目出现，项目地图可能更新。
-# checksum:MD5=3176feba3a649d39cd6fd0e53a139000
+
+## 4.80（开发中）
+
+上文记录的是 4.71 发布时的情况。开发版请参阅[安装与迁移配置](01-introduction.zh.md)及 [Source Builder 设置](04-adv-source-build.zh.md)。
+
+### Source Builder 共享源码缓存
+
+BAT 和 SH 的 `src build` 使用 `firmware_output/.sb-download-cache/source-v1`。每个 `.tar.gz` 以远程仓库地址和准确的提交为键；分支和标签先向上游核实。Git 在容器中运行，无需在主机上安装。各配置共享缓存，但不共享工作目录、feeds、设置或补丁。Menuconfig 和验收运行不使用此缓存。清理单个配置不会删除缓存；如需释放空间，请停止构建后删除 `source-v1`。
+# checksum:MD5=497481b41dd52a98532bfc5d0b1e7dab

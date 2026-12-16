@@ -9,20 +9,44 @@ hui_init "${SYS_LANG:-EN}" build || exit 1
 
 set -e
 
-# 1. Исправление прав (выполняется под root)
+# BEGIN SOURCE ROOT WORKDIR
+# Держим одну блокировку от проверки владельцев до завершения дочерней команды.
+source_lock_workdir() {
+    cd -- "$1" || return 1
+    exec 9<.
+    flock -n 9 || { echo "[SOURCE ERROR] $(hui Sb_InUse)" >&2; return 1; }
+    [[ ! -L .git ]] || { echo "[SOURCE SAFETY] $(hui Sb_OriginHint)" >&2; return 1; }
+}
+source_fix_permissions() {
+    local ccache=$1 changed=0
+    # chown даже с тем же владельцем меняет ctime. Тёплое дерево не обходим.
+    if [[ ! -d .git || ! -f .git/HEAD || $(stat -c '%U:%G' -- .) != build:build ]]; then
+        find . \( ! -user build -o ! -group build \) -exec chown -h build:build -- {} + || return 1
+        changed=1
+    fi
+    if [[ $(stat -c '%U:%G' -- "$ccache") != build:build ]]; then
+        find "$ccache" \( ! -user build -o ! -group build \) -exec chown -h build:build -- {} + || return 1
+        changed=1
+    fi
+    if (( changed )); then echo "[INIT] $(hui Sb_SetPerms)"; else echo "[INIT] $(hui Sb_PermsFine)"; fi
+}
+# END SOURCE ROOT WORKDIR
+
 echo "[INIT] $(hui Sb_Init)"
-#  OPTIMIZED PERMISSION FIX
-if [ ! -d "/home/build/openwrt/.git" ] || [ "$(stat -c %U /ccache)" != "build" ]; then
-    echo "[INIT] $(hui Sb_SetPerms)"
-    chown -R build:build /home/build/openwrt /ccache 2>/dev/null || true
-else
-    echo "[INIT] $(hui Sb_PermsFine)"
+source_lock_workdir /home/build/openwrt || exit 1
+source_fix_permissions /ccache || exit 1
+
+if [[ "${1:-}" == --menuconfig ]]; then
+    chown build:build /output
+    tr -d '\r' < /output/_menuconfig_runner.sh > /tmp/r.sh
+    sudo -E -u build bash /tmp/r.sh
+    exit $?
 fi
 
 # Provision the prebuilt namespace independently of the optional make-download cache.
 if [[ -z "${ROUTERFW_BUILD_RUN_ID:-}" && -z "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" &&
       -d /sb-download-cache && ! -L /sb-download-cache ]]; then
-    for cache_namespace in prebuilt-v1 v1; do
+    for cache_namespace in prebuilt-v1 v1 source-v1; do
         if [[ "$cache_namespace" == v1 && "${ROUTERFW_SB_SHARED_DL:-0}" != 1 ]]; then
             continue
         fi
@@ -103,6 +127,16 @@ if action == "capture":
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+elif action == "verify":
+    capture_file, profile, *inputs = args
+    snapshot = json.loads(Path(capture_file).read_text(encoding="utf-8"))
+    observed = {label: tree_hash(Path(path)) for label, path in
+                (value.split("=", 1) for value in inputs)}
+    if snapshot["profile_sha256"] != sha256(profile):
+        raise SystemExit("SOURCE_INPUTS_CHANGED: profile")
+    for label in sorted(observed.keys() | snapshot["inputs"].keys()):
+        if observed.get(label) != snapshot["inputs"].get(label):
+            raise SystemExit(f"SOURCE_INPUTS_CHANGED: {label}")
 elif action == "finalize":
     capture_file, output, mode, config, overlay, hook_file, hooks_executed, *provenance = args
     output = Path(output)
@@ -180,7 +214,10 @@ NC='\033[0m'
 
 # 0. Подготовка конфига
 [ -f "/profiles/$CONF_FILE" ] || { echo "FATAL: $(hui Sb_Profile "$CONF_FILE")"; exit 1; }
-cat "/profiles/$CONF_FILE" | sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' > /tmp/clean_config.env
+BUILD_PROFILE_SOURCE="/profiles/$CONF_FILE"
+BUILD_PROFILE_COPY=$(mktemp /tmp/routerfw-profile.XXXXXX)
+cp -- "$BUILD_PROFILE_SOURCE" "$BUILD_PROFILE_COPY"
+sed '1s/^\xEF\xBB\xBF//' "$BUILD_PROFILE_COPY" | tr -d '\r' > /tmp/clean_config.env
 source /tmp/clean_config.env
 
 PREBUILT_MODE=${ROUTERFW_SRC_PREBUILT:-${SRC_PREBUILT:-off}}
@@ -189,11 +226,40 @@ case "$PREBUILT_MODE" in
     off|auto|required) ;;
     *) printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Choose)" >&2; exit 1 ;;
 esac
-exec 9<.
-flock -n 9 || { echo "[SOURCE ERROR] $(hui Sb_InUse)" >&2; exit 1; }
-if [[ -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
-    printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
+PREBUILT_RESUME=0
+SOURCE_INPUT_ACTION=''
+if [[ "$PREBUILT_MODE" == off &&
+      ( -e .git/routerfw-source-refresh.json || -L .git/routerfw-source-refresh.json ) ]]; then
+    printf '[SOURCE SAFETY] %s\n' "$(hui Pb_Prior)" >&2
     exit 1
+fi
+# Идентичность не включает список пакетов и содержимое файлового overlay.
+PREBUILT_IDENTITY=(
+    "$PROFILE_ID" "$SRC_REPO" "$SRC_BRANCH" "$SRC_TARGET" "$SRC_SUBTARGET" "$TARGET_PROFILE" "$PREBUILT_MODE"
+    "${ROUTERFW_SRC_PREBUILT_HOST_TOOLS:-${SRC_PREBUILT_HOST_TOOLS:-}}"
+    "${ROUTERFW_SRC_PREBUILT_TOOLCHAIN:-${SRC_PREBUILT_TOOLCHAIN:-}}"
+    "${ROUTERFW_SRC_PREBUILT_LLVM:-${SRC_PREBUILT_LLVM:-}}"
+    "${SRC_PREBUILT_SOURCE_COMMIT:-}" "${SRC_PREBUILT_HOST_IMAGE:-}"
+    "${SRC_PREBUILT_TOOLCHAIN_FILE:-}" "${SRC_PREBUILT_TOOLCHAIN_SHA256:-}"
+    "${SRC_PREBUILT_LLVM_FILE:-}" "${SRC_PREBUILT_LLVM_SHA256:-}"
+)
+# Для смены входов нужен подтверждённый Git checkout; свежий том обрабатываем после checkout.
+if [[ "$PREBUILT_MODE" != off && -d .git && ! -L .git ]] &&
+   git rev-parse --verify HEAD >/dev/null 2>&1; then
+    if [[ "$(git remote get-url origin 2>/dev/null)" != "$SRC_REPO" ]]; then
+        printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
+        exit 1
+    fi
+    SOURCE_INPUT_ACTION=$(python3 -B /src_workdir.py source-inputs -- \
+        /overlay_files/hooks.sh "${ROUTERFW_PATCH_SOURCE:-/patches}" workdir-50-gib "${PREBUILT_IDENTITY[@]}") || exit 1
+fi
+if [[ -e .routerfw-prebuilt-build || -L .routerfw-prebuilt-build ]]; then
+    if [[ "$PREBUILT_MODE" == off ]] ||
+        ! python3 -B /src_workdir.py prebuilt-check -- "${PREBUILT_IDENTITY[@]}"; then
+        printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
+        exit 1
+    fi
+    PREBUILT_RESUME=1
 fi
 
 #  BUILD CACHING CONFIGURATION
@@ -445,7 +511,7 @@ source_profile_exit() {
         printf '%s\n' '[ROUTERFW_SB_DOWNLOAD_CACHE] result=restore_failed' >&2
         status=1
     fi
-    rm -f -- "$BUILD_CAPTURE"
+    rm -f -- "$BUILD_CAPTURE" "$BUILD_PROFILE_COPY"
     if (( status != 0 && ${SOURCE_PROFILE_SUMMARY_DONE:-0} != 1 )); then
         end_ms=$(source_now_ms 2>/dev/null || true)
         if [[ "$end_ms" =~ ^[0-9]+$ ]]; then
@@ -458,12 +524,136 @@ source_profile_exit() {
 }
 trap source_profile_exit EXIT
 
-ROUTERFW_CAPTURE_TARGET_PROFILE="${TARGET_PROFILE:-}" snapshot_runtime capture "/profiles/$CONF_FILE" "$PROFILE_ID" "$BUILD_CAPTURE" \
-    "custom_files=/overlay_files" "custom_patches=/patches" "src_packages=/input_packages"
+BUILD_INPUTS=("custom_files=/overlay_files" "custom_patches=/patches" "src_packages=/input_packages")
+ROUTERFW_CAPTURE_TARGET_PROFILE="${TARGET_PROFILE:-}" snapshot_runtime capture "$BUILD_PROFILE_COPY" "$PROFILE_ID" "$BUILD_CAPTURE" "${BUILD_INPUTS[@]}"
+source_witness_verify() {
+    snapshot_runtime verify "$BUILD_CAPTURE" "$BUILD_PROFILE_SOURCE" "${BUILD_INPUTS[@]}" ||
+        { printf '[SOURCE SAFETY] %s\n' "$(hui Sb_InputsChanged)" >&2; return 1; }
+}
 
 # 1. GIT / FEEDS
 # BEGIN SOURCE GIT AND FEEDS HELPERS (isolated regression tests extract this block)
 # Сохраняем persistent workdir, но не допускаем смешивания содержимого разных upstream.
+# Храним только объекты upstream, без .config, feeds, патчей и данных профиля.
+# tar.gz переносит bundle целиком; Linux checkout восстанавливает биты и ссылки из Git.
+source_cache_problem() {
+    local cache_event='SOURCE CACHE'
+    printf '[%s] %s %s reason=%s\n' "$cache_event" "$1" "$2" "$3" >&2
+}
+source_fetch_cached() (
+    local cache="${ROUTERFW_SB_SOURCE_CACHE_ROOT:-/sb-download-cache/source-v1}"
+    local ref="$1" repo="$2" commit key archive tmp resolved kind spec upstream_tag='' branch_tracking='' publish='' clean='' objects pack bundle_header='# v2 git bundle'
+    [[ -z "${ROUTERFW_BUILD_RUN_ID:-}" && -z "${ROUTERFW_ACCEPTANCE_FEEDS_LOCK:-}" ]] || exit 1
+    [[ -d "$cache" && ! -L "$cache" && -w "$cache" ]] || exit 1
+    if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+        commit="$ref"
+    else
+        case "$ref" in
+            refs/heads/*|refs/tags/*) spec="$ref" ;;
+            refs/*) exit 1 ;;
+            *) spec='' ;;
+        esac
+        if [[ -n "$spec" ]]; then
+            resolved=$(git ls-remote -- origin "$spec" "$spec^{}") || exit 1
+        else
+            resolved=$(git ls-remote -- origin "refs/heads/$ref" "refs/tags/$ref" "refs/tags/$ref^{}") || exit 1
+        fi
+        local branch='' tag='' peeled=''
+        while read -r commit kind; do
+            case "$kind" in
+                "refs/heads/$ref"|"$spec")
+                    if [[ "$kind" == refs/heads/* ]]; then branch="$commit"; branch_tracking="refs/remotes/origin/${kind#refs/heads/}"; else tag="$commit"; upstream_tag="$kind"; fi ;;
+                "refs/tags/$ref") tag="$commit"; upstream_tag="$kind" ;;
+                "refs/tags/$ref^{}"|"$spec^{}") peeled="$commit" ;;
+            esac
+        done <<< "$resolved"
+        # Не угадываем, если upstream объявил одноимённые ветку и тег.
+        [[ -z "$branch" || -z "$tag" ]] || exit 1
+        # Для нестандартной схемы tracking обычный fetch сам применяет refspec.
+        if [[ -n "$branch_tracking" ]]; then
+            [[ "$(git config --get-all remote.origin.fetch)" == '+refs/heads/*:refs/remotes/origin/*' ]] || exit 1
+        fi
+        commit="${branch:-${peeled:-$tag}}"
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+    fi
+    # Для тёплого дерева хватает уже имеющегося объекта. Для нового профиля
+    # общий архив заменяет сетевую передачу всего packfile.
+    if git cat-file -e "$commit^{commit}" 2>/dev/null &&
+        { [[ -z "$upstream_tag" ]] ||
+            { [[ "$(git rev-parse --verify "$upstream_tag" 2>/dev/null)" == "$tag" ]] &&
+              [[ "$(git rev-parse --verify "$upstream_tag^{commit}" 2>/dev/null)" == "$commit" ]]; }; }; then
+        git fetch --no-tags . "$commit" || exit 1
+        if [[ -n "$branch_tracking" ]]; then git update-ref "$branch_tracking" "$commit" || exit 1; fi
+        exit 0
+    fi
+    key=$(printf '%s\n%s\n' "$repo" "$commit" | sha256sum) || exit 1
+    key="${key%% *}"
+    archive="$cache/$key.tar.gz"
+    [[ ! -L "$cache/$key.lock" ]] || exit 1
+    exec 8>>"$cache/$key.lock" || exit 1
+    # Первый fetch большого upstream может идти несколько минут.
+    if ! flock -x -w 600 8; then
+        source_cache_problem WAIT_TIMEOUT "$commit" lock_timeout_falling_back_to_origin
+        exit 1
+    fi
+    tmp=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$tmp"; if [[ -n "$publish" ]]; then rm -f -- "$publish"; fi' EXIT
+    if [[ -f "$archive" && ! -L "$archive" ]] &&
+        tar -xOzf "$archive" -- source.bundle > "$tmp/source.bundle" &&
+        [[ "$(git bundle list-heads "$tmp/source.bundle" refs/heads/routerfw-source)" == "$commit refs/heads/routerfw-source" ]] &&
+        { [[ -z "$upstream_tag" ]] || [[ "$(git bundle list-heads "$tmp/source.bundle" "$upstream_tag")" == "$tag $upstream_tag" ]]; } &&
+        git -c fetch.fsckObjects=true fetch --tags "$tmp/source.bundle" refs/heads/routerfw-source &&
+        [[ "$(git rev-parse --verify "FETCH_HEAD^{commit}")" == "$commit" ]]; then
+        if [[ -n "$branch_tracking" ]]; then git update-ref "$branch_tracking" "$commit" || exit 1; fi
+        printf '[SOURCE CACHE] HIT %s\n' "$commit"
+        exit 0
+    fi
+    if [[ -e "$archive" ]]; then
+        printf '[SOURCE CACHE] REPAIR %s\n' "$commit"
+    fi
+    objects="$PWD/.git/objects"
+    if [[ ! -s "$objects/info/alternates" && ! -e .git/shallow && -z "${GIT_ALTERNATE_OBJECT_DIRECTORIES:-}" ]] &&
+        [[ -z "$(find "$objects" -type f -print -quit)" ]]; then clean=1; fi
+    if [[ -n "$upstream_tag" ]]; then
+        git -c fetch.unpackLimit=1 fetch origin "$upstream_tag:$upstream_tag" || exit 1
+    else
+        git -c fetch.unpackLimit=1 fetch origin "$ref" || exit 1
+    fi
+    [[ "$(git rev-parse --verify "FETCH_HEAD^{commit}")" == "$commit" ]] || exit 1
+    # Холодный fetch уже получил самодостаточный pack от Git. Сохраняем его,
+    # не перепаковывая всю историю. Для другого формата/нескольких pack/loose
+    # успешная сборка продолжается без публикации кэша.
+    [[ "$clean" == 1 ]] || exit 0
+    if [[ -e .git/shallow || "${#commit}" != 40 ]]; then
+        source_cache_problem SKIP "$commit" shallow_or_unknown_format
+        exit 0
+    fi
+    local -a packs=("$objects"/pack/*.pack)
+    if [[ "${#packs[@]}" != 1 || ! -f "${packs[0]}" ||
+        -n "$(find "$objects" -mindepth 2 -maxdepth 2 -type f ! -path "$objects/pack/*" -print -quit)" ]]; then
+        source_cache_problem SKIP "$commit" non_single_pack
+        exit 0
+    fi
+    pack="${packs[0]}"
+    # Заголовок стандартного Git bundle v2, перед исходным pack без prerequisite.
+    # Ref-ы получены от Git в пустой репозиторий; рабочие файлы в архив не входят.
+    {
+        printf '%s\n%s refs/heads/routerfw-source\n' "$bundle_header" "$commit" &&
+        git for-each-ref --format='%(objectname) %(refname)' refs/tags &&
+        printf '\n' &&
+        cat "$pack"
+    } > "$tmp/source.bundle" || { source_cache_problem SKIP "$commit" container_temp_write_failed; exit 0; }
+    publish=$(mktemp "$cache/.source.XXXXXXXX") || { source_cache_problem SKIP "$commit" cache_temp_write_failed; exit 0; }
+    if git bundle verify "$tmp/source.bundle" >/dev/null 2>&1 &&
+        tar -C "$tmp" -I 'gzip -1' -cf "$publish" -- source.bundle &&
+        mv -fT -- "$publish" "$archive"; then
+        publish=''
+        printf '[SOURCE CACHE] STORE %s\n' "$commit"
+    else
+        source_cache_problem SKIP "$commit" verify_or_publish_failed
+    fi
+    exit 0
+)
 source_sync_git() {
     local old_url='' target_commit=''
     if [[ -z "${SRC_REPO:-}" || -z "${SRC_BRANCH:-}" ]]; then
@@ -521,8 +711,24 @@ source_sync_git() {
     source_kernel_pending || return 1
 
     echo "[GIT] $(hui Sb_FetchRef)"
-    git fetch origin "$SRC_BRANCH" || return 1
+    source_fetch_cached "$SRC_BRANCH" "$SRC_REPO" || git fetch origin "$SRC_BRANCH" || return 1
     target_commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}') || return 1
+    if (( ${PREBUILT_RESUME:-0} )) && [[ "$target_commit" != "$(git rev-parse --verify HEAD)" ]]; then
+        printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
+        return 1
+    fi
+    # Upstream не должен перезаписать наше незакоммиченное дерево пакетов.
+    local reserved
+    reserved=$(git ls-tree "$target_commit" -- package/custom-imports) || return 1
+    if [[ -n "$reserved" ]]; then
+        echo "[SOURCE SAFETY] package/custom-imports" >&2
+        return 1
+    fi
+    if (( ${PREBUILT_RESUME:-0} )) &&
+        ! python3 -B /src_workdir.py prebuilt-begin -- "${PREBUILT_IDENTITY[@]}"; then
+        printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
+        return 1
+    fi
     git checkout --detach -f "$target_commit" || return 1
     git reset --hard "$target_commit" || return 1
     if [[ "$(git rev-parse --verify HEAD)" != "$target_commit" ]]; then
@@ -942,6 +1148,15 @@ source_apply_patches() {
     local stage input="${ROUTERFW_PATCH_SOURCE:-/patches}"
     stage=$(mktemp -d -- /tmp/routerfw-patches.XXXXXXXX) || return 1
     if ! lifecycle_stage "$input" "$stage"; then rm -rf -- "$stage"; return 1; fi
+    # Windows bind mount может пометить .mk исполняемым. Для этой накладки
+    # восстанавливаем подтверждённый режим 100644 из текущего Git checkout.
+    local kernel_mode
+    if [[ -f "$stage/$KERNEL_MK" && ! -L "$stage/$KERNEL_MK" ]]; then
+        kernel_mode=$(git ls-tree HEAD -- "$KERNEL_MK") || { rm -rf -- "$stage"; return 1; }
+        if [[ "$kernel_mode" == '100644 blob '* ]]; then
+            chmod 0644 -- "$stage/$KERNEL_MK" || { rm -rf -- "$stage"; return 1; }
+        fi
+    fi
     lifecycle_clean_owned "$LIFECYCLE_PATCH_STATE" || { rm -rf -- "$stage"; return 1; }
     lifecycle_scan_stage "$stage" '' "$LIFECYCLE_PATCH_STATE" || { rm -rf -- "$stage"; return 1; }
     # Crash recovery: record planned writes before rsync. Missing entries are safe on retry.
@@ -1131,6 +1346,19 @@ source_kernel_reconcile() {
         clean=1
     fi
     if [[ "$hooks" == 0 && "$KERNEL_LEGACY" == 1 ]]; then clean=1; fi
+    # При полной замене рабочего дерева старых объектов ядра уже нет.
+    # Не запускаем make clean на чистой декларативной сборке: сторонний
+    # драйвер сборки может материализовать build_dir до проверки prebuilt.
+    if [[ "$hooks" == 0 && "$KERNEL_LEGACY" == 0 &&
+          ( "${SOURCE_INPUT_ACTION:-}" == refresh || "${SOURCE_INPUT_ACTION:-}" == fresh ) &&
+          ! -e build_dir && ! -L build_dir && ! -e bin && ! -L bin &&
+          ! -L staging_dir ]]; then
+        local target_stage
+        target_stage=$(find staging_dir -mindepth 1 -maxdepth 1 -name 'target-*' -print -quit 2>/dev/null) || {
+            [[ ! -e staging_dir && ! -L staging_dir ]] || return 1
+        }
+        [[ -n "$target_stage" ]] || clean=0
+    fi
     if (( clean )); then
         printf '[VERMAGIC] %s\n' "$(hui Sb_KernelRebuild)"
         storage_check 'before kernel cleanup' || return 1
@@ -1173,6 +1401,14 @@ source_kernel_reconcile() {
 # END SOURCE OVERLAY LIFECYCLE HELPERS
 
 source_measure 'git fetch and checkout' source_sync_git || exit 1
+if [[ "$PREBUILT_MODE" != off && -z "${SOURCE_INPUT_ACTION:-}" ]]; then
+    python3 -B /src_workdir.py source-inputs-init -- /overlay_files/hooks.sh \
+        "${ROUTERFW_PATCH_SOURCE:-/patches}" "${PREBUILT_IDENTITY[@]}" >/dev/null || exit 1
+    SOURCE_INPUT_ACTION=fresh
+fi
+source_witness_verify || exit 1
+python3 -B /src_workdir.py record "$SRC_REPO" "$SRC_BRANCH" || exit 1
+python3 -B /src_workdir.py sync /input_packages || exit 1
 
 # Only the default feed configuration is mirrored; preserve a user-defined feeds.conf.
 if [[ -f feeds.conf.default ]] && ! grep -q 'immortalwrt' feeds.conf.default; then
@@ -1182,6 +1418,13 @@ fi
 
 source_measure 'feeds refresh/check' source_sync_feeds || exit 1
 SOURCE_PREP_START_MS=$(source_now_ms) || exit 1
+
+source_inputs_verify() {
+    [[ "$PREBUILT_MODE" == off ]] ||
+        python3 -B /src_workdir.py source-inputs-verify -- \
+            "${1:-/overlay_files/hooks.sh}" "${ROUTERFW_PATCH_SOURCE:-/patches}"
+}
+source_inputs_verify || exit 1
 
 # Synchronize source patches and firmware overlay before running custom hooks.
 source_apply_patches || exit 1
@@ -1195,7 +1438,14 @@ if [ -f "/overlay_files/hooks.sh" ]; then HOOKS_REQUESTED=1; fi
 source_kernel_prepare "$HOOKS_REQUESTED" || exit 1
 if (( HOOKS_REQUESTED )); then
     echo "[HOOKS] $(hui Sb_RunHooks)"
-    tr -d '\r' < "/overlay_files/hooks.sh" > /tmp/hooks.sh
+    HOOK_INPUT=$(mktemp -- /tmp/routerfw-hook-input.XXXXXXXX) || exit 1
+    if ! cp -- /overlay_files/hooks.sh "$HOOK_INPUT" ||
+       ! source_inputs_verify "$HOOK_INPUT" ||
+       ! tr -d '\r' < "$HOOK_INPUT" > /tmp/hooks.sh; then
+        rm -f -- "$HOOK_INPUT"
+        exit 1
+    fi
+    rm -f -- "$HOOK_INPUT" || exit 1
     chmod +x /tmp/hooks.sh
     if ! ROUTERFW_KERNEL_LIFECYCLE=1 /bin/bash /tmp/hooks.sh; then
         source_record_files || true  # Preserve ownership for cleanup after a failed hook.
@@ -1207,9 +1457,6 @@ else
 fi
 
 source_record_files || exit 1
-
-# Дополнительные source packages должны быть видны Kconfig до make defconfig.
-[ -d "/input_packages" ] && [ "$(ls -A /input_packages)" ] && cp -rf /input_packages/* package/
 
 # 3. КОНФИГУРАЦИЯ (.config)
 rm -f .config
@@ -1584,7 +1831,14 @@ if [[ "$PREBUILT_MODE" != off ]]; then
           -r /sb_download_cache.py ]]; then
         ROUTERFW_SB_PREBUILT_CACHE_ROOT=/sb-download-cache/prebuilt-v1
     fi
-    if source_measure 'prebuilt preparation' source_prebuilt_select_and_prepare; then
+    if (( PREBUILT_RESUME )); then
+        if ! python3 -B /src_workdir.py prebuilt-resume -- "${PREBUILT_IDENTITY[@]}" ||
+           ! source_measure 'prebuilt reuse' source_prebuilt_resume; then
+            printf '[PREBUILT ERROR] %s\n' "$(hui Pb_Prior)" >&2
+            exit 1
+        fi
+        PREBUILT_RESULT=prepared
+    elif source_measure 'prebuilt preparation' source_prebuilt_select_and_prepare; then
         PREBUILT_RESULT=prepared
     else
         prebuilt_status=$?
@@ -1864,7 +2118,18 @@ for component in "$SRC_TARGET" "$SRC_SUBTARGET"; do
     }
 done
 # Export selected subtarget firmware artifacts, excluding only top-level packages/.
+source_witness_verify || exit 1
+source_inputs_verify || exit 1
 source_measure 'artifact export and snapshot' source_export_artifacts "bin/targets/$SRC_TARGET/$SRC_SUBTARGET" /output "$TIMESTAMP" source_finalize_stage || exit 1
+
+# Состоянию можно доверять только после успешной публикации прошивки.
+if [[ "$PREBUILT_RESULT" == prepared ]]; then
+    python3 -B /src_workdir.py prebuilt-publish -- "${PREBUILT_IDENTITY[@]}" || exit 1
+fi
+
+if [[ "$PREBUILT_MODE" != off ]]; then
+    python3 -B /src_workdir.py source-inputs-seal || exit 1
+fi
 
 # Метаданные ядра из profiles.json (версия и vermagic)
 META_FILE="$TARGET_DIR/profiles.json"
@@ -1906,4 +2171,4 @@ source_print_slowest_phases
 SOURCE_PROFILE_SUMMARY_DONE=1
 echo -e "\n=== $(hui Sb_Completed "$PROFILE_NAME" "${ELAPSED}") ===\n"
 EOF
-# checksum:MD5=593004944861839bdda7f0467549c48b
+# checksum:MD5=ac9cdae1c5b8a7bda73c9888527c96a7

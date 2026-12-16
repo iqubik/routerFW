@@ -371,6 +371,13 @@ class FirmwareAuditTests(unittest.TestCase):
         manifest = self.root / "image.manifest"
         manifest.write_text("base-files - 1\ndropbear - 2\n", encoding="utf-8")
         self.assertTrue(check_packages.audit(rootfs, manifest)["ok"])
+        for broken in ("base-files\ndropbear - 2\n", "base-files - \ndropbear - 2\n",
+                       "base-files - 1\nbase-files - 1\ndropbear - 2\n"):
+            with self.subTest(broken=broken):
+                manifest.write_text(broken, encoding="utf-8")
+                self.assertFalse(check_packages.audit(rootfs, manifest)["ok"])
+        manifest.write_text("base-files - 1\ndropbear - 2\n", encoding="utf-8-sig")
+        self.assertTrue(check_packages.audit(rootfs, manifest)["ok"])
         manifest.write_text("base-files - 9\ndropbear - 2\n", encoding="utf-8")
         self.assertFalse(check_packages.audit(rootfs, manifest)["ok"])
         manifest.write_text("base-files - 1\nmissing - 2\n", encoding="utf-8")

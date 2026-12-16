@@ -40,6 +40,12 @@ echo printf 'translate this text' >> "%RUNNER_SCRIPT%"
             (4, "printf 'translate this text' >> \"%RUNNER_SCRIPT%\""),
         ])
 
+        powershell = """echo powershell -Command "try{throw $env:Unpack_DecodeFailed}catch{[Console]::Error.WriteLine($_.Exception.Message)}"
+echo powershell -Command "try{throw 'literal error message'}catch{[Console]::Error.WriteLine($_.Exception.Message)}"
+echo powershell -Command "try{throw $env:Unpack_DecodeFailed}catch{[Console]::Error.WriteLine('literal console message')}"
+"""
+        self.assertEqual([line for line, _ in coverage.shell_lines(powershell)], [2, 3])
+
     def test_domain_catalogs_have_identical_contracts(self):
         for domain in ("helper", "build", "release"):
             catalogs = {loc: read_catalog(LANG / f"{domain}.{loc}.env") for loc in LOCALES}
@@ -78,7 +84,12 @@ echo printf 'translate this text' >> "%RUNNER_SCRIPT%"
     def test_menuconfig_runner_messages_are_safe_in_bat_to_bash_literal(self):
         bat = (ROOT / "_Builder.bat").read_text(encoding="utf-8-sig")
         keys = set(re.findall(r"'!(L_MC_[A-Z0-9_]+)!'", bat))
-        self.assertGreaterEqual(len(keys), 8)
+        # Check the actual messages in the generated runner, not the count of
+        # messages from the former inline Git/package preparation.
+        self.assertLessEqual({
+            "L_MC_READ_PROFILE", "L_MC_PREPARE", "L_MC_RESTORE", "L_MC_FROM_PROFILE",
+            "L_MC_EXPLICIT_DEVICE", "L_MC_CCACHE_FAILED", "L_MC_LAUNCH",
+        }, keys)
         for loc in LOCALES:
             catalog = read_catalog(LANG / f"{loc}.env")
             for key in keys:

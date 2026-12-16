@@ -11,6 +11,13 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+# В контейнере аудит запускается из /opt/routerfw-audit, где модули лежат
+# рядом с run_audit.py; на хосте parser находится в scripts/firmware_audit.
+_manifest_dir = Path(__file__).resolve().parent / "firmware_audit"
+if _manifest_dir.is_dir():
+    sys.path.insert(0, str(_manifest_dir))
+from package_manifest import read_package_manifest
+
 SNAPSHOT = "routerfw-build-snapshot.json"
 
 
@@ -360,49 +367,32 @@ def verify(output, profile_id, strict_profile=False, selected_image=None, *,
 
     manifests = ([Path(package_manifest)] if package_manifest is not None else
                  [] if manifest_resolved else sorted(output.glob("*.manifest")))
-    def read_quick_manifest(path):
-        # Формат экспорта: непустые имена и версии, разделённые " - ".
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"invalid manifest: {path.name}")
-        lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
-        for line in lines:
-            name, sep, version = line.partition(" - ")
-            if not sep or not name.strip() or not version.strip():
-                raise ValueError(f"invalid manifest: {path.name}")
-        if not lines:
-            raise ValueError(f"empty manifest: {path.name}")
-        return lines
-
-    quick_manifest_lines = {}
-    if metadata_only:
-        for path in manifests:
-            try:
-                quick_manifest_lines[path] = read_quick_manifest(path)
-            except (OSError, ValueError):
-                quick_manifest_lines[path] = None
+    manifest_packages = {}
+    manifest_errors = {}
+    for path in manifests:
+        try:
+            manifest_packages[path] = read_package_manifest(path)
+        except (OSError, ValueError) as error:
+            manifest_errors[path] = str(error)
 
     if len(manifests) > 1:
         # Без выбора образа нельзя проверить, какому rootfs принадлежит манифест.
         # Но реально пустой или недоступный манифест не скрываем за UNVERIFIED.
         if metadata_only:
-            invalid = [path.name for path in manifests if quick_manifest_lines[path] is None]
+            invalid = [path.name for path in manifests if path in manifest_errors]
             if invalid:
                 add("package manifest", False, f"invalid or empty manifests: {invalid}")
             else:
                 add("package manifest", None, ", ".join(path.name for path in manifests))
         else:
             add("package manifest", False, "multiple package manifests; exact image manifest required")
-    elif manifests and metadata_only and quick_manifest_lines[manifests[0]] is None:
-        add("package manifest", False, f"invalid or empty manifest: {manifests[0].name}")
-    elif manifests and manifests[0].is_file():
-        manifest_lines = (quick_manifest_lines[manifests[0]] if metadata_only else
-                          [line for line in manifests[0].read_text(encoding="utf-8", errors="replace").splitlines()
-                           if line.strip()])
-        entries = len(manifest_lines)
-        add("package manifest", entries > 0, f"{manifests[0].name}: {entries} package entries")
+    elif manifests and manifests[0] in manifest_errors:
+        add("package manifest", False, manifest_errors[manifests[0]])
+    elif manifests:
+        installed = set(manifest_packages[manifests[0]])
+        add("package manifest", True, f"{manifests[0].name}: {len(installed)} package entries")
         if profile_id:
             profile_file = ROOT / "profiles" / f"{profile_id}.conf"
-            installed = {line.partition(" - ")[0].strip() for line in manifest_lines}
             values = profile_values(profile_file, package_mode=build_mode) if profile_file.is_file() else {}
             expected, excluded = profile_packages(values, build_mode)
             aliases = {"libgcc": ("libgcc1",), "libustream-mbedtls": ("libustream-mbedtls20201210",),

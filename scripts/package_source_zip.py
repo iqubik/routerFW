@@ -44,6 +44,7 @@ CUSTOM_DIRS = frozenset({
 })
 CHECKER_SOURCES = frozenset({"checker.bat", "checker.py", "findsni.sh", "readme.md"})
 SECRET_DIRS = frozenset({
+    ".routerfw-update",  # Журнал и резервные копии пользовательской установки.
     "keys", ".ssh", ".gnupg", ".aws", ".azure", ".kube",
 })
 SECRET_FILENAMES = frozenset({
@@ -87,7 +88,7 @@ def _is_secret_path(relative: Path) -> bool:
         return True
     if (name == ".env" or name.startswith(".env.")) and name not in SAFE_DOTENV_NAMES:
         return True
-    if name.startswith("~$"):
+    if name.startswith("~$") or name.endswith(".routerfw.bak"):
         return True
     return any(PRIVATE_NAME_RE.search(part) for part in parts)
 

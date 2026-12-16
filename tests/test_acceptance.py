@@ -45,6 +45,21 @@ class BuildProvenanceTests(unittest.TestCase):
                     self.assertFalse(acceptance._same_routerfw_identity(before, after))
 
 
+    def test_audit_dependency_installer_is_bound_to_evaluator(self):
+        with (tempfile.TemporaryDirectory(dir=ROOT / "tmp") as scratch,
+              mock.patch.object(acceptance.subprocess, "check_output", return_value="a" * 40),
+              mock.patch.object(acceptance, "sha256", return_value="b" * 64) as digest,
+              redirect_stderr(io.StringIO())):
+            root = Path(scratch)
+            before = acceptance.routerfw_build_provenance(root)
+            change = root / "scripts/firmware_audit/install-python-deps.sh"
+            digest.side_effect = lambda path: ("c" if path == change else "b") * 64
+            after = acceptance.routerfw_build_provenance(root)
+            self.assertEqual(before["producer"], after["producer"])
+            self.assertNotEqual(before["evaluator"], after["evaluator"])
+            self.assertFalse(acceptance._same_routerfw_identity(before, after))
+
+
 class AcceptanceProgressTests(unittest.TestCase):
     def test_slow_phase_heartbeats_on_stderr_in_selected_locale(self):
         for locale in ("RU", "EN", "FA", "ZH"):
@@ -908,6 +923,31 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(image["audit_status"], "fail")
         self.assertEqual(image["reason"], "unknown format")
 
+    def test_inventory_latest_exact_report_wins_across_directories(self):
+        image = {"name": "a.bin", "sha256": "a" * 64, "profile_id": "p", "collection": "output/p"}
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(acceptance, "ROOT", Path(work)):
+            base = Path(work) / "artifacts"
+            old = base / "firmware_audit"
+            new = base / "acceptance" / "run" / "firmware_audit"
+            old.mkdir(parents=True)
+            new.mkdir(parents=True)
+
+            def save(folder, name, hour, status):
+                path = folder / f"p-{name}-{hour}0000000000Z.json"
+                path.write_text(json.dumps({"image": name, "profile_id": "p", "status": status,
+                                            "image_artifact": {"name": name, "sha256": image["sha256"],
+                                                               "collection": image["collection"]}}),
+                                encoding="utf-8")
+
+            save(new, "a.bin", "20261216T12", "fail")
+            save(old, "a.bin", "20261216T10", "pass")
+            save(old, "other.bin", "20261216T13", "pass")
+            reports, _ = acceptance.audit_inventory()
+            self.assertEqual(acceptance.attach_audit_evidence(image, reports)["audit_status"], "fail")
+            save(new, "a.bin", "20261216T14", "pass")
+            reports, _ = acceptance.audit_inventory()
+            self.assertEqual(acceptance.attach_audit_evidence(image, reports)["audit_status"], "pass")
+
     def test_matrix_counts_every_retained_image_not_just_each_wildcard(self):
         scenario = {"expected_images": ["*sysupgrade.img", "*squashfs*"]}
         with tempfile.TemporaryDirectory(dir=temp_support.TEST_TMP) as scratch:
@@ -1185,6 +1225,95 @@ class AcceptanceTests(unittest.TestCase):
                     acceptance.cleanup_acceptance_scratch(root / "important")
             self.assertFalse(run.exists())
             self.assertEqual(keep.read_text(encoding="utf-8"), "preserve")
+
+    def test_acceptance_rejects_missing_duplicate_or_contradictory_evidence(self):
+        good = {"check": "rootfs tree", "status": "pass", "ok": True}
+        for rows in ([], [good, good], [{"check": "rootfs tree"}],
+                     [{**good, "ok": False}], [{**good, "ok": 1}],
+                     [{"check": "module vermagic", "status": "unverified"}]):
+            with self.subTest(rows=rows):
+                report = {"status": "pass", "results": rows}
+                self.assertEqual(acceptance.smoke_audit_status(report, 0), "FAIL")
+                with self.assertRaises(ValueError):
+                    acceptance._check_audit_verdict("R10", report)
+        self.assertEqual(acceptance.smoke_audit_status({"status": "pass", "results": [good]}, 0), "PASS")
+        acceptance._check_audit_verdict("R10", {"results": [
+            good, {"check": "module vermagic", "status": "unverified", "ok": False}]})
+
+    def test_smoke_requires_every_format_and_does_not_treat_sidecars_as_images(self):
+        import audit_firmware
+        scenarios = {item["id"]: item for item in acceptance.load_scenarios()["scenarios"]}
+        image_names = {
+            "R06": ("openwrt-radxa_rock-5t-ext4-sysupgrade.img.gz",),
+            "R07": ("openwrt-beeline_smartbox-giga-factory.img",
+                    "openwrt-beeline_smartbox-giga-sysupgrade.bin"),
+            "R08": ("openwrt-s1010-sysupgrade.bin", "openwrt-s1010-factory.manifest"),
+        }
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            report_root = root / "reports"
+            report_root.mkdir()
+            for scenario_id, names in image_names.items():
+                scenario = scenarios[scenario_id]
+                collection = root / "firmware_output" / scenario["builder"] / scenario["profile"] / "build"
+                collection.mkdir(parents=True)
+                for name in names:
+                    (collection / name).write_bytes(b"fixture")
+            called = []
+
+            def audit(collection, image, profile, *, checks, report_dir):
+                called.append(image.name)
+                rows = [{"check": name, "status": "pass", "ok": True}
+                        for name in ("OpenWrt rootfs identity", "rootfs tree", "selected firmware image",
+                                     "SHA256 manifest", "profiles.json images")]
+                tree = {"schema": 1, "entry_count": 1, "entries": [{"path": "etc", "type": "directory"}]}
+                tree["rootfs_tree_sha256"] = inventory_sha256(tree["entries"])
+                artifact = {"name": image.name, "size": image.stat().st_size, "sha256": acceptance.sha256(image),
+                            "collection": collection.relative_to(root).as_posix()}
+                payload = {"schema": 1, "image": image.name, "profile_id": profile, "image_artifact": artifact,
+                           "status": "pass", "results": rows, "rootfs_tree_sha256": tree["rootfs_tree_sha256"]}
+                (report_dir / f"{len(called)}.json").write_text(json.dumps(payload), encoding="utf-8")
+                (report_dir / f"{len(called)}.rootfs-tree.json").write_text(json.dumps(tree), encoding="utf-8")
+                return 0
+
+            with (mock.patch.object(acceptance, "ROOT", root),
+                  mock.patch.object(acceptance, "acceptance_run_dir", return_value=report_root),
+                  mock.patch.object(acceptance, "load_scenarios", return_value={"scenarios": list(scenarios.values())}),
+                  mock.patch.object(audit_firmware, "run", side_effect=audit)):
+                report = acceptance.smoke_run("fixture")
+            statuses = {row["scenario_id"]: row for row in report["scenarios"]}
+            self.assertEqual(statuses["R06"]["status"], "UNVERIFIED")
+            self.assertEqual(statuses["R07"]["status"], "PASS")
+            self.assertEqual(statuses["R08"]["status"], "UNVERIFIED")
+            self.assertTrue(statuses["R06"]["missing_patterns"])
+            self.assertTrue(statuses["R08"]["missing_patterns"])
+            self.assertNotIn("openwrt-s1010-factory.manifest", called)
+            self.assertEqual(len(called), 4)
+
+    def test_smoke_requires_exact_image_binding_and_the_saved_tree(self):
+        with tempfile.TemporaryDirectory() as work:
+            image = Path(work) / "firmware.bin"
+            image.write_bytes(b"fixture")
+            path = Path(work) / "audit.json"
+            checks = {name: {"status": "pass"} for name in
+                      ("OpenWrt rootfs identity", "rootfs tree", "selected firmware image",
+                       "SHA256 manifest", "profiles.json images")}
+            artifact = {"name": image.name, "size": 7, "sha256": acceptance.sha256(image), "collection": "c"}
+            report = {"image": image.name, "profile_id": "p", "rootfs_tree_sha256": "a" * 64}
+
+            def status():
+                return acceptance._smoke_binding_status(report, checks, path, image, "p", "c")
+
+            self.assertEqual(status(), "UNVERIFIED")
+            report["image_artifact"] = artifact
+            self.assertEqual(status(), "UNVERIFIED")
+            for key, wrong in (("sha256", "b" * 64), ("size", 8), ("name", "other.bin"), ("collection", "d")):
+                with self.subTest(key=key), mock.patch.dict(artifact, {key: wrong}), self.assertRaises(ValueError):
+                    status()
+            tree = {"schema": 1, "entry_count": 1, "entries": [{"path": "etc"}], "rootfs_tree_sha256": "a" * 64}
+            (Path(work) / "audit.rootfs-tree.json").write_text(json.dumps(tree), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "SHA256"):
+                status()
 
     def test_smoke_does_not_hide_extraction_or_integrity_failures(self):
         historical = {"status": "fail", "results": [
@@ -1481,7 +1610,7 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_sourcebuilder_stages_custom_packages_before_kconfig_defconfig(self):
         builder = (ROOT / "system" / "src_builder.sh").read_text(encoding="utf-8")
-        self.assertLess(builder.index("cp -rf /input_packages/* package/"),
+        self.assertLess(builder.index("python3 -B /src_workdir.py sync /input_packages"),
                         builder.index("\nmake defconfig\n"))
 
     def test_legacy_imagebuilder_uses_legacy_container_image(self):

@@ -52,13 +52,16 @@ class TimedResult(unittest.TextTestResult):
 # последовательными. Каждый разрешённый модуль по-прежнему запускается целиком.
 ISOLATED = (
     "test_cli_surface", "test_profile_pickers", "test_locale_launchers",
-    "test_src_prebuilt", "test_windows_full_reset", "test_wizard_contract",
-    "test_src_builder_ccache", "test_packer_publish", "test_import_transaction",
-    "test_update_status",
-    "test_dialogue_helpers", "test_acceptance",
+    "test_packer_publish", "test_update_install_windows", "test_src_workdir",
+    "test_wizard_contract", "test_src_prebuilt", "test_ib_batch_supervisor", "test_windows_full_reset",
+    "test_src_builder_ccache", "test_worktree_tree", "test_bat_checksum_io",
+    "test_dialogue_helpers", "test_acceptance", "test_update_install_sh",
+    "test_import_transaction", "test_update_status", "test_batch_wait",
     "test_firmware_checker_launch", "test_build_queue", "test_testgate",
-    "test_worktree_tree", "test_profile_state",
-    "test_bat_checksum_io", "test_helper_locales", "test_single_build_log",
+    "test_tester_parity", "test_show_pkgs", "test_catalog_migration",
+    "test_validate_build", "test_firmware_audit", "test_apk_bulk_mode",
+    "test_builder_interactive_tty", "test_profile_state", "test_helper_locales",
+    "test_single_build_log",
     "test_dialogue_launchers", "test_menuconfig_persistence",
     "test_ib_artifact_export", "test_cli_operator_locales", "test_checker_tree_locales",
     "test_apk_case_windows", "test_ib_package_staging", "test_apk_interactive",
@@ -99,7 +102,7 @@ def run_module(name, ids, tmp, nested):
     return result.testsRun, result.saw_pass, result.timings, outcomes
 
 
-def scheduled_results(pool, modules, jobs):
+def scheduled_results(pool, modules, jobs, native_done=None):
     from collections import deque
     from concurrent.futures import FIRST_COMPLETED, wait
 
@@ -108,10 +111,14 @@ def scheduled_results(pool, modules, jobs):
     pending = deque(name for name in ISOLATED if name in modules)
     active = {}
     while pending or active:
+        # Два слота заняты нативными проверками BAT до их контрольной точки.
+        budget = max(1, jobs - 2) if native_done is not None and not native_done.is_file() else jobs
         while pending:
             name = pending[0]
-            cost = 2 if name == "test_cli_surface" and os.name == "nt" and jobs >= 4 else 1
-            if sum(active.values()) + cost > jobs:
+            nested = (name == "test_cli_surface" and budget >= 4
+                      or name == "test_batch_wait" and budget >= 2)
+            cost = 2 if os.name == "nt" and nested else 1
+            if sum(active.values()) + cost > budget:
                 break
             pending.popleft()
             active[pool.submit(run_module, name, modules[name], tempfile.tempdir, cost)] = cost
@@ -122,10 +129,11 @@ def scheduled_results(pool, modules, jobs):
 
 
 class ScheduledSuite(unittest.TestSuite):
-    def __init__(self, suite, jobs):
+    def __init__(self, suite, jobs, native_done=None):
         super().__init__()
         self.parallel = {}
         self.jobs = jobs
+        self.native_done = native_done
         for group in suite:
             tests = list(cases(group))
             names = {test.__class__.__module__ for test in tests}
@@ -143,7 +151,8 @@ class ScheduledSuite(unittest.TestSuite):
         limit = min(len(self.parallel), self.jobs)
         if limit:
             with ProcessPoolExecutor(limit, mp_context=multiprocessing.get_context("spawn")) as pool:
-                for count, passed, timings, outcomes in scheduled_results(pool, self.parallel, self.jobs):
+                results = scheduled_results(pool, self.parallel, self.jobs, self.native_done)
+                for count, passed, timings, outcomes in results:
                     result.testsRun += count
                     result.saw_pass |= passed
                     result.timings.extend(timings)
@@ -158,11 +167,13 @@ def main() -> int:
     suite = unittest.defaultTestLoader.discover(str(TEST_DIR))
     discovered = Counter(test.id() for test in cases(suite))
     try:
-        jobs = min(int(os.environ.get("ROUTERFW_TEST_JOBS", "1")), os.cpu_count() or 1, 4)
+        jobs = min(int(os.environ.get("ROUTERFW_TEST_JOBS", "1")), os.cpu_count() or 1, 8)
     except ValueError:
         jobs = 1
+    # Квитанция относится только к этому запуску, не к тестовым подпроцессам.
+    native_done = os.environ.pop("ROUTERFW_TEST_NATIVE_DONE", "")
     if jobs > 1:
-        suite = ScheduledSuite(suite, jobs)
+        suite = ScheduledSuite(suite, jobs, Path(native_done) if native_done else None)
     result = unittest.TextTestRunner(verbosity=0, resultclass=TimedResult).run(suite)
     print("Slowest Python tests (up to 5):")
     for milliseconds, name in sorted(result.timings, reverse=True)[:5]:

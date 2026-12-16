@@ -218,33 +218,35 @@ printf '%s\n' '  $(if $(CONFIG_CCACHE),$(1) : export CCACHE_DIR:=$(STAGING_DIR_H
                     if option == "DEVEL":
                         self.assertIn("CONFIG_CCACHE=y", config)
 
-    def test_menuconfig_locks_same_workdir_and_respects_partial_checkouts(self):
+    def test_menuconfig_locks_same_workdir(self):
         compose = (ROOT / 'system/docker-compose-src.yaml').read_text(encoding="utf-8")
         self.assertEqual(compose.count("src-workdir:/home/build/openwrt"), 2)
-        self.assertIn("exec 9<.\nflock -n 9", SRC)
-        for text in (SH, BAT):
-            self.assertLess(text.index("cd /home/build/openwrt\n" if text == SH else
-                                       'echo cd /home/build/openwrt >> "%RUNNER_SCRIPT%"'),
-                            text.index("# BEGIN MENUCONFIG WORKDIR"))
-            self.assertLess(text.index("# BEGIN MENUCONFIG WORKDIR"), text.index("ORIGINAL_CONFIG_TMP="))
+        self.assertEqual(compose.count(":/src_workdir.py"), 2)
+        for selector, text in zip(RUNNERS[1:], (SH, BAT)):
+            self.assertIn("/bin/bash /src_builder.sh --menuconfig", text)
             self.assertNotIn("rm -rf .git", text)
-        for runner in RUNNERS[1:]:
-            with self.subTest(runner=runner):
-                guard = generated_block(runner, "# BEGIN MENUCONFIG WORKDIR", "# END MENUCONFIG WORKDIR")
-                guard = guard.replace("/routerfw-lang/", '"$lang"/')
-                self.assertIn('exec 9<.', guard)
-                self.assertIn('flock -n 9', guard)
-                fixture = r"""set -e
-lang="${ROUTERFW_TEST_LANG:-$PWD/system/lang}"
-SYS_LANG=EN
+            self.assertNotIn("flock -n 9", generated_block(selector, "# BEGIN MENUCONFIG WORKDIR", "# END MENUCONFIG WORKDIR"))
+            runner = next(line for line in text.splitlines() if "/src_workdir.py menu" in line)
+            self.assertIn("/input_packages", runner)
+            self.assertLess(text.index(runner), text.index("# --- 3. Prepare Configuration ---"))
+        self.assertLess(SRC.index("source_lock_workdir /home/build/openwrt"),
+                        SRC.index("source_fix_permissions /ccache"))
+        bootstrap = SRC.split("# BEGIN SOURCE ROOT WORKDIR", 1)[1].split("# END SOURCE ROOT WORKDIR", 1)[0]
+        self.assertEqual(SRC.count("flock -n 9"), 1)
+        fixture = r"""set -e
+hui() { printf '%s' "$1"; }
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-mkdir dl
+mkdir dl ccache
+printf reserved > dl/package
+stat() { printf '%s\n' build:build; }
+find() { printf '%s\n' "$1" >> "$work/chown.calls"; }
+""" + bootstrap + r"""
 check_workdir() (
-""" + guard + r"""
+    source_lock_workdir "$work" || exit 1
+    source_fix_permissions "$work/ccache"
 )
-# Git Bash lacks util-linux; WSL/Linux must exercise the real nonblocking flock.
 if command -v flock > /dev/null; then
     exec 8<.
     flock -n 8
@@ -256,21 +258,17 @@ else
     flock() { [[ "$*" == '-n 9' ]]; }
 fi
 grep -Fq '[SOURCE ERROR]' log
-rm log
-check_workdir
+[[ ! -e chown.calls ]]
 mkdir .git
-printf 'local\n' > .git/marker
-if check_workdir >dl/log 2>&1; then exit 12; fi
-grep -Fq '[SOURCE SAFETY]' dl/log
-grep -Fxq local .git/marker
-mv .git dl/saved
-touch .config
-if check_workdir >dl/log 2>&1; then exit 13; fi
-touch Makefile
 check_workdir
+grep -Fxq . chown.calls
+rm chown.calls
+touch .git/HEAD
+check_workdir
+[[ ! -e chown.calls && $(cat dl/package) == reserved ]]
 """
-                completed = run_bash_fixture(fixture, cwd=ROOT, timeout=15, capture_output=True, text=True)
-                self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        completed = run_bash_fixture(fixture, cwd=ROOT, timeout=15, capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
 
     def test_source_and_two_interactive_runners_match(self):
         for symbol in ('CONFIG_DEVEL=y', 'CONFIG_CCACHE=y', 'CONFIG_CCACHE_DIR="/ccache"'):

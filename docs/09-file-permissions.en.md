@@ -1,3 +1,5 @@
+<p align="center"><a href="09-file-permissions.md"><b>Русский</b></a> | <b>English</b> | <a href="09-file-permissions.fa.md"><b>فارسی</b></a> | <a href="09-file-permissions.zh.md"><b>简体中文</b></a></p>
+
 # Lesson 9: `custom_files` permission policy (IB / SB)
 
 ## Purpose
@@ -42,4 +44,4 @@ Each row targets an **existing, exact path** in `custom_files`. A leading `/` is
 Inspect the actual SquashFS within `sysupgrade.itb`: `/etc/routerfw/overlay-probe.txt` should be `0644`, `/etc/routerfw/` `0755`, and `/etc/uci-defaults/99-permissions.sh` `0644`. Rebuild to affect existing firmware images. Keep the persistent Docker volume when checking SB ON → OFF and v1 → v2.
 
 Offline tests: `python3 -B -m unittest tests.test_overlay_permissions` and `bash tests/test_src_builder_lifecycle.sh`. Both `_packer.sh` and `_packer.bat` include the shared policy module and this documentation in distributed `_unpacker` resources.
-# checksum:MD5=5e790572556ccdd3f1003a509a55499d
+# checksum:MD5=36c044e21c711f4b70e044befe97ba13

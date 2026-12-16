@@ -7,7 +7,7 @@
 
 # routerFW：架构与流程
 
-> 版本：4.80。原文最近更新时间：2026-11。
+> 版本：4.80。原文最近更新时间：2026-12。
 
 ---
 
@@ -45,7 +45,7 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
 
 **IB/SB 文件权限：** 参见[第 9 课](09-file-permissions.zh.md)，了解共用的 `custom_files` 权限策略、安全例外及暂存验证。
 
-**本地检查和 CI：** GitHub Actions 执行同一套 `scripts/tester.bat` / `scripts/tester.sh`，YAML 不重复定义检查。托管系统标签固定为 `ubuntu-24.04` / `windows-2025`，对应镜像系列仍会更新。两套测试均检查 CLI，并对单个测试文件执行打包和解包。Bash 套件还执行语法检查及 ShellCheck（需安装 `shellcheck`）。
+**本地检查与 CI。** GitHub Actions 在 `ubuntu-24.04` 上运行 `scripts/tester.sh`，在 `windows-2025` 上分两组运行 `scripts/tester.bat`：`--ci-native-only` 和 `"Python Regression Suite"`。两组均通过才算 `windows-tests` 成功。容器测试单独进行：Docker 使用 BuildKit 缓存并通过测试样本验证多种 rootfs 格式；Podman 通过 `.github/scripts/podman-smoke.sh` 运行，使用独立的层缓存。
 
 - Windows：`scripts/tester.bat` 运行完整 Windows 套件；`ROUTERFW_TEST_SKIP_PACKER=1` 明确跳过打包，因此不是完整运行。
 - Linux：`bash ./scripts/tester.sh` 不启动容器；`bash ./scripts/tester.sh --ci` 则运行全套检查，包括 Docker 和 Podman。
@@ -60,7 +60,7 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
 ```
 启动
   │
-  ├─ [1] Ctrl+C 清理处理（cleanup_exit → release_locks ALL → rm .docker_tmp/）
+  ├─ [1] Bash: trap EXIT → cleanup_runtime; SIGINT/SIGTERM → cleanup_interrupt
   │
   ├─ [2] 语言选择：FA/ZH 使用明确的本地化标识；RU 保留原加权逻辑
   │        └─ 加载 system/lang/{ru|en|fa|zh}.env，设置 L_* / H_* 变量
@@ -72,11 +72,16 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
   │        Podman: podman compose / podman-compose / podman.exe compose
   │        auto：两种引擎均可用时，交互询问用户
   │
-  ├─ [5] 仅 Docker 需要修正凭据配置
-  │        （.docker_tmp/config.json，移除 credsStore/credHelpers）
+  ├─ [5] Bash + 原生 Docker：临时 DOCKER_CONFIG，保留上下文和 TLS
+  │        若已有 config.json，则用主机 python3 去除 auths、credsStore 和 credHelpers
+  │        docker.exe 使用 Windows 配置，跳过此步骤
   │
   ├─ [6] 选择性解包（_unpacker.sh / _unpacker.bat）：
-  │        首次启动 / ROUTERFW_REPAIR=1 / 缺少关键文件
+  │        首次启动、ROUTERFW_REPAIR=1 或缺少关键文件时运行。
+  │        升级时，用户先关闭 Builder，再直接运行新解包器。
+  │        解包器识别版本并备份程序文件，将事务记录保存在 .routerfw-update/。
+  │        有冲突时按 B 确认替换；Enter/0 取消。现有配置仅追加缺少的
+  │        SRC_PREBUILT*；不会恢复已删除配置，也不改变缓存和构建卷。
   │
   ├─ [7] 初始化目录（profiles/、custom_files/、firmware_output/、custom_packages/、
   │                  src_packages/, custom_patches/;
@@ -116,8 +121,12 @@ SH 的 ImageBuilder 批量构建不读取交互输入。APK 预检只读、不�
   │               [S] → [A]  所有配置：只读检查，不重命名
   ├─ [F]          检查全部：更新解包器中所有文件的 checksum:MD5
   ├─ [P]          运行 _packer.bat / _packer.sh（资源打包）
+  ├─ [T]          TestGate → scripts/testgate.bat (Windows / WSL)
+  ├─ [Z]          固件检查 → scripts/firmware-check.bat / .sh
   └─ [0]          退出
 ```
+
+**隐藏操作。** `F` 更新解包器清单所列文件的 MD5 尾注，并不检查固件。`P` 需要根目录中的对应打包器。`T` 和 `Z` 需要 `scripts/` 中的启动脚本，缺少相应脚本时输入无效。普通发行包不含这些开发工具。在 WSL 下，`T` 通过 `cmd.exe` 调用 Windows TestGate；原生 Linux 请在仓库中运行 `bash ./scripts/tester.sh`。
 
 ### 配置指示器 `[F P S M H X | OI OS]`
 
@@ -222,23 +231,23 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │     │  卷挂载：
   │     │    imagebuilder-cache:/cache
   │     │    ipk-cache:/builder_workspace/dl
-  │     │    custom_packages/<profile>:/input_packages     ← .ipk 文件 [私有]
+  │     │    custom_packages/<profile>:/input_packages     ← .ipk/.apk 文件 [私有]
   │     │    custom_files/<profile>:/overlay_files         ← 文件覆盖层 [私有]
   │     │    firmware_output:/output
   │     │    profiles:/profiles
   │     │
   │     └─ 运行：/bin/bash /ib_builder.sh
   │
-  │  安全提醒：当前 IB 调用 make 时禁用 APK 签名检查，
-  │  以允许本地未签名 APK；此设置也影响网络 APK 的签名验证。
+  │  默认不验证 APK 签名，包括网络 APK。
+  │  VERIFY_APK_SIGNATURES=1 启用验证，元数据扫描不能替代签名验证。
   │               │
   │               ├─ [1] 规范化配置（去除 BOM 及 \r）
-  │               ├─ [2] 清理工作空间，不删除 dl/；下载或缓存 SDK（.tar.zst 或 .tar.xz）
-  │               │        网络 URL → wget → /cache/
+  │               ├─ [2] 清理工作空间，不删除 dl/；下载或缓存 ImageBuilder（.tar.zst 或 .tar.xz）
+  │               │        URL → ib_download.py → /cache/ + /output/.ib-archive-cache/v1
   │               │        本地路径 → firmware_output/... → /cache/
-  │               ├─ [3] 解压 SDK（tar -I zstd 或 tar -xJf，--strip-components=1）
+  │               ├─ [3] 解压 ImageBuilder（tar -I zstd 或 tar -xJf，--strip-components=1）
   │               ├─ [4] 修正 OpenSSL（为旧版 SSL 复制 openssl.cnf）
-  │               ├─ [5] 将自定义 .ipk 复制到 packages/，谨慎清理本地包索引
+  │               ├─ [5] 将自定义 .ipk/.apk 复制到 packages/，谨慎清理本地包索引
   │               ├─ [6] 在 .config 中设置 ROOTFS_SIZE / KERNEL_SIZE
   │               ├─ [7] 下载签名密钥（CUSTOM_KEYS）
   │               ├─ [8] 添加自定义仓库（CUSTOM_REPOS → repositories.conf）
@@ -279,12 +288,14 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │     │    custom_patches/<profile>:/patches        ← 补丁 [私有]
   │     │    custom_files/<profile>:/overlay_files   ← 文件覆盖层 [私有]
   │     │    firmware_output/sourcebuilder/<profile>:/output
+  │     │    firmware_output/.sb-download-cache:/sb-download-cache
   │     │
   │     └─ 运行：/bin/bash /src_builder.sh（先 root，再 sudo -u build）
   │               │
-  │               ├─ [1] 修复权限（首次运行时 chown -R build:build）
+  │               ├─ [1] flock src-workdir → source_fix_permissions (find … -exec chown -h build:build …)
   │               ├─ [2] 验证 SRC_REPO/分支，拉取并确认 HEAD == FETCH_HEAD 的提交
   │               │        工作目录有数据时不允许切换上游，不会删除现有数据
+  │               │        /src_workdir.py sync /input_packages → package/custom-imports/
   │               ├─ [3] 使用标准 feed 镜像源（git.openwrt.org → github.com）
   │               ├─ [4] 更新和安装 feeds：配置 SHA256 + 仓库/分支/提交
   │               │        + 24 小时 TTL（SRC_FEEDS_MAX_AGE_HOURS）；不缓存刷新失败
@@ -292,29 +303,29 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   │               ├─ [6] 同步 /overlay_files → files/，不使用 --delete，排除 hooks.sh
   │               │        和源端空目录；在以 NUL 分隔的清单中跟踪新目录，
   │               │        仅用 rmdir 删除自有的空目录；不删除来源不明的旧目录
-  │               ├─ [7] 根据 hooks.sh 是否存在执行不同流程：
-  │               │        存在则执行；否则检查 Vermagic 标记，
-  │               │        将受支持的修改状态回滚
+  │               ├─ [7] 检查 include/kernel-defaults.mk 和 Vermagic 标记；
+  │               │        按需执行 hooks.sh。以当前检出版本及配置补丁为准，
+  │               │        不使用过期的 .bak
   │               ├─ [8] 跟踪 hooks 新生成的文件与目录；从配置变量生成 .config
   │               │        （存在 manual_config 时使用该文件）
-  │               ├─ [9] make defconfig；将 src_packages 复制到 package/
+  │               ├─ [9] make defconfig → 核对 Vermagic
   │               ├─[10] 可选预构建工具（SRC_PREBUILT=off|auto|required）
-  │               │        向导和发布配置默认 off；绑定精确的提交和 target，
-  │               │        验证 OpenWrt GPG / ImmortalWrt usign 索引和 OCI 摘要，写入快照
-  │               │        auto 只在没有历史预构建状态的干净工作目录中回退；
-  │               │        required 及含糊/不完整状态均安全失败
+  │               │        预设配置为 auto，向导为 off；核对提交、目标和 Kconfig
+  │               │        OpenWrt GPG / ImmortalWrt usign 索引；SHA-256；写入快照
+  │               │        auto：验证能否复用，或重新准备；
+  │               │        required：出错时不回退到源码树内的工具
   │               ├─[11] make download（带重试）
-  │               ├─[12] 完整构建前安装所选宿主工具/外部工具链
+  │               ├─[12] 使用外部 GCC 时： make toolchain/install
   │               ├─[13] make -j<SRC_CORES>；并行失败后重试一次 make -j1 V=s
   │               │        （初始 SRC_CORES=debug 时除外）；重试无法修复 EROFS/EIO
-  │               └─[14] 非破坏性导出产物（cp 而非 mv） → firmware_output/sourcebuilder/<profile>/<timestamp>/
+  │               └─[14] 非破坏性导出产物（rsync -a 而非 mv） → firmware_output/sourcebuilder/<profile>/<timestamp>/
   │
   ├─ 根据运行时修复输出权限以匹配宿主 UID，与 Image Builder 相同
   ├─ 构建后：仅一个新输出 + CONFIG_IB=y + 归档 → 提示更新配置中的 IMAGEBUILDER_URL
   └─ 构建后：询问是否进入交互 shell（run_compose run --rm -it /bin/bash）
 ```
 
-发布配置使用 `SRC_PREBUILT=auto`；向导仍生成 `off`。在 `auto` 模式下，通过官方发布标识与经过验证的校验和索引查找工具链和 LLVM。OCI 宿主工具仍需验证产物来源。每次预构建运行都要求干净的工作卷。参见[第 4 课](04-adv-source-build.zh.md#-prebuilt-source-builder-components-src_prebuilt)。
+发布配置使用 `SRC_PREBUILT=auto`；向导仍生成 `off`。在 `auto` 模式下，通过官方发布标识与经过验证的校验和索引查找工具链和 LLVM。OCI 宿主工具仍需验证产物来源。成功构建后可复用兼容的工作树。在 `auto` 模式下，改变钩子或补丁会重新准备工作树，保留 `dl` 和 CCache。不会覆盖未知状态。源码、预构建组件和下载的共享缓存独立于配置卷。参见[第 4 课](04-adv-source-build.zh.md#-prebuilt-source-builder-components-src_prebuilt)。
 
 ---
 
@@ -332,9 +343,9 @@ _Builder.sh/bat  →  build_routine(profile.conf)
   ├─ 生成 firmware_output/sourcebuilder/<profile>/_menuconfig_runner.sh
   ├─ run_compose run --rm -it builder-src-openwrt /bin/bash
   │     │
-  │     └─ _menuconfig_runner.sh:
-  │           ├─ git init / checkout（工作目录为空时）
-  │           ├─ 将 src_packages 加入 package/custom-imports/
+  │     └─ src_builder.sh --menuconfig → _menuconfig_runner.sh:
+  │           ├─ /src_workdir.py menu：检查 origin 和检出状态，刷新不完整的软件源
+  │           ├─ src_packages → package/custom-imports/; ./scripts/feeds install -a
   │           ├─ 从配置变量准备 .config
   │           ├─ make menuconfig（交互式终端界面）
   │           ├─ make defconfig → diffconfig.sh → /output/manual_config
@@ -353,15 +364,12 @@ _Builder.sh/bat  →  build_routine(profile.conf)
 ```
 hooks.sh（HOOKS_VERSION=1.7；在容器中、make defconfig 之前运行）
   │
-  ├─ 第 1 块：修改文件示例（幂等 README 补丁）
-  ├─ 第 2 块：管理 feeds（自定义 feeds → feeds.conf）
-  ├─ 第 3 块：注入源码软件包（自定义包目录）
-  ├─ 第 4 块：Vermagic Hack
-  │     ├─ 从 openwrt.org 提取 vermagic 哈希
-  │     ├─ 备份 include/kernel-defaults.mk
-  │     ├─ 为该文件打补丁并写入固定哈希
-  │     └─ 写入 .last_vermagic 标记（用于回滚逻辑）
-  └─ 第 5 块：智能清理缓存（检测到结构变更 → rm -rf build_dir/target-*）
+  ├─ 1：文件修改示例；1.1–1.4：Wi-Fi 及按条件应用的闪存、Rust、libxcrypt 修复
+  ├─ 2：配置额外的软件源
+  └─ 3：尝试让 Vermagic 与发行版一致
+        ├─ 若所选分支可用，则查询官方哈希值
+        └─ 应用时修改 include/kernel-defaults.mk 并写入 .last_vermagic
+执行 defconfig 后，Source Builder 会核对结果。模板不能保证 kmod 兼容性。
 ```
 
 ---
@@ -431,4 +439,4 @@ _packer.sh / _packer.bat  (v2.7MT)
 ## 13. 完整流程图（Mermaid）
 
 见[简体中文流程图](ARCHITECTURE_diagram_zh.md)：**§1** 启动、**§2** 主菜单（全部选项）、**§3** 构建及收尾、**§4** 清理向导、**§5** Menuconfig 和图例。俄文版见[俄文流程图](ARCHITECTURE_diagram_ru.md)。
-# checksum:MD5=184072dd37643eb61450683c04c564a1
+# checksum:MD5=d0ac88dba946c93d39d7279c6c06babd
