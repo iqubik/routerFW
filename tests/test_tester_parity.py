@@ -194,13 +194,15 @@ STUB
 chmod +x apt-get python3
 export PATH="$PWD:$PATH"
 script=$repo/scripts/firmware_audit/install-python-deps.sh
-sh "$script"
+sh "$script" >wheel.log
+grep -Fxq '[ROOTFS] python-deps=wheel' wheel.log
 grep -Fq -- '--only-binary=:all:' "$TRACE"
 grep -Fq -- '--no-index' "$TRACE"
 grep -Fq 'ubi_reader==0.8.16 jefferson==0.4.8' "$TRACE"
 ! grep -Fq build-essential "$TRACE" || exit 1
 : > "$TRACE"
-DOWNLOAD_RC=1 sh "$script"
+DOWNLOAD_RC=1 sh "$script" 2>source.log
+grep -Fxq '[ROOTFS] python-deps=source-fallback' source.log
 grep -Fq 'build-essential liblzo2-dev' "$TRACE"
 grep -Fq 'pip install --break-system-packages --no-cache-dir --target=/opt/python' "$TRACE"
 : > "$TRACE"

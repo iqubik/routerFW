@@ -11,11 +11,11 @@ trap 'rm -rf -- "$wheelhouse"' EXIT
 
 if python3 -m pip download --no-cache-dir --only-binary=:all: \
         --dest "$wheelhouse" "$@"; then
-    echo '[ROOTFS] Installing Python dependencies from wheels.'
+    echo '[ROOTFS] python-deps=wheel'
     python3 -m pip install --break-system-packages --no-cache-dir \
         --no-index --find-links "$wheelhouse" --target=/opt/python "$@"
 else
-    echo '[ROOTFS] Wheel download failed; using the standard source-capable installation.' >&2
+    echo '[ROOTFS] python-deps=source-fallback' >&2
     apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
         build-essential liblzo2-dev
     python3 -m pip install --break-system-packages --no-cache-dir \
