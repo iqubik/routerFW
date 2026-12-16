@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Кэшируем слои родного Buildah; сам smoke всегда запускаем через tester.sh.
+# Кэшируем родные слои Buildah прямо из сборок, которые проверяет tester.sh.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -10,18 +10,9 @@ mkdir -p -- "$1"
 cache_dir=$(cd -- "$1" && pwd)
 scratch=$(mktemp -d)
 registry_name="routerfw-ci-cache-$(basename "$scratch" | tr '[:upper:]' '[:lower:]')"
-ib_pid=
-sb_pid=
 real_podman=$(command -v podman)
 
 cleanup() {
-    local pid
-    for pid in "$ib_pid" "$sb_pid"; do
-        if [ -n "$pid" ]; then
-            kill "$pid" 2>/dev/null || true
-            wait "$pid" 2>/dev/null || true
-        fi
-    done
     "$real_podman" rm -f "$registry_name" >/dev/null 2>&1 || true
     rm -rf -- "$scratch"
 }
@@ -59,8 +50,8 @@ EOF
     cat > "$scratch/bin/podman" <<'SH' || return
 #!/usr/bin/env bash
 set -euo pipefail
-# Podman Compose 1.0.x вызывает «podman build -f RECIPE ...». Передаём
-# тот же реестр в настоящий build: одного предварительного импорта мало.
+# Podman Compose 1.0.x вызывает «podman build -f RECIPE ...». Кэш читаем
+# и пишем в этом же build, чтобы не скачивать пакеты в отдельном прогреве.
 if [ "${1:-}" = build ]; then
     prev=
     for arg in "$@"; do
@@ -72,7 +63,22 @@ if [ "${1:-}" = build ]; then
             esac
             shift
             cache="$ROUTERFW_PODMAN_CACHE_ADDR/routerfw/$scope"
-            exec "$ROUTERFW_PODMAN_REAL" build --layers --cache-from "$cache" "$@"
+            log="$ROUTERFW_PODMAN_SCRATCH/$scope.build.log"
+            printf '[SMOKE] podman | %s: import/export native layers\n' "$scope"
+            if "$ROUTERFW_PODMAN_REAL" build --layers --cache-from "$cache" \
+                --cache-to "$cache" "$@" 2>&1 | tee "$log"; then
+                : > "$ROUTERFW_PODMAN_SCRATCH/$scope.ok"
+                exit 0
+            else
+                rc=$?
+            fi
+            # Только сбой записи кэша допускает повтор без экспорта.
+            # Ошибка Dockerfile или apt остаётся ошибкой smoke.
+            if grep -Fq 'failed pushing cache to ' "$log"; then
+                echo "[WARN] $scope: cache export failed; retrying without export." >&2
+                exec "$ROUTERFW_PODMAN_REAL" build --layers --cache-from "$cache" "$@"
+            fi
+            exit "$rc"
         fi
         prev=$arg
     done
@@ -82,13 +88,6 @@ SH
     chmod +x "$scratch/bin/podman" || return
 }
 
-warm() {
-    local target="$1" recipe="$2" cache="$address/routerfw/$1"
-    printf '[PODMAN CACHE] %s | warm layers\n' "$target"
-    timeout --kill-after=5 8m "$real_podman" build --layers --cache-from "$cache" \
-        --cache-to "$cache" -f "$recipe" .
-}
-
 if ! start_cache; then
     echo '[WARN] Podman cache unavailable; using the ordinary smoke build.' >&2
     bash ./tester.sh "Podman Smoke"
@@ -96,22 +95,8 @@ if ! start_cache; then
 fi
 export CONTAINERS_REGISTRIES_CONF="$scratch/registries.conf"
 export ROUTERFW_PODMAN_REAL="$real_podman" ROUTERFW_PODMAN_CACHE_ADDR="$address"
-warm ib system/dockerfile &
-ib_pid=$!
-warm sb system/src.dockerfile &
-sb_pid=$!
-status=0
-wait "$ib_pid" || status=$?
-ib_pid=
-wait "$sb_pid" || status=$?
-sb_pid=
-
-if ((status == 0)); then
-    PATH="$scratch/bin:$PATH" bash ./tester.sh "Podman Smoke"
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'cache-ready=true\n' >> "$GITHUB_OUTPUT"; fi
-else
-    echo '[WARN] Podman layer warm-up failed; running the ordinary smoke build.' >&2
-    # CI smoke, а не прогрев, определяет итог. Не сохраняем частичный кэш.
-    unset CONTAINERS_REGISTRIES_CONF
-    bash ./tester.sh "Podman Smoke"
+export ROUTERFW_PODMAN_SCRATCH="$scratch"
+PATH="$scratch/bin:$PATH" bash ./tester.sh "Podman Smoke"
+if [ -n "${GITHUB_OUTPUT:-}" ] && [ -f "$scratch/ib.ok" ] && [ -f "$scratch/sb.ok" ]; then
+    printf 'cache-ready=true\n' >> "$GITHUB_OUTPUT"
 fi

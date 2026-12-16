@@ -175,7 +175,21 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/routerfw-podman-cache
-          key: routerfw-podman-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.podman-cache-period.outputs.week }}-${{ hashFiles('system/dockerfile', 'system/src.dockerfile', 'system/openssl.cnf', '.dockerignore') }}
+          key: routerfw-podman-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.podman-cache-period.outputs.week }}-${{ hashFiles('system/dockerfile', 'system/src.dockerfile', 'system/openssl.cnf', '.dockerignore') }}
+          restore-keys: routerfw-podman-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.podman-cache-period.outputs.week }}-${{ hashFiles('system/dockerfile', 'system/src.dockerfile', 'system/openssl.cnf', '.dockerignore') }}
+      - name: Probe Ubuntu mirrors on a cold Podman runner
+        if: steps.podman-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          for mirror in http://archive.ubuntu.com/ubuntu https://azure.archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
+            (
+              echo "[MIRROR] $mirror"
+              curl -fsSL --range 0-262143 --max-filesize 1048576 --connect-timeout 2 --max-time 5 \
+                --output /dev/null --write-out "[MIRROR] $mirror status=%{http_code} bytes=%{size_download} B/s=%{speed_download}\n" \
+                "$mirror/dists/noble/main/binary-amd64/Packages.xz" || true
+            ) &
+          done
+          wait
       - name: Run local Podman smoke with native cache
         id: podman-smoke-run
         timeout-minutes: 18
