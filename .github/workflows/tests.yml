@@ -70,7 +70,49 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Set up BuildKit for the Docker smoke
+        id: smoke-builder
+        uses: docker/setup-buildx-action@v4
+        continue-on-error: true
+        with:
+          use: false
+          driver-opts: default-load=true
+      - name: Set cache period for Ubuntu packages
+        id: cache-period
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # Только слои двух реальных рецептов. Раз в неделю пакетный слой
+      # собирается с нуля; Podman и локальные тесты от этого кэша не зависят.
+      - name: Warm both builder image caches
+        if: steps.smoke-builder.outcome == 'success'
+        uses: docker/bake-action@v7
+        timeout-minutes: 12
+        continue-on-error: true
+        with:
+          source: .
+          builder: ${{ steps.smoke-builder.outputs.name }}
+          files: |
+            system/docker-compose.yaml
+            system/docker-compose-src.yaml
+          targets: |
+            builder-openwrt
+            builder-src-openwrt
+          set: |
+            *.context=.
+            *.output=type=cacheonly
+            builder-openwrt.cache-from=type=gha,scope=routerfw-smoke-ib-${{ steps.cache-period.outputs.week }},timeout=45s
+            builder-openwrt.cache-to=type=gha,scope=routerfw-smoke-ib-${{ steps.cache-period.outputs.week }},mode=min,timeout=90s,ignore-error=true
+            builder-src-openwrt.cache-from=type=gha,scope=routerfw-smoke-sb-${{ steps.cache-period.outputs.week }},timeout=45s
+            builder-src-openwrt.cache-to=type=gha,scope=routerfw-smoke-sb-${{ steps.cache-period.outputs.week }},mode=min,timeout=90s,ignore-error=true
+        env:
+          # Bake читает Compose, но не запускает его и не подключает каталоги.
+          SELECTED_CONF: ci-cache.conf
+          HOST_PKGS_DIR: ./tmp
+          HOST_FILES_DIR: ./tmp
+          HOST_PATCHES_DIR: ./tmp
+          HOST_OUTPUT_DIR: ./tmp
       - name: Run local Docker smoke
+        env:
+          BUILDX_BUILDER: ${{ steps.smoke-builder.outcome == 'success' && steps.smoke-builder.outputs.name || '' }}
         run: bash ./tester.sh "Docker Smoke"
       - name: Build rootfs audit tools
         run: docker build --tag routerfw-firmware-audit:ci --file scripts/firmware_audit/Dockerfile scripts/firmware_audit
