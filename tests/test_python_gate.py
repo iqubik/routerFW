@@ -82,10 +82,16 @@ class PythonGateTests(unittest.TestCase):
                         "class Probe(unittest.TestCase):\n"
                         "    def test_probe(self):\n"
                         "        Path(__name__).write_text(str(os.getpid()), encoding='ascii')\n"
+                        "        import locale, sys\n"
+                        "        self.assertEqual(sys.flags.utf8_mode, 1)\n"
+                        "        self.assertEqual(locale.getpreferredencoding(False).lower(), 'utf-8')\n"
+                        "        self.assertEqual(sys.stdout.encoding.lower(), 'utf-8')\n"
                         f"        {body}\n", encoding="utf-8")
+                env = dict(os.environ, ROUTERFW_TEST_JOBS="4")
+                env.pop("PYTHONIOENCODING", None)
                 with subprocess.Popen(
-                    [sys.executable, "-B", str(runner)], cwd=work, stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT, env=dict(os.environ, ROUTERFW_TEST_JOBS="4"),
+                    [sys.executable, "-X", "utf8", "-B", str(runner)], cwd=work, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, env=env,
                 ) as proc:
                     try:
                         output, _ = proc.communicate(timeout=20)

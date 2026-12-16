@@ -115,7 +115,8 @@ class TesterParity(unittest.TestCase):
         self.assertIn(" -B -c ", helper)
         for filename, required in (
             ("tester.sh", "python3 -B tests/run_unittest.py"),
-            ("tester.bat", "-B tests/run_unittest.py"),
+            ("tester.bat", "-X utf8 -B tests/stream_test_output.py $env:LOG $exe -X utf8 -u -B tests/run_unittest.py"),
+            ("tester.bat", "-X utf8 -B -m unittest discover -s tests -p test_worktree_tree.py"),
             ("testgate.bat", "-B \"%~dp0testgate.py\""),
             ("package_source_zip.bat", "-B \"%~dp0package_source_zip.py\""),
         ):
