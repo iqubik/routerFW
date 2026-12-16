@@ -3,6 +3,7 @@ rem file: tester.bat v1.2
 rem Автопроверка CLI _Builder.bat.
 rem
 rem Запуск без аргументов = все тесты.
+rem --ci-native-only = все тесты, кроме Python Regression Suite (отдельный CI runner).
 rem Запуск с аргументами = только тесты с указанными метками.
 rem Метки, содержащие пробелы, необходимо заключать в кавычки.
 rem Пример: tester.bat "Localization Keys" help
@@ -25,6 +26,16 @@ rem Shell CALL Arguments
 rem
 
 setlocal enabledelayedexpansion
+set "TEST_NATIVE_ONLY="
+if /i "%~1"=="--ci-native-only" (
+  if not "%~2"=="" (
+    rem Режим CI нельзя совмещать с выбором отдельных меток.
+    >&2 echo [FAIL] ROUTERFW_TEST_SHARD_ARGUMENTS
+    exit /b 2
+  )
+  set "TEST_NATIVE_ONLY=1"
+  shift /1
+)
 rem Защита наследуется инструментами и дочерними Python-тестами.
 set "PYTHONDONTWRITEBYTECODE=1"
 cd /d "%~dp0..\"
@@ -273,6 +284,7 @@ call :enqueue_run "%EXPECT%" "%LABEL%" %3 %4 %5 %6 %7 %8 %9
 exit /b 0
 
 :run_ps
+if defined TEST_NATIVE_ONLY if /i "%~2"=="Python Regression Suite" exit /b 0
 if not defined PARALLEL_PS call :wait_all
 set "EXPECT=%~1"
 set "LABEL=%~2"

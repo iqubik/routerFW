@@ -43,24 +43,44 @@ jobs:
           name: tester-log-linux
           path: tmp/tester_log_lin.md
 
-  windows-tests:
+  windows-test-shards:
+    name: Windows (${{ matrix.shard }})
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: native
+            args: '--ci-native-only'
+          - shard: python
+            args: '"Python Regression Suite"'
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Run local Batch suite (CLI, packer and unpacker)
+      - name: Run Windows tester (${{ matrix.shard }})
         env:
           # Штатный пул Python; модули с общим состоянием остаются последовательными.
           ROUTERFW_TEST_JOBS: '4'
-        run: .\scripts\tester.bat
+        run: .\scripts\tester.bat ${{ matrix.args }}
         shell: cmd
       - name: Upload Windows tester log
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: tester-log-windows
+          name: tester-log-windows-${{ matrix.shard }}
           path: tmp/tester_log_win.md
+
+  # Имя итоговой проверки не меняем: она проходит только при успехе обеих частей.
+  windows-tests:
+    runs-on: ubuntu-24.04
+    needs: windows-test-shards
+    if: ${{ always() }}
+    steps:
+      - name: Require both Windows shards to pass
+        env:
+          WINDOWS_RESULT: ${{ needs.windows-test-shards.result }}
+        run: test "$WINDOWS_RESULT" = success
 
   docker-smoke:
     runs-on: ubuntu-24.04

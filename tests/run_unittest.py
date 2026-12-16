@@ -54,6 +54,7 @@ ISOLATED = (
     "test_cli_surface", "test_profile_pickers", "test_locale_launchers",
     "test_src_prebuilt", "test_windows_full_reset", "test_wizard_contract",
     "test_src_builder_ccache", "test_packer_publish", "test_import_transaction",
+    "test_update_status",
     "test_dialogue_helpers", "test_acceptance",
     "test_firmware_checker_launch", "test_build_queue", "test_testgate",
     "test_worktree_tree", "test_profile_state",

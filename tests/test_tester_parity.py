@@ -149,10 +149,18 @@ class TesterParity(unittest.TestCase):
 
     def test_windows_ci_runs_the_same_batch_test_harness(self):
         workflow = (REPO / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-        windows_job = workflow.split("  windows-tests:", 1)[1].split("  docker-smoke:", 1)[0]
-        self.assertRegex(windows_job, r"(?m)^\s+run:\s+\.\\scripts\\tester\.bat\s*$")
+        shards, gate = workflow.split("  windows-test-shards:", 1)[1].split("  windows-tests:", 1)
+        gate = gate.split("  docker-smoke:", 1)[0]
+        self.assertIn("shard: native\n            args: '--ci-native-only'", shards)
+        self.assertIn('shard: python\n            args: \'"Python Regression Suite"\'', shards)
+        self.assertIn(r"run: .\scripts\tester.bat ${{ matrix.args }}", shards)
+        self.assertIn("tester-log-windows-${{ matrix.shard }}", shards)
+        self.assertIn("needs: windows-test-shards", gate)
+        self.assertIn("if: ${{ always() }}", gate)
+        self.assertIn('run: test "$WINDOWS_RESULT" = success', gate)
         tester = (REPO / "scripts/tester.bat").read_text(encoding="utf-8-sig")
         self.assertIn('call "%~dp0python_runtime.bat"', tester)
+        self.assertIn('if defined TEST_NATIVE_ONLY if /i "%~2"=="Python Regression Suite" exit /b 0', tester)
 
     def test_github_workflow_runner_os_labels_are_pinned(self):
         # A GitHub runner image rolls forward even with a versioned label, but
